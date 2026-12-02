@@ -454,7 +454,7 @@ interface PickRow {
 /** Ідеї без повторів за період, кожна з кількістю повторів поспіль. */
 const PICK_LIST = `
   SELECT p.id, p.created_at, p.symbol, p.side, p.entry_kind, p.entry, p.stop, p.target, p.score, p.verdict, p.probability,
-         p.status, p.result_r, p.resolved_at,
+         p.status, p.result_r, p.resolved_at, p.hit, p.rules_version, p.pick_style, p.min_rsi_1h,
          (SELECT COUNT(*) FROM picks r WHERE r.is_repeat = 1 AND r.id > p.id
             AND r.id < COALESCE((SELECT MIN(n.id) FROM picks n WHERE n.is_repeat = 0 AND n.id > p.id), 9e18)) AS repeats
   FROM picks p WHERE p.desk = ? AND p.is_repeat = 0 AND p.created_at >= ? ORDER BY p.id DESC LIMIT ?`;

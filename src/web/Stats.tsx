@@ -403,7 +403,7 @@ export function Stats({ onOpenPicks }: { onOpenPicks: () => void }) {
           <span style={h2}>Ідеї скану</span>
           <span style={{ marginLeft: "auto", color: c.blue, fontSize: 13, fontWeight: 600 }}>Історія й облік →</span>
         </span>
-        <span style={{ ...dim, fontSize: 13 }}>Кожна рекомендація скану з результатом: скільки підтвердилось і скільки програло.</span>
+        <span style={{ ...dim, fontSize: 13 }}>Кожна рекомендація скану з результатом: скільки дійшло до цілі, скільки закрилось за часом і скільки програло.</span>
       </button>
     </>
   );

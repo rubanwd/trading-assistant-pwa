@@ -25,6 +25,10 @@ export interface Idea {
   horizon_hours: number;
   status: Status;
   result_r: number | null;
+  hit?: number | null;
+  rules_version?: number | null;
+  pick_style?: string | null;
+  min_rsi_1h?: number | null;
   body: { factors: Option["factors"]; options: Option[]; ai: Ai | null; note: string | null };
 }
 type Recent = Pick<Idea, "id" | "created_at" | "symbol" | "side" | "score" | "verdict" | "status" | "result_r">;
@@ -38,9 +42,19 @@ export interface PickGroup {
   target: number;
   stop: number;
   expired: number;
+  /** Закрились у плюсі — разом із закриттями за часом у дрібному плюсі, тож це не влучність. */
   winRate: number | null;
+  /** Дійшли до цілі 2R: влучність без домішку закриттів за часом. */
+  targetRate: number | null;
+  hits: number;
+  hitKnown: number;
+  /** Пройшли +1R від входу; null, поки немає ідей з цією позначкою (у старих вона не писалась). */
+  hitRate: number | null;
   avgR: number | null;
   totalR: number;
+  /** Скільки з totalR зробили влучання в ціль і скільки — решта закритих ідей. */
+  targetR: number;
+  restR: number;
 }
 interface PickResponse { latest: Idea | null; recent: Recent[]; stats: { ai: PickGroup; all: PickGroup } }
 
@@ -101,7 +115,7 @@ function TrackRecord({ stats, recent, onOpenHistory }: { stats: PickResponse["st
         <p style={{ ...dim, fontSize: 12 }}>Ще немає ідей: результат кожної рахує код за свічками 1h.</p>
       ) : (
         <p style={{ ...dim, fontSize: 12 }}>
-          {s.ideas} ідей · підтвердились <b style={{ color: c.up }}>{s.wins}</b> · програли <b style={{ color: c.down }}>{s.losses}</b>
+          {s.ideas} ідей · дійшли до цілі <b style={{ color: c.up }}>{s.target}</b> · закрились у плюсі <b>{s.wins}</b> · програли <b style={{ color: c.down }}>{s.losses}</b>
           {s.unfilled ? ` · без входу ${s.unfilled}` : ""}
           {s.open ? ` · відкриті ${s.open}` : ""}
           {closed > 0 && s.avgR !== null ? ` · середнє ${signed(s.avgR)}R` : ""}

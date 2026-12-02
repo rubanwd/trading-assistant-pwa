@@ -38,7 +38,7 @@ import {
 import { planCycle, resolveTube, TUBE_H1_LIMIT, TUBE_H4_LIMIT, tubeFeatures, tubeFeeR, type CyclePlan, type TubeFeatures, type TubeStatus } from "./bots/tube";
 import { marketCaps, topUniverse } from "./bots/universe";
 import { atr } from "./indicators";
-import { choosePick, PICK_MIN_RSI_1H, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
+import { choosePick, PICK_MIN_RSI_1H, PICK_RULES_VERSION, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
 import { loadStats } from "./stats";
 import { sanitizeWeekly, WEEKLY_SCHEMA, WEEKLY_SYSTEM, weeklyBody, weeklyInput, type WeeklyReview } from "./weekly";
 import { BinanceFutures } from "./market/binance";
@@ -1578,13 +1578,14 @@ export class Engine extends DurableObject<Env> {
     const body: PickBody = { v: 1, factors: option.factors, roomAtr: option.roomAtr, options, ai, note, market: scan.market, style, marketNow, minRsi1h };
     await db
       .prepare(
-        `INSERT INTO picks (desk, created_at, run_id, symbol, side, entry_kind, price, entry, stop, target, score, verdict, probability, model, horizon_hours, is_repeat, body)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO picks (desk, created_at, run_id, symbol, side, entry_kind, price, entry, stop, target, score, verdict, probability, model, horizon_hours, is_repeat,
+                            rules_version, pick_style, min_rsi_1h, body)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         desk, new Date(now).toISOString(), scan.runId, option.symbol, option.side, choice.entryKind, option.price,
         levels.entry, levels.stop, levels.target, option.score, choice.verdict, ai && ai.choice >= 0 ? ai.probability : null,
-        model, horizonHours, 0, JSON.stringify(body),
+        model, horizonHours, 0, PICK_RULES_VERSION, style, minRsi1h, JSON.stringify(body),
       )
       .run();
   }
@@ -1599,7 +1600,7 @@ export class Engine extends DurableObject<Env> {
     if (!open.results.length) return;
     const market = await this.market(desk);
     const watched = new Set(ds.symbols);
-    const update = db.prepare("UPDATE picks SET status = ?, result_r = ?, filled_at = ?, resolved_at = ? WHERE id = ?");
+    const update = db.prepare("UPDATE picks SET status = ?, result_r = ?, hit = ?, filled_at = ?, resolved_at = ? WHERE id = ?");
     const statements: D1PreparedStatement[] = [];
     const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
     const bySymbol = new Map<string, typeof open.results>();
@@ -1608,7 +1609,7 @@ export class Engine extends DurableObject<Env> {
       // Монету прибрали зі списку: свічок у кеші немає, тож прострочені ідеї закриваються без результату.
       if (!watched.has(symbol)) {
         for (const p of list) {
-          if (Date.parse(p.created_at) + p.horizon_hours * HOUR <= now) statements.push(update.bind("expired", null, null, new Date(now).toISOString(), p.id));
+          if (Date.parse(p.created_at) + p.horizon_hours * HOUR <= now) statements.push(update.bind("expired", null, null, null, new Date(now).toISOString(), p.id));
         }
         continue;
       }
@@ -1619,7 +1620,9 @@ export class Engine extends DurableObject<Env> {
           h1,
           now,
         );
-        if (res.status !== "open" || res.filledAt !== null) statements.push(update.bind(res.status, res.resultR, iso(res.filledAt), iso(res.resolvedAt), p.id));
+        // hit лишається null, поки вхід не виконався: там події +1R не було й бути не могло.
+        if (res.status !== "open" || res.filledAt !== null)
+          statements.push(update.bind(res.status, res.resultR, res.filledAt === null ? null : res.hit ? 1 : 0, iso(res.filledAt), iso(res.resolvedAt), p.id));
       }
     }
     if (statements.length) await db.batch(statements);

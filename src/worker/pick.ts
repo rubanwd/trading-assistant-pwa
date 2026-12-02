@@ -28,6 +28,27 @@ export const PICK_STYLES: readonly PickStyle[] = ["short", "swing"];
 export const PICK_STOP: { tf: "1h" | "4h"; atr: number } = { tf: "4h", atr: 1.5 };
 /** Ціль ідеї: 2R від входу. */
 export const PICK_TARGET_R = 2;
+/**
+ * Версія правил ідеї: пишеться в `picks.rules_version`. Без неї історію не можна різати на однорідні періоди —
+ * за перші два тижні форвард-тесту правила мінялись тричі, і підсумок «за весь час» змішував різні системи.
+ * 1 — до 02.12.2026: шкала ймовірності «без переваги ≈30%», діапазон 5–95%.
+ * 2 — шкала прив'язана до фактичної базової частоти цілі (PICK_TARGET_BASE_RATE), діапазон 3–60%.
+ * Піднімай номер щоразу, коли змінюється те, ЩО система пропонує: бал, фільтри, рівні, горизонт або питання до моделі.
+ */
+export const PICK_RULES_VERSION = 2;
+/**
+ * Базова частота події «ціль 2R раніше за стоп у межах горизонту»: скільки ідей доходять до цілі взагалі.
+ * Бектест 2023-11 — 2026-10 на бойових правилах (swing, RSI 1h ≥ 65), 8047 ідей: 15% (навчання 16%, тест 14%).
+ * На проді за перші два тижні 15 зі 173 закритих ідей (8.7%), серед вибраних моделлю 13 зі 118 (11%) — у межах шуму.
+ * Саме цим числом калібрується шкала агента `pick`: до цього він у середньому обіцяв 37% і завищував утричі.
+ * Змінюючи, перепиши й сусідні орієнтири в PICK_SYSTEM і підніми PICK_RULES_VERSION.
+ */
+export const PICK_TARGET_BASE_RATE = 0.15;
+/**
+ * Базова частота проміжної події «ціна пройшла +1R до закриття» (`picks.hit`): у тому ж бектесті 38%.
+ * Нею міряють влучність, бо ціль 2R трапляється надто рідко, а закриття за часом у дрібному плюсі нічого не означає.
+ */
+export const PICK_HIT_BASE_RATE = 0.38;
 /** Скільки найкращих за балом варіантів іде до моделі. */
 export const PICK_TOP = 3;
 /** Бал, нижче якого ідея вважається слабкою: ринок без чіткої переваги. */
@@ -379,6 +400,7 @@ const levelsOut = (l: PickLevels) => ({ entry: l.entry, stop: l.stop, target: l.
 export function pickInput(a: PickInputArgs) {
   return {
     horizon_hours: a.horizonHours,
+    target_base_rate_pct: Math.round(PICK_TARGET_BASE_RATE * 100),
     direction_basis: (a.style ?? "short") === "short" ? "short_term" : "higher_timeframes",
     momentum_filter_rsi_1h: a.minRsi1h || null,
     market: { mood: a.market.mood, btc_trend_4h: a.market.btcTrend, share_above_ema200_4h: a.market.breadth },
@@ -412,7 +434,7 @@ direction_basis показує, як код вибирав напрямок. sho
 Усі ціни порахував код: не змінюй їх і не пропонуй інших рівнів чи розміру позиції. Розмір позиції рахує код.
 momentum_filter_rsi_1h: якщо задано, код уже пропустив лише варіанти з RSI 1h у бік угоди не нижче цього порогу. У бектесті саме такі входи за ринком дали плюс, а входи «спокійно біля середньої» програвали. Тож високий RSI і розтягнутість від EMA20 у такому разі не причина відмовитися: відмовляйся за іншими ознаками. Лімітки на відкаті тоді немає.
 Вхід entry_market — за ринком зараз; entry_pullback — лімітний ордер на відкаті до опори (може не виконатися за horizon_hours). Обери pullback, якщо ціна розтягнута від середніх або поруч сильний рівень; market, якщо рух лише почався і відкат малоймовірний. Якщо entry_pullback немає, обирай market.
-Імовірність означає одне: протягом horizon_hours після входу ціна дійде до target раніше, ніж до stop. Ціль 2R, тож без переваги це близько 30%; давай вище лише за конкретні ознаки, які називаєш. Ціле число від 5 до 95.
+Імовірність означає одне: протягом horizon_hours після входу ціна дійде до target раніше, ніж до stop. Це рідкісна подія: у бектесті за три роки на цих самих правилах вона справджувалась у ${Math.round(PICK_TARGET_BASE_RATE * 100)}% ідей (target_base_rate_pct), а живі оцінки моделі були завищені втричі. Тож ${Math.round(PICK_TARGET_BASE_RATE * 100)}% — звичайна ідея без переваги, 25% — сильна, понад 35% майже не буває; нижче 10% став там, де ознаки суперечать одна одній. Ціле число від 3 до 60. Не підвищуй оцінку за «високий бал» чи «сильний тренд» — лише за конкретну ознаку, яку називаєш в arguments_for. Якщо переваги немає, не завищуй: краще choice -1.
 choice: index вибраного варіанта або -1, якщо жоден не вартий входу (ознаки суперечать одна одній, ринок проти в межах direction_basis, новина високого впливу, близька макроподія).
 Пиши українською, коротко, по одному факту на пункт.
 Поверни:
@@ -455,7 +477,10 @@ export interface PickAi {
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const list = (v: unknown) => (Array.isArray(v) ? v.map((x) => str(x, 240)).filter(Boolean).slice(0, 4) : []);
 
-/** Перевірка відповіді кодом: індекс у межах, ймовірність 5–95%, лімітний вхід лише там, де код його порахував. */
+/** Межі ймовірності цілі: верхня близька до найвищої правдоподібної оцінки, щоб стара шкала 5–95% не поверталась. */
+export const PICK_PROB_RANGE = { min: 3, max: 60 } as const;
+
+/** Перевірка відповіді кодом: індекс у межах, ймовірність 3–60%, лімітний вхід лише там, де код його порахував. */
 export function sanitizePick(raw: unknown, options: PickOption[]): PickAi {
   const r = (raw ?? {}) as Record<string, unknown>;
   const choice = r.choice;
@@ -467,7 +492,7 @@ export function sanitizePick(raw: unknown, options: PickOption[]): PickAi {
   return {
     choice,
     entry,
-    probability: Math.min(95, Math.max(5, Math.round(p))) / 100,
+    probability: Math.min(PICK_PROB_RANGE.max, Math.max(PICK_PROB_RANGE.min, Math.round(p))) / 100,
     summary: str(r.summary, 300),
     argumentsFor: list(r.arguments_for),
     argumentsAgainst: list(r.arguments_against),
@@ -518,6 +543,12 @@ export interface PickOutcome {
   status: PickStatus;
   /** Результат у R без комісій; null, поки ідея відкрита або вхід не виконався. */
   resultR: number | null;
+  /**
+   * Чи пройшла ціна +1R від входу до закриття ідеї. Ціль 2R трапляється надто рідко, щоб нею міряти влучність,
+   * а закриття за часом у дрібному плюсі нічого не означає: +1R — проміжна подія, яку видно і яку можна калібрувати
+   * (так само, як `hit` у сигналів). У свічці стопа не зараховується: порядок цін усередині свічки невідомий.
+   */
+  hit: boolean;
   filledAt: number | null;
   resolvedAt: number | null;
 }
@@ -532,9 +563,11 @@ export function resolvePick(t: PickTrade, h1: Candle[], now: number): PickOutcom
   const dir = long ? 1 : -1;
   const risk = Math.abs(t.entry - t.stop);
   const r = (price: number) => (risk === 0 ? 0 : Number((((price - t.entry) / risk) * dir).toFixed(2)));
+  const oneR = t.entry + dir * risk;
   const deadline = t.createdAt + t.horizonMs;
   let filledAt: number | null = t.entryKind === "market" ? t.createdAt : null;
   let lastClose: number | null = null;
+  let hit = false;
   for (const c of h1) {
     if (c.closeTime <= t.createdAt) continue;
     if (c.openTime >= deadline) break;
@@ -547,11 +580,12 @@ export function resolvePick(t: PickTrade, h1: Candle[], now: number): PickOutcom
       filledAt = c.openTime;
       fillCandle = true;
     }
-    if (long ? c.low <= t.stop : c.high >= t.stop) return { status: "stop", resultR: -1, filledAt, resolvedAt: c.closeTime };
-    // У свічці входу на відкаті ціна спершу йшла проти угоди: ціль у ній не зараховуємо.
-    if (!fillCandle && (long ? c.high >= t.target : c.low <= t.target)) return { status: "target", resultR: r(t.target), filledAt, resolvedAt: c.closeTime };
+    if (long ? c.low <= t.stop : c.high >= t.stop) return { status: "stop", resultR: -1, hit, filledAt, resolvedAt: c.closeTime };
+    // У свічці входу на відкаті ціна спершу йшла проти угоди: ні цілі, ні +1R у ній не зараховуємо.
+    if (!fillCandle && (long ? c.high >= oneR : c.low <= oneR)) hit = true;
+    if (!fillCandle && (long ? c.high >= t.target : c.low <= t.target)) return { status: "target", resultR: r(t.target), hit: true, filledAt, resolvedAt: c.closeTime };
   }
-  if (now < deadline) return { status: "open", resultR: null, filledAt, resolvedAt: null };
-  if (filledAt === null) return { status: "unfilled", resultR: null, filledAt: null, resolvedAt: deadline };
-  return { status: "expired", resultR: lastClose === null ? 0 : r(lastClose), filledAt, resolvedAt: deadline };
+  if (now < deadline) return { status: "open", resultR: null, hit, filledAt, resolvedAt: null };
+  if (filledAt === null) return { status: "unfilled", resultR: null, hit: false, filledAt: null, resolvedAt: deadline };
+  return { status: "expired", resultR: lastClose === null ? 0 : r(lastClose), hit, filledAt, resolvedAt: deadline };
 }

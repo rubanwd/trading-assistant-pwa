@@ -41,6 +41,8 @@ export interface PickBtTrade {
   status: PickStatus;
   resultR: number | null;
   netR: number | null;
+  /** Чи пройшла ціна +1R до закриття: та сама подія, що й `picks.hit` на проді. */
+  hit: boolean;
   /** Старший тренд монети (класичний, 1d) і швидкий тренд орієнтира на 1d у момент ідеї: для розбору «проти глобального». */
   coinTrend1d: Trend | null;
   leaderTrend1d: Trend | null;
@@ -131,6 +133,7 @@ export function simulatePicks(steps: Iterable<PickStep>, h1: Map<string, Candle[
         score: o.score,
         status: res.status,
         resultR: res.resultR,
+        hit: res.hit,
         netR: netR({ side: o.side, entry_kind: "market", entry: lv.entry, stop: lv.stop, status: res.status, result_r: res.resultR }, { makerPct: cfg.makerPct, takerPct: cfg.takerPct }),
         coinTrend1d: snap.regime.higherTrend,
         leaderTrend1d: lead ? fastTrend(lead.tf["1d"]) : null,
@@ -205,7 +208,12 @@ export interface PickSummary {
   ideas: number;
   closed: number;
   wins: number;
+  /** Закрились у плюсі (разом із закриттями за часом): не плутати з влучністю. */
   winRate: number | null;
+  /** Дійшли до цілі 2R — база, до якої калібрується шкала агента `pick` (PICK_TARGET_BASE_RATE). */
+  targetRate: number | null;
+  /** Пройшли +1R від входу. */
+  hitRate: number | null;
   avgR: number | null;
   totalR: number;
   maxDrawdownR: number;
@@ -235,6 +243,8 @@ export function pickSummary(trades: PickBtTrade[]): PickSummary {
     closed: closed.length,
     wins,
     winRate: closed.length ? Number((wins / closed.length).toFixed(3)) : null,
+    targetRate: closed.length ? Number((closed.filter((x) => x.status === "target").length / closed.length).toFixed(3)) : null,
+    hitRate: closed.length ? Number((closed.filter((x) => x.hit).length / closed.length).toFixed(3)) : null,
     avgR: avg(closed),
     totalR: Number(total.toFixed(2)),
     maxDrawdownR: Number(dd.toFixed(2)),

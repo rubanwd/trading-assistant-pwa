@@ -1,5 +1,5 @@
 import { feeR, type Fees, type Side } from "../shared/risk";
-import type { PickStatus, PickVerdict } from "./pick";
+import { PICK_HIT_BASE_RATE, PICK_TARGET_BASE_RATE, type PickStatus, type PickVerdict } from "./pick";
 
 /**
  * Облік ідей скану: результат кожної ідеї й підсумки. Чисті функції; рядки бере API з таблиці picks.
@@ -24,6 +24,13 @@ export interface PickRecord {
   resolved_at: string | null;
   /** Скільки разів поспіль ідею повторили наступні скани. */
   repeats: number;
+  /** Чи пройшла ціна +1R до закриття: 1 | 0; null у відкритих, без входу та в ідеях до міграції 0019. */
+  hit?: number | null;
+  /** Версія правил, за якими складено ідею (PICK_RULES_VERSION). */
+  rules_version?: number | null;
+  /** Стиль балу й поріг фільтра імпульсу на момент ідеї: щоб історію можна було різати на однорідні періоди. */
+  pick_style?: string | null;
+  min_rsi_1h?: number | null;
 }
 
 /** win — ідея підтвердилась (ціль або закриття за часом у плюсі); loss — програла; open — ще триває; none — вхід не виконався. */
@@ -64,15 +71,30 @@ export interface PickGroup {
   target: number;
   stop: number;
   expired: number;
-  /** Частка підтверджених серед закритих з входом, 0..1. */
+  /**
+   * Частка закритих ідей, що вийшли в плюс. Увага: сюди входять і закриття за часом у дрібному плюсі,
+   * тож це не «влучність» — для неї дивись targetRate і hitRate.
+   */
   winRate: number | null;
+  /** Частка закритих, що дійшли до цілі 2R. Головна метрика влучності: закриття за часом її не роздуває. */
+  targetRate: number | null;
+  /** Скільки закритих ідей пройшли +1R і по скількох це взагалі відомо (у старих ідеях hit не писався). */
+  hits: number;
+  hitKnown: number;
+  hitRate: number | null;
   /** Після комісій. */
   avgR: number | null;
   totalR: number;
+  /** Скільки з totalR зробили влучання в ціль і скільки — усі інші закриті ідеї. */
+  targetR: number;
+  restR: number;
 }
 
 export function group(rows: PickRecord[], fees: Fees): PickGroup {
-  const g: PickGroup = { ideas: rows.length, open: 0, unfilled: 0, wins: 0, losses: 0, target: 0, stop: 0, expired: 0, winRate: null, avgR: null, totalR: 0 };
+  const g: PickGroup = {
+    ideas: rows.length, open: 0, unfilled: 0, wins: 0, losses: 0, target: 0, stop: 0, expired: 0,
+    winRate: null, targetRate: null, hits: 0, hitKnown: 0, hitRate: null, avgR: null, totalR: 0, targetR: 0, restR: 0,
+  };
   let closed = 0;
   for (const r of rows) {
     const o = outcome(r);
@@ -82,17 +104,30 @@ export function group(rows: PickRecord[], fees: Fees): PickGroup {
       closed++;
       if (o === "win") g.wins++;
       else g.losses++;
-      if (r.status === "target") g.target++;
-      else if (r.status === "stop") g.stop++;
-      else g.expired++;
-      g.totalR += netR(r, fees) ?? 0;
+      const net = netR(r, fees) ?? 0;
+      if (r.status === "target") {
+        g.target++;
+        g.targetR += net;
+      } else {
+        if (r.status === "stop") g.stop++;
+        else g.expired++;
+        g.restR += net;
+      }
+      if (r.hit !== null && r.hit !== undefined) {
+        g.hitKnown++;
+        if (r.hit) g.hits++;
+      }
     }
   }
-  g.totalR = Number(g.totalR.toFixed(2));
+  g.targetR = Number(g.targetR.toFixed(2));
+  g.restR = Number(g.restR.toFixed(2));
+  g.totalR = Number((g.targetR + g.restR).toFixed(2));
   if (closed) {
     g.winRate = g.wins / closed;
+    g.targetRate = g.target / closed;
     g.avgR = Number((g.totalR / closed).toFixed(2));
   }
+  if (g.hitKnown) g.hitRate = g.hits / g.hitKnown;
   return g;
 }
 
@@ -101,8 +136,11 @@ export interface PickSummary {
   byVerdict: Record<PickVerdict, PickGroup>;
   bySide: Record<Side, PickGroup>;
   byEntry: Record<"market" | "pullback", PickGroup>;
-  /** Оцінки ШІ проти факту: середня обіцяна ймовірність цілі й частка ідей, що дійшли до цілі. */
-  calibration: { n: number; predicted: number | null; actual: number | null };
+  /**
+   * Оцінки ШІ проти факту: середня обіцяна ймовірність цілі й частка ідей, що дійшли до цілі.
+   * `anchor` і `hitAnchor` — базові частоти цілі й події +1R із бектесту: з ними порівнюють targetRate і hitRate.
+   */
+  calibration: { n: number; predicted: number | null; actual: number | null; anchor: number; hitAnchor: number };
 }
 
 export function summarize(rows: PickRecord[], fees: Fees): PickSummary {
@@ -118,6 +156,8 @@ export function summarize(rows: PickRecord[], fees: Fees): PickSummary {
       n: rated.length,
       predicted: rated.length ? rated.reduce((s, r) => s + r.probability!, 0) / rated.length : null,
       actual: rated.length ? rated.filter((r) => r.status === "target").length / rated.length : null,
+      anchor: PICK_TARGET_BASE_RATE,
+      hitAnchor: PICK_HIT_BASE_RATE,
     },
   };
 }

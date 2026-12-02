@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { choosePick, fastTrend, hasMomentum, PICK_SCHEMA, pickInput, pickLevels, rankPicks, resolvePick, sanitizePick, scoreShort, scoreSide, shortMarket, type PickOption } from "../src/worker/pick";
+import { choosePick, fastTrend, hasMomentum, PICK_HIT_BASE_RATE, PICK_PROB_RANGE, PICK_SCHEMA, PICK_TARGET_BASE_RATE, pickInput, pickLevels, rankPicks, resolvePick, sanitizePick, scoreShort, scoreSide, shortMarket, type PickOption } from "../src/worker/pick";
 import type { MarketRegime } from "../src/worker/regime";
 import { netR, outcome, summarize, type PickRecord } from "../src/worker/pickStats";
 import { buildSnapshot, type Snapshot } from "../src/worker/snapshot";
@@ -166,12 +166,16 @@ describe("вибір моделі", () => {
     expect(input.options).toHaveLength(2);
     expect(input.options[0]!.entry_market.stop).toBe(options[0]!.market.stop);
     expect(JSON.stringify(input)).not.toContain("openTime");
+    expect(input.target_base_rate_pct).toBe(Math.round(PICK_TARGET_BASE_RATE * 100));
     expect(PICK_SCHEMA.required).toContain("choice");
   });
 
   it("перевіряє індекс і ймовірність", () => {
     expect(sanitizePick(answer, options).choice).toBe(1);
-    expect(sanitizePick({ ...answer, probability_pct: 120 }, options).probability).toBe(0.95);
+    // Шкала прив'язана до фактичної базової частоти цілі: стара оцінка «90%» зрізається до верхньої межі.
+    expect(sanitizePick({ ...answer, probability_pct: 120 }, options).probability).toBe(PICK_PROB_RANGE.max / 100);
+    expect(sanitizePick({ ...answer, probability_pct: 90 }, options).probability).toBe(PICK_PROB_RANGE.max / 100);
+    expect(sanitizePick({ ...answer, probability_pct: 1 }, options).probability).toBe(PICK_PROB_RANGE.min / 100);
     expect(() => sanitizePick({ ...answer, choice: 5 }, options)).toThrow();
     expect(() => sanitizePick({ ...answer, choice: 0.5 }, options)).toThrow();
     expect(() => sanitizePick({ ...answer, probability_pct: "x" }, options)).toThrow();
@@ -225,6 +229,20 @@ describe("результат ідеї", () => {
     const short = { ...trade, side: "short" as const, stop: 103, target: 94 };
     expect(resolvePick(short, after([[100, 101, 93.5, 94]]), created + 2 * H)).toMatchObject({ status: "target", resultR: 2 });
   });
+
+  it("подія +1R: ціль зараховує завжди, стоп без неї — ні", () => {
+    // Вхід 100, стоп 97, ціль 106: +1R — це 103.
+    expect(resolvePick(trade, after([[100, 102, 99, 101], [101, 106.5, 100, 106]]), created + 3 * H).hit).toBe(true);
+    expect(resolvePick(trade, after([[100, 102, 96, 97]]), created + 2 * H)).toMatchObject({ status: "stop", hit: false });
+    // Ціна пройшла +1R, а потім повернулась і закрилась за часом: подія все одно була.
+    const rows: [number, number, number, number][] = [[100, 104, 99, 103], ...Array.from({ length: 23 }, () => [103, 103, 99, 100] as [number, number, number, number])];
+    expect(resolvePick(trade, after(rows), created + 25 * H)).toMatchObject({ status: "expired", hit: true });
+    // У свічці, де ціна дійшла до +1R і до стопа, перевагу має стоп і подія не зараховується.
+    expect(resolvePick(trade, after([[100, 104, 96, 97]]), created + 2 * H)).toMatchObject({ status: "stop", hit: false });
+    // Без входу події бути не може.
+    const limit = { ...trade, entryKind: "pullback" as const, entry: 99 };
+    expect(resolvePick(limit, after(Array.from({ length: 24 }, () => [100, 104, 99.5, 100] as [number, number, number, number])), created + 25 * H)).toMatchObject({ status: "unfilled", hit: false });
+  });
 });
 
 describe("облік ідей", () => {
@@ -266,6 +284,28 @@ describe("облік ідей", () => {
     expect(s.byVerdict.pick).toMatchObject({ ideas: 4, wins: 1, losses: 1 });
     expect(s.bySide.short).toMatchObject({ ideas: 1, losses: 1 });
     expect(s.byEntry.pullback).toMatchObject({ ideas: 1, unfilled: 1 });
-    expect(s.calibration).toEqual({ n: 2, predicted: 0.4, actual: 0.5 });
+    expect(s.calibration).toEqual({ n: 2, predicted: 0.4, actual: 0.5, anchor: PICK_TARGET_BASE_RATE, hitAnchor: PICK_HIT_BASE_RATE });
+  });
+
+  it("влучність окремо від плюса: частка цілі, внесок цілі й подія +1R", () => {
+    const rows: PickRecord[] = [
+      { ...base, hit: 1 },
+      { ...base, id: 2, status: "expired", result_r: 0.2, hit: 1 },
+      { ...base, id: 3, status: "expired", result_r: 0.1, hit: 0 },
+      { ...base, id: 4, status: "stop", result_r: -1, hit: 0 },
+      // Стара ідея без позначки: у частку +1R не входить, у решту підсумків — так.
+      { ...base, id: 5, status: "stop", result_r: -1, hit: null },
+    ];
+    const g = summarize(rows, fees).all;
+    expect(g).toMatchObject({ wins: 3, losses: 2, target: 1, stop: 2, expired: 2, hits: 2, hitKnown: 4 });
+    // «У плюсі» 60%, але до цілі дійшла лише одна ідея з п'яти.
+    expect(g.winRate).toBeCloseTo(0.6);
+    expect(g.targetRate).toBeCloseTo(0.2);
+    expect(g.hitRate).toBeCloseTo(0.5);
+    // Весь плюс робить ціль: решта закритих ідей у мінусі.
+    expect(g.targetR).toBeCloseTo(1.98, 2);
+    // 0.17 + 0.07 після комісій проти двох стопів по −1.03.
+    expect(g.restR).toBeCloseTo(-1.82, 2);
+    expect(g.totalR).toBeCloseTo(g.targetR + g.restR, 2);
   });
 });

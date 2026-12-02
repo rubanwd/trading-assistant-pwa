@@ -65,7 +65,7 @@ async function main() {
   process.stderr.write(`  готово за ${((Date.now() - t0) / 1000).toFixed(0)} с\n\n`);
 
   const line = (s: PickSummary) =>
-    `${String(s.closed).padStart(6)} ідей · підтвердились ${((s.winRate ?? 0) * 100).toFixed(0)}% · середнє ${fmt(s.avgR)}R · разом ${s.totalR}R · просадка ${s.maxDrawdownR}R · лонги ${s.longs} (${fmt(s.longAvgR)}R) · шорти ${s.shorts} (${fmt(s.shortAvgR)}R)`;
+    `${String(s.closed).padStart(6)} ідей · у плюсі ${((s.winRate ?? 0) * 100).toFixed(0)}% · ціль ${((s.targetRate ?? 0) * 100).toFixed(0)}% · +1R ${((s.hitRate ?? 0) * 100).toFixed(0)}% · середнє ${fmt(s.avgR)}R · разом ${s.totalR}R · просадка ${s.maxDrawdownR}R · лонги ${s.longs} (${fmt(s.longAvgR)}R) · шорти ${s.shorts} (${fmt(s.shortAvgR)}R)`;
   const days = (end - start) / 86_400_000;
   for (const [i, [name]] of variants.entries()) {
     const tr = results[i]!;
