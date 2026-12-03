@@ -11,7 +11,22 @@ import { calibration, hit, loadStats } from "./stats";
 import { netR, outcome, summarize, type PickRecord } from "./pickStats";
 import type { Fees } from "../shared/risk";
 import { CRYPTO_LEADER, parseDesk, STOCKS_LEADER_DEFAULT, type Desk } from "../shared/desk";
-import { botEnabledKey, botKeys, BOTS, CARRY_KEYS, carryConfig, TREND_KEYS, trendConfig, CHANNEL_KEYS, channelConfig, isBotId, tubeConfig, type BotId } from "../shared/bots";
+import {
+  botEnabledKey,
+  botKeys,
+  BOTS,
+  CARRY_KEYS,
+  carryConfig,
+  CHANNEL_KEYS,
+  channelConfig,
+  isBotId,
+  PROFILE_KEYS,
+  profileConfig,
+  TREND_KEYS,
+  trendConfig,
+  tubeConfig,
+  type BotId,
+} from "../shared/bots";
 import { carryNetPct } from "./bots/carry";
 import { netR as tubeNetR, outcomeOf, tubeGroup, tubeSummarize, type TubeRecord } from "./bots/tubeStats";
 
@@ -724,7 +739,15 @@ app.get("/api/bots/:id", async (c) => {
   if (id === "trend") return c.json(await trendPage(db, days));
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
   const channel = id === "c2010";
-  const keys = [...Object.values(channel ? CHANNEL_KEYS : botKeys(id)), botEnabledKey(id), "risk_per_trade_pct", "deposit_usd", "fee_maker_pct", "fee_taker_pct"];
+  const profile = id === "vp";
+  const keys = [
+    ...Object.values(channel ? CHANNEL_KEYS : profile ? PROFILE_KEYS : botKeys(id)),
+    botEnabledKey(id),
+    "risk_per_trade_pct",
+    "deposit_usd",
+    "fee_maker_pct",
+    "fee_taker_pct",
+  ];
   const [rows, cycles, values, active] = await Promise.all([
     db.prepare(BOT_ORDERS).bind(id, since, 50000).all<TubeRecord>(),
     // Channel 20/10 торгує раз на кілька днів: журнал довший, щоб у ньому були денні сигнали.
@@ -736,7 +759,7 @@ app.get("/api/bots/:id", async (c) => {
   return c.json({
     bot: BOTS.find((b) => b.id === id),
     enabled: values[botEnabledKey(id)] !== "off",
-    config: channel ? channelConfig(values) : tubeConfig(values, id),
+    config: channel ? channelConfig(values) : profile ? profileConfig(values) : tubeConfig(values, id),
     riskPct: typeof values.risk_per_trade_pct === "number" ? values.risk_per_trade_pct : 0.5,
     depositUsd: typeof values.deposit_usd === "number" ? values.deposit_usd : null,
     from: since || null,

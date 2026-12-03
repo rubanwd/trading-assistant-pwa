@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -19,9 +19,10 @@ export const isTubeBot = (v: unknown): v is TubeBotId => typeof v === "string" &
  * breakout — стоп-ордери на тій самій відстані входять у бік руху, коли ціна її проходить (High Value Breakout);
  * channel — денний пробій каналу з підтягуванням стопа за коротшим каналом, без тейка (Channel 20/10);
  * carry — спот у лонг і шорт контракту на той самий обсяг, дохід — фандинг (Funding Carry);
- * trend — лонг монет вище денної середньої з частками за волатильністю (Trend Basket).
+ * trend — лонг монет вище денної середньої з частками за волатильністю (Trend Basket);
+ * profile — рівні з горизонтального профілю обсягу: краї зони вартості й POC (Volume Profile).
  */
-export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend";
+export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile";
 
 export interface BotInfo {
   id: BotId;
@@ -67,6 +68,13 @@ export const BOTS: BotInfo[] = [
     desk: "crypto",
     mode: "trend",
     summary: "Десять найбільших монет: раз на добу лонг тих, що закрились вище 50-денної середньої, решта без позиції. Частка кожної — за її волатильністю, щоб усі ризикували порівну; разом не більше капіталу, без плеча.",
+  },
+  {
+    id: "vp",
+    name: "Volume Profile",
+    desk: "crypto",
+    mode: "profile",
+    summary: "Горизонтальний профіль обсягу за 10 діб: межі зони, де наторгували 70% обсягу. Щогодини стоп-ордери за цими межами входять у бік виходу з зони — за нею торгували мало, і ціна проходить її швидко. Стоп 2 ATR, тейк 3R.",
   },
 ];
 
@@ -153,7 +161,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -373,5 +381,124 @@ export function trendConfig(values: Record<string, unknown>): TrendBasketConfig 
   }
   const sides = values[TREND_KEYS.sides];
   if (sides === "long" || sides === "both") out.sides = sides;
+  return out;
+}
+
+// ── Профіль обсягу ─────────────────────────────────────────────────────────
+
+/**
+ * fade — лімітки на краях зони вартості з тейком на POC (оберт у балансі);
+ * break — стоп-ордери за краями зони з тейком у R (вихід із балансу).
+ */
+export type ProfileEntryMode = "fade" | "break";
+export const PROFILE_ENTRY_MODES: ProfileEntryMode[] = ["fade", "break"];
+
+/** Налаштування бота Volume Profile. Однакові для рушія й бектесту. */
+export interface ProfileConfig {
+  /** Скільки монет з найбільшою капіталізацією в списку бота. */
+  topN: number;
+  /** Скільки монет бере кожна година. */
+  pickN: number;
+  /** Вікно профілю: скільки останніх свічок 1h у нього входить (240 = 10 діб). */
+  profileHours: number;
+  /** На скільки смуг діляться ціни вікна. */
+  bins: number;
+  /** Зона вартості: скільки відсотків обсягу в неї входить. */
+  valueAreaPct: number;
+  entryMode: ProfileEntryMode;
+  /** Стоп за входом, ATR(14) 1h. */
+  stopAtr: number;
+  /** Тейк у режимі break, R. У режимі fade тейк — POC, тож R залежить від профілю. */
+  targetR: number;
+  /** У режимі fade ордер не ставиться, якщо POC дає менше ніж стільки R. */
+  minTargetR: number;
+  /** Стоп не ближче, % від входу: на ближчому комісії з'їдають надто велику частку R. */
+  minStopPct: number;
+  /** Ордер не ставиться, якщо край зони далі від ціни, ніж стільки ATR: за годину ціна до нього не дійде. */
+  maxEdgeAtr: number;
+  /**
+   * Монета пропускається, якщо зона вартості ширша за цю частку діапазону профілю: обсяг розмазано,
+   * одного центру немає. 0 вимикає фільтр.
+   */
+  balanceMax: number;
+  /** Позиція закривається за ринком, якщо за цей час не дійшла ні до тейка, ні до стопа. */
+  maxHoldHours: number;
+  /** Відкритих позицій разом із новими ордерами не більше. */
+  maxPositions: number;
+  /** Лише ордер у бік руху монети: ціна вище EMA20 1h — лише лонг, нижче — лише шорт. */
+  trendOnly: boolean;
+  /** Без нових ордерів, коли ринок без напрямку. */
+  skipNeutral: boolean;
+}
+
+/** Стартові значення: підібрані бектестом на 2023-11 — 2025-10 і перевірені на 2025-11 — 2026-10 (див. README). */
+export const PROFILE_DEFAULTS: ProfileConfig = {
+  topN: 20,
+  pickN: 3,
+  profileHours: 240,
+  bins: 50,
+  valueAreaPct: 70,
+  entryMode: "break",
+  stopAtr: 2,
+  targetR: 3,
+  minTargetR: 0.5,
+  minStopPct: 0.5,
+  maxEdgeAtr: 1.5,
+  balanceMax: 0,
+  maxHoldHours: 24,
+  maxPositions: 6,
+  trendOnly: false,
+  skipNeutral: false,
+};
+
+type ProfileNum = Exclude<keyof ProfileConfig, "entryMode" | "trendOnly" | "skipNeutral">;
+export const PROFILE_LIMITS: Record<ProfileNum, { min: number; max: number; integer?: boolean }> = {
+  topN: { min: 5, max: 30, integer: true },
+  pickN: { min: 1, max: 5, integer: true },
+  profileHours: { min: 48, max: 288, integer: true },
+  bins: { min: 10, max: 120, integer: true },
+  valueAreaPct: { min: 40, max: 95 },
+  stopAtr: { min: 0.3, max: 6 },
+  targetR: { min: 0.3, max: 6 },
+  minTargetR: { min: 0, max: 4 },
+  minStopPct: { min: 0, max: 5 },
+  maxEdgeAtr: { min: 0.25, max: 6 },
+  balanceMax: { min: 0, max: 1 },
+  maxHoldHours: { min: 1, max: 96 },
+  maxPositions: { min: 1, max: 15, integer: true },
+};
+
+export const PROFILE_KEYS: Record<keyof ProfileConfig, string> = {
+  topN: "vp_top_n",
+  pickN: "vp_pick_n",
+  profileHours: "vp_profile_hours",
+  bins: "vp_bins",
+  valueAreaPct: "vp_value_area_pct",
+  entryMode: "vp_entry_mode",
+  stopAtr: "vp_stop_atr",
+  targetR: "vp_target_r",
+  minTargetR: "vp_min_target_r",
+  minStopPct: "vp_min_stop_pct",
+  maxEdgeAtr: "vp_max_edge_atr",
+  balanceMax: "vp_balance_max",
+  maxHoldHours: "vp_max_hold_hours",
+  maxPositions: "vp_max_positions",
+  trendOnly: "vp_trend_only",
+  skipNeutral: "vp_skip_neutral",
+};
+
+/** Налаштування Volume Profile з таблиці settings; непридатне значення замінюється стартовим. */
+export function profileConfig(values: Record<string, unknown>): ProfileConfig {
+  const out = { ...PROFILE_DEFAULTS };
+  for (const [field, l] of Object.entries(PROFILE_LIMITS) as [ProfileNum, (typeof PROFILE_LIMITS)[ProfileNum]][]) {
+    const v = values[PROFILE_KEYS[field]];
+    if (typeof v === "number" && Number.isFinite(v) && v >= l.min && v <= l.max && (!l.integer || Number.isInteger(v))) out[field] = v;
+  }
+  const mode = values[PROFILE_KEYS.entryMode];
+  if (PROFILE_ENTRY_MODES.includes(mode as ProfileEntryMode)) out.entryMode = mode as ProfileEntryMode;
+  for (const field of ["trendOnly", "skipNeutral"] as const) {
+    const v = values[PROFILE_KEYS[field]];
+    if (v === "on" || v === "off") out[field] = v === "on";
+  }
   return out;
 }

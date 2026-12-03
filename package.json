@@ -14,6 +14,7 @@
     "backtest": "tsx scripts/backtest.ts",
     "backtest:tube": "tsx scripts/tube-backtest.ts",
     "backtest:pick": "tsx scripts/pick-backtest.ts",
+    "backtest:profile": "tsx scripts/profile-backtest.ts",
     "patterns": "tsx scripts/patterns.ts",
     "backtest:channel": "tsx scripts/channel-backtest.ts",
     "backtest:momentum": "tsx scripts/momentum-backtest.ts",

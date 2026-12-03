@@ -1,4 +1,20 @@
-import { botEnabledKey, botInfo, botKeys, CARRY_KEYS, CARRY_LIMITS, TREND_KEYS, TREND_LIMITS, CHANNEL_KEYS, CHANNEL_LIMITS, TUBE_BIAS_SIDES, TUBE_LIMITS, type TubeBotId } from "./bots";
+import {
+  botEnabledKey,
+  botInfo,
+  botKeys,
+  CARRY_KEYS,
+  CARRY_LIMITS,
+  CHANNEL_KEYS,
+  CHANNEL_LIMITS,
+  PROFILE_ENTRY_MODES,
+  PROFILE_KEYS,
+  PROFILE_LIMITS,
+  TREND_KEYS,
+  TREND_LIMITS,
+  TUBE_BIAS_SIDES,
+  TUBE_LIMITS,
+  type TubeBotId,
+} from "./bots";
 
 /**
  * Схема налаштувань: перевірка значень для API і підписи для екрана «Налаштування».
@@ -116,6 +132,55 @@ function channelSettings(): SettingSpec[] {
       kind: "number",
       check: n("entryWindowHours"),
     },
+  ];
+}
+
+/** Налаштування Volume Profile. */
+function profileSettings(): SettingSpec[] {
+  const g = "Боти" as const;
+  const name = botInfo("vp").name;
+  const n = (field: keyof typeof PROFILE_LIMITS) => num(PROFILE_LIMITS[field].min, PROFILE_LIMITS[field].max, PROFILE_LIMITS[field].integer);
+  return [
+    {
+      key: botEnabledKey("vp"),
+      group: g,
+      label: name,
+      help: "Паперова торгівля: щогодини горизонтальний профіль обсягу кожної монети топ-20, ордери на краях зони вартості або за ними. Ордери на біржу не йдуть. Вимкнений бот знімає ордери, а відкриті позиції веде до закриття.",
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    {
+      key: PROFILE_KEYS.entryMode,
+      group: g,
+      label: `${name}: як входити`,
+      help: "fade — лімітки на краях зони вартості (лонг на VAL, шорт на VAH) з тейком на POC: ставка на оберт у балансі (у бектесті на тестовому періоді в мінусі). break — стоп-ордери за краями з тейком у R: ставка на вихід із балансу. Ордери минулої години доводяться за старим режимом, нові ставляться за новим.",
+      kind: "enum",
+      options: PROFILE_ENTRY_MODES,
+      check: (v) => (PROFILE_ENTRY_MODES.includes(v as never) ? ok(v) : fail(PROFILE_ENTRY_MODES.join(", "))),
+    },
+    { key: PROFILE_KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за капіталізацією (CoinGecko) з контрактом на Bybit. Список спільний з іншими ботами.", kind: "number", check: n("topN") },
+    { key: PROFILE_KEYS.pickN, group: g, label: `${name}: монет щогодини`, help: "Беруться монети, у яких ціна найближче до краю зони вартості.", kind: "number", check: n("pickN") },
+    { key: PROFILE_KEYS.profileHours, group: g, label: `${name}: вікно профілю, свічок 1h`, help: "За скільки останніх годин будується профіль: 240 — 10 діб. Коротше вікно — ближчі рівні, які частіше оновлюються.", kind: "number", check: n("profileHours") },
+    { key: PROFILE_KEYS.bins, group: g, label: `${name}: смуг у профілі`, help: "На скільки смуг діляться ціни вікна. Більше смуг — точніші рівні, але більше шуму.", kind: "number", check: n("bins") },
+    { key: PROFILE_KEYS.valueAreaPct, group: g, label: `${name}: зона вартості, % обсягу`, help: "Скільки відсотків обсягу вікна входить у зону вартості: від смуги POC щоразу додається сусідня з більшим обсягом. 70% — класичне значення.", kind: "number", check: n("valueAreaPct") },
+    { key: PROFILE_KEYS.stopAtr, group: g, label: `${name}: стоп, ATR 1h від входу`, kind: "number", check: n("stopAtr") },
+    { key: PROFILE_KEYS.targetR, group: g, label: `${name}: тейк у режимі break, R`, help: "У режимі fade тейк — завжди POC, тож це поле на нього не впливає.", kind: "number", check: n("targetR") },
+    { key: PROFILE_KEYS.minTargetR, group: g, label: `${name}: у режимі fade тейк не менше, R`, help: "Коли POC близько до краю зони, тейк дає мало R і комісії з'їдають угоду: такий ордер не ставиться.", kind: "number", check: n("minTargetR") },
+    { key: PROFILE_KEYS.minStopPct, group: g, label: `${name}: стоп не ближче, % від входу`, kind: "number", check: n("minStopPct") },
+    { key: PROFILE_KEYS.maxEdgeAtr, group: g, label: `${name}: край не далі від ціни, ATR`, help: "Ордер живе годину: якщо край зони далі, ціна до нього не дійде, а рівні за цей час зміняться.", kind: "number", check: n("maxEdgeAtr") },
+    {
+      key: PROFILE_KEYS.balanceMax,
+      group: g,
+      label: `${name}: зона не ширша за частку діапазону`,
+      help: "Коли зона вартості займає майже весь діапазон профілю, обсяг розмазано й одного центру немає — монета пропускається. 0 вимикає фільтр.",
+      kind: "number",
+      check: n("balanceMax"),
+    },
+    { key: PROFILE_KEYS.maxHoldHours, group: g, label: `${name}: найдовше тримати позицію, год`, help: "Позиція, що не дійшла ні до тейка, ні до стопа, закривається за ринком.", kind: "number", check: n("maxHoldHours") },
+    { key: PROFILE_KEYS.maxPositions, group: g, label: `${name}: позицій не більше`, help: "Відкриті позиції разом із новими ордерами. Ризик кожної — ризик на угоду з групи «Ризик».", kind: "number", check: n("maxPositions") },
+    { key: PROFILE_KEYS.trendOnly, group: g, label: `${name}: лише в бік руху монети`, help: "on: ціна вище EMA20 1h — лише ордер у лонг, нижче — лише в шорт.", kind: "enum", options: ["on", "off"], check: onOff },
+    { key: PROFILE_KEYS.skipNeutral, group: g, label: `${name}: без ордерів у ринку без напрямку`, help: "on: коли ринок не бичачий і не ведмежий, нові ордери не ставляться.", kind: "enum", options: ["on", "off"], check: onOff },
   ];
 }
 
@@ -243,6 +308,7 @@ export const SETTINGS: SettingSpec[] = [
   ...channelSettings(),
   ...carrySettings(),
   ...trendSettings(),
+  ...profileSettings(),
   { key: "signal_cooldown_hours", group: "Сигнали", label: "Пауза для того самого сетапу по монеті, год", kind: "number", check: num(0, 72) },
   { key: "macro_blackout_hours", group: "Сигнали", label: "Без нових сигналів до макроподії, год", kind: "number", check: num(0, 24) },
   {

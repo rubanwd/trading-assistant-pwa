@@ -4,6 +4,7 @@ import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
 import { ChannelView } from "./ChannelBot";
+import { ProfileView } from "./ProfileBot";
 import { TrendView } from "./TrendBot";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
@@ -188,7 +189,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
 }
 
 /** Розділ «Боти»: список ботів, а вибраний бот відкривається окремою сторінкою. Поки боти працюють лише з крипто. */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend"];
+const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp"];
 
 export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: string | null) => void }) {
   const desk = useDesk();
@@ -210,6 +211,7 @@ export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: s
   if (bot === "c2010") return <ChannelView key={bot} id={bot} onBack={() => onOpen(null)} />;
   if (bot === "carry") return <CarryView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "trend") return <TrendView key={bot} onBack={() => onOpen(null)} />;
+  if (bot === "vp") return <ProfileView key={bot} onBack={() => onOpen(null)} />;
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
   return (
     <>

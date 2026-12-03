@@ -159,6 +159,9 @@ describe("налаштування", () => {
       chn_enabled: "on", chn_symbol: "BTCUSDT", chn_entry_days: 20, chn_exit_days: 10, chn_entry_window_hours: 2,
       cry_enabled: "on", cry_top_n: 20, cry_lookback_days: 3, cry_entry_apr: 20, cry_exit_apr: 5, cry_max_positions: 5,
       trb_enabled: "on", trb_top_n: 10, trb_sma_days: 50, trb_vol_days: 30, trb_target_vol: 0.5, trb_band: 0.25, trb_sides: "long",
+      vp_enabled: "on", vp_top_n: 20, vp_pick_n: 3, vp_profile_hours: 240, vp_bins: 50, vp_value_area_pct: 70, vp_entry_mode: "break",
+      vp_stop_atr: 2, vp_target_r: 3, vp_min_target_r: 0.5, vp_min_stop_pct: 0.5, vp_max_edge_atr: 1.5, vp_balance_max: 0,
+      vp_max_hold_hours: 24, vp_max_positions: 6, vp_trend_only: "off", vp_skip_neutral: "off",
     };
     expect(validateSettings(defaults).errors).toEqual({});
     expect(SETTINGS.map((s) => s.key).sort()).toEqual(Object.keys(defaults).sort());

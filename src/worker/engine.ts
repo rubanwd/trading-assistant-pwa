@@ -17,7 +17,27 @@ import {
   type Pipeline,
   type Transport,
 } from "./llm";
-import { BOT_IDS, botEnabledKey, botInfo, carryConfig, channelConfig, isTubeBot, SPOT_TAKER_PCT, trendConfig, TUBE_BOT_IDS, TUBE_FALLBACK, tubeConfig, type ChannelConfig, type TubeBotId, type TubeConfig } from "../shared/bots";
+import {
+  BOT_IDS,
+  botEnabledKey,
+  botInfo,
+  carryConfig,
+  channelConfig,
+  isTubeBot,
+  profileConfig,
+  SPOT_TAKER_PCT,
+  trendConfig,
+  TUBE_BOT_IDS,
+  TUBE_FALLBACK,
+  tubeConfig,
+  type BotId,
+  type BotMode,
+  type ChannelConfig,
+  type ProfileConfig,
+  type ProfileEntryMode,
+  type TubeBotId,
+  type TubeConfig,
+} from "../shared/bots";
 import { DAY_MS as TREND_DAY, trendState, trendTargets, withBand, type TrendState } from "./bots/trend";
 import { carryLegCost, carryNetPct, DAY_MS as CARRY_DAY, fundingApr, planCarry, spotBase, type FundingEvent } from "./bots/carry";
 import {
@@ -35,7 +55,16 @@ import {
   type ChannelSignal,
   type ChannelTrack,
 } from "./bots/channel";
-import { planCycle, resolveTube, TUBE_H1_LIMIT, TUBE_H4_LIMIT, tubeFeatures, tubeFeeR, type CyclePlan, type TubeFeatures, type TubeStatus } from "./bots/tube";
+import { planCycle, resolveTube, TUBE_H1_LIMIT, TUBE_H4_LIMIT, tubeFeatures, tubeFeeR, type CyclePlan, type TubeBias, type TubeFeatures, type TubeStatus } from "./bots/tube";
+import {
+  planProfileCycle,
+  PROFILE_H1_LIMIT,
+  profileFeatures,
+  profileFillMode,
+  type ProfileCyclePlan,
+  type ProfileFeatures,
+  type VolumeProfile,
+} from "./bots/profile";
 import { marketCaps, topUniverse } from "./bots/universe";
 import { atr } from "./indicators";
 import { choosePick, PICK_MIN_RSI_1H, PICK_RULES_VERSION, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
@@ -201,6 +230,8 @@ const BOT_CHUNK = 5;
 const UNIVERSE_KEY = "bot-universe";
 /** Невиконаний ордер живе годину: до наступного циклу бота. */
 const ORDER_TTL_MS = HOUR;
+/** Режим входу Volume Profile на момент попередньої години: за ним доводяться вже поставлені ордери. */
+const PROFILE_MODE_KEY = "vp-mode";
 
 const feeNum = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback);
 /** Комісії ботів із налаштувань. */
@@ -219,6 +250,8 @@ interface BotUniverse {
 
 interface BotPart {
   features: TubeFeatures[];
+  /** Профілі обсягу для бота Volume Profile; у частинах старих циклів поля немає. */
+  profiles?: ProfileFeatures[];
   errors: string[];
 }
 
@@ -244,6 +277,39 @@ export interface TubeOrderBody {
   offsetAtr: number;
   market: MarketRegime;
   cfg: Pick<TubeConfig, "entryAtr" | "biasRatio" | "biasSide" | "stopAtr" | "targetR" | "minStopPct" | "trendOnly" | "skipNeutral">;
+}
+
+/** Тіло ордера бота Volume Profile у bot_orders.body. */
+export interface ProfileOrderBody {
+  v: 1;
+  /** Ознаки монети в момент постановки. Сам масив смуг лежить окремо, у bins. */
+  features: Omit<ProfileFeatures, "profile"> & { profile: Omit<VolumeProfile, "bins" | "total"> };
+  /** Висоти смуг профілю для графіка: частка від найбільшої смуги, від нижньої. */
+  bins: number[];
+  offsetAtr: number;
+  targetR: number;
+  market: MarketRegime;
+  cfg: Pick<
+    ProfileConfig,
+    "entryMode" | "profileHours" | "bins" | "valueAreaPct" | "stopAtr" | "targetR" | "minTargetR" | "minStopPct" | "maxEdgeAtr" | "balanceMax" | "trendOnly" | "skipNeutral"
+  >;
+}
+
+/** Підсумок години бота Volume Profile у runs.detail (kind = 'bot'). */
+export interface ProfileCycleDetail {
+  bot: "vp";
+  bias: TubeBias | null;
+  market: MarketRegime | null;
+  universe: { source: string; at: string | null; size: number; error: string | null };
+  /** Монети в порядку вибору, з рівнями профілю. */
+  ranked: (Pick<ProfileFeatures, "symbol" | "price" | "atrPct" | "zone" | "balance" | "edgeAtr" | "pocAtr" | "vaWidthAtr"> & { poc: number; vah: number; val: number })[];
+  chosen: string[];
+  placed: number;
+  skipped: ProfileCyclePlan["skipped"];
+  resolved: Record<"filled" | "target" | "stop" | "timeout" | "cancelled", number>;
+  open: number;
+  note: string | null;
+  errors: string[];
 }
 
 /** Підсумок години бота в runs.detail (kind = 'bot'). */
@@ -1648,10 +1714,11 @@ export class Engine extends DurableObject<Env> {
     return tubeConfig(Object.fromEntries(await this.settingsMap()), id);
   }
 
-  /** Скільки монет потрібно ботам «труби» (для свічок): найбільший список серед увімкнених. 0 — усі вимкнені. */
+  /** Скільки монет потрібно ботам зі свічками 1h («труби» і Volume Profile): найбільший список серед увімкнених. 0 — усі вимкнені. */
   private async botUniverseSize(): Promise<number> {
     const values = Object.fromEntries(await this.settingsMap());
-    return Math.max(0, ...TUBE_BOT_IDS.filter((id) => values[botEnabledKey(id)] !== "off").map((id) => tubeConfig(values, id).topN));
+    const vp = values[botEnabledKey("vp")] !== "off" ? profileConfig(values).topN : 0;
+    return Math.max(0, vp, ...TUBE_BOT_IDS.filter((id) => values[botEnabledKey(id)] !== "off").map((id) => tubeConfig(values, id).topN));
   }
 
   /** Скільки монет має бути у спільному списку: боти «труби» і Funding Carry (йому свічки не потрібні). */
@@ -1688,6 +1755,7 @@ export class Engine extends DurableObject<Env> {
     if (a === "c2010" && b === "run") return this.channelRun(now);
     if (a === "carry" && b === "run") return this.carryRun(now);
     if (a === "trend" && b === "run") return this.trendRun(now);
+    if (a === "vp" && b === "run") return this.profileRun(now);
     if (isTubeBot(a) && b === "run") return this.botRun(a, now);
   }
 
@@ -1710,23 +1778,36 @@ export class Engine extends DurableObject<Env> {
     }
   }
 
-  /** Частина списку: свічки 1h і 4h з Bybit (через кеш) і ознаки монет; результат чекає на кроки run ботів. */
+  /**
+   * Частина списку: свічки 1h і 4h з Bybit (через кеш), ознаки монет і, якщо увімкнено Volume Profile,
+   * профіль обсягу з тих самих свічок 1h. Результат чекає на кроки run ботів.
+   */
   private async botData(index: number, now: number): Promise<void> {
+    const values = Object.fromEntries(await this.settingsMap());
     const size = await this.botUniverseSize();
+    const vpCfg = values[botEnabledKey("vp")] !== "off" ? profileConfig(values) : null;
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
     const symbols = (universe?.symbols ?? TUBE_FALLBACK).slice(0, size).slice(index * BOT_CHUNK, (index + 1) * BOT_CHUNK);
     const market = this.botMarket();
-    const part: BotPart = { features: [], errors: [] };
+    const part: BotPart = { features: [], profiles: [], errors: [] };
     // Не більше трьох монет одночасно, як у скані: спільні IP Cloudflare легко впираються в ліміт частоти Bybit.
     for (let i = 0; i < symbols.length; i += 3) {
       await Promise.all(
         symbols.slice(i, i + 3).map(async (symbol) => {
           try {
-            const [h1, h4] = await Promise.all([market.candles(symbol, "1h", TUBE_H1_LIMIT), market.candles(symbol, "4h", TUBE_H4_LIMIT)]);
-            const f = tubeFeatures(symbol, h1, h4.length ? timeframeFeatures(h4) : null);
+            const [h1, h4] = await Promise.all([
+              market.candles(symbol, "1h", Math.max(TUBE_H1_LIMIT, PROFILE_H1_LIMIT)),
+              market.candles(symbol, "4h", TUBE_H4_LIMIT),
+            ]);
+            const h4f = h4.length ? timeframeFeatures(h4) : null;
+            const f = tubeFeatures(symbol, h1, h4f);
             // Свіжа свічка 1h: інакше торги контрактом зупинено.
             if (f && f.closedAt >= now - 2 * HOUR) part.features.push(f);
             else part.errors.push(`${symbol}: немає свіжих свічок 1h`);
+            if (vpCfg) {
+              const pf = profileFeatures(symbol, h1, h4f, vpCfg);
+              if (pf && pf.closedAt >= now - 2 * HOUR) part.profiles!.push(pf);
+            }
           } catch (e) {
             part.errors.push(`${symbol}: ${String(e)}`.slice(0, 200));
           }
@@ -1737,20 +1818,23 @@ export class Engine extends DurableObject<Env> {
   }
 
   /**
-   * Година бота: спершу код рахує, що сталося з ордерами минулої години й відкритими позиціями (свічки 15m),
-   * знімає невиконані ордери, потім ставить нові для найрухливіших монет. Ордери паперові: на біржу нічого не йде.
+   * Супровід ордерів бота: що сталося з ордерами минулої години й відкритими позиціями (за свічками 15m).
+   * Невиконаний ордер знімається — нова година ставить нові. Спільне для всіх ботів, чиї ордери лежать у bot_orders
+   * (High Value Tube, High Value Breakout, Volume Profile). Зміни повертаються готовими statements: їх разом із
+   * новими ордерами виконує одна batch.
    */
-  private async botRun(id: TubeBotId, now: number): Promise<void> {
-    const started = Date.now();
+  private async botMaintain(
+    id: BotId,
+    mode: BotMode,
+    fees: Fees,
+    now: number,
+  ): Promise<{
+    statements: D1PreparedStatement[];
+    resolved: Record<"filled" | "target" | "stop" | "timeout" | "cancelled", number>;
+    open: { symbol: string; side: "long" | "short" }[];
+    errors: string[];
+  }> {
     const db = this.env.DB;
-    const values = Object.fromEntries(await this.settingsMap());
-    const cfg = tubeConfig(values, id);
-    const mode = botInfo(id).mode;
-    const enabled = values[botEnabledKey(id)] !== "off";
-    const word = mode === "breakout" ? "стоп-ордери" : "лімітки";
-    const fees = botFees(values);
-    await this.ctx.storage.put(`bot-last:${id}`, now);
-
     // 1. Супровід: ордери минулої години й відкриті позиції.
     const active = await db
       .prepare("SELECT id, created_at, symbol, side, entry, stop, target, expires_at, max_hold_hours, status, filled_at FROM bot_orders WHERE bot = ? AND status IN ('pending', 'open') ORDER BY id")
@@ -1806,6 +1890,27 @@ export class Engine extends DurableObject<Env> {
       }
     }
 
+    return { statements, resolved, open, errors };
+  }
+
+  /**
+   * Година бота: спершу код рахує, що сталося з ордерами минулої години й відкритими позиціями (свічки 15m),
+   * знімає невиконані ордери, потім ставить нові для найрухливіших монет. Ордери паперові: на біржу нічого не йде.
+   */
+  private async botRun(id: TubeBotId, now: number): Promise<void> {
+    const started = Date.now();
+    const db = this.env.DB;
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = tubeConfig(values, id);
+    const mode = botInfo(id).mode;
+    const enabled = values[botEnabledKey(id)] !== "off";
+    const word = mode === "breakout" ? "стоп-ордери" : "лімітки";
+    const fees = botFees(values);
+    await this.ctx.storage.put(`bot-last:${id}`, now);
+
+    const { statements, resolved, open, errors } = await this.botMaintain(id, mode, fees, now);
+    const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
+
     // 2. Нові ордери години. Ознаки спільні для всіх ботів; кожен бере лише свій розмір списку.
     let plan: CyclePlan | null = null;
     let note: string | null = null;
@@ -1852,6 +1957,93 @@ export class Engine extends DurableObject<Env> {
       market: plan?.market ?? null,
       universe: { source: universe?.source ?? "fallback", at: universe?.at ? new Date(universe.at).toISOString() : null, size: features.length, error: universe?.error ?? null },
       ranked: (plan?.ranked ?? []).map((f) => ({ symbol: f.symbol, price: f.price, atrPct: f.atrPct, volRatio: f.volRatio, score: f.score, trend4h: f.trend4h, change24hPct: f.change24hPct, ema20: f.ema20 })),
+      chosen: plan?.chosen ?? [],
+      placed: plan?.orders.length ?? 0,
+      skipped: plan?.skipped ?? [],
+      resolved,
+      open: open.length,
+      note,
+      errors: errors.slice(0, 20),
+    };
+    await this.logRun("bot", started, detail, plan || !enabled ? null : (note ?? `бот не поставив ордерів`), "crypto");
+  }
+
+  /**
+   * Година бота Volume Profile: супровід ордерів минулої години, потім нові ордери на краях зони вартості
+   * (у режимі fade — лімітки на VAL і VAH з тейком на POC; у режимі break — стоп-ордери за краями з тейком у R).
+   * Профілі обсягу вже порахував крок bot:data з тих самих свічок 1h. Ордери паперові: на біржу нічого не йде.
+   */
+  private async profileRun(now: number): Promise<void> {
+    const id = "vp" as const;
+    const started = Date.now();
+    const db = this.env.DB;
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = profileConfig(values);
+    const mode = profileFillMode(cfg.entryMode);
+    const enabled = values[botEnabledKey(id)] !== "off";
+    const word = cfg.entryMode === "break" ? "стоп-ордери" : "лімітки";
+    const fees = botFees(values);
+    await this.ctx.storage.put(`bot-last:${id}`, now);
+
+    // 1. Супровід: ордери минулої години й відкриті позиції. Режим можна змінити в налаштуваннях, а ордери
+    // минулої години треба довести за тими правилами, за якими їх поставлено (лімітка й стоп-ордер виконуються
+    // по-різному й платять різну комісію), тож попередній режим лежить у сховищі рушія.
+    const prevMode = (await this.ctx.storage.get<ProfileEntryMode>(PROFILE_MODE_KEY)) ?? cfg.entryMode;
+    const { statements, resolved, open, errors } = await this.botMaintain(id, profileFillMode(prevMode), fees, now);
+    if (prevMode !== cfg.entryMode) await this.ctx.storage.put<ProfileEntryMode>(PROFILE_MODE_KEY, cfg.entryMode);
+    const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
+
+    // 2. Нові ордери години. Профілі спільні з кроком bot:data; бот бере лише свій розмір списку.
+    let plan: ProfileCyclePlan | null = null;
+    let note: string | null = null;
+    const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
+    const mine = new Set((universe?.symbols ?? TUBE_FALLBACK).slice(0, cfg.topN));
+    const parts = await this.ctx.storage.get<BotPart>(Array.from({ length: Math.ceil(30 / BOT_CHUNK) }, (_, i) => `bot-part:${i}`));
+    // Лише свіжі профілі: частина з циклу, що не дійшов до кінця, могла пролежати годину.
+    const features = [...parts.values()].flatMap((x) => x.profiles ?? []).filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
+    errors.push(...[...parts.values()].flatMap((x) => x.errors));
+    if (!enabled) note = `бот вимкнено: нові ${word} не ставляться, відкриті позиції ведуться до закриття`;
+    else if (features.length < Math.max(cfg.pickN, Math.ceil(cfg.topN / 2))) note = `профіль лише для ${features.length} монет: ${word} цієї години не ставляться`;
+    else {
+      plan = planProfileCycle(features, open, cfg);
+      if (plan.idle === "neutral") note = `ринок без напрямку: ${word} цієї години не ставляться`;
+      const insert = db.prepare(
+        `INSERT INTO bot_orders (bot, desk, created_at, symbol, side, bias, near, rank, price, atr, entry, stop, target, expires_at, max_hold_hours, body)
+         VALUES (?, 'crypto', ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+      const byCoin = new Map(features.map((f) => [f.symbol, f]));
+      for (const o of plan.orders) {
+        const f = byCoin.get(o.symbol)!;
+        const { bins, total, ...levels } = f.profile;
+        const peak = Math.max(...bins, 0);
+        const body: ProfileOrderBody = {
+          v: 1,
+          features: { ...f, profile: levels },
+          bins: peak > 0 ? bins.map((v) => Number((v / peak).toFixed(3))) : bins.map(() => 0),
+          offsetAtr: o.offsetAtr,
+          targetR: o.targetR,
+          market: plan.market,
+          cfg: {
+            entryMode: cfg.entryMode, profileHours: cfg.profileHours, bins: cfg.bins, valueAreaPct: cfg.valueAreaPct, stopAtr: cfg.stopAtr, targetR: cfg.targetR,
+            minTargetR: cfg.minTargetR, minStopPct: cfg.minStopPct, maxEdgeAtr: cfg.maxEdgeAtr, balanceMax: cfg.balanceMax, trendOnly: cfg.trendOnly, skipNeutral: cfg.skipNeutral,
+          },
+        };
+        statements.push(
+          insert.bind(id, iso(now), o.symbol, o.side, o.bias, o.rank, o.price, o.atr, o.entry, o.stop, o.target, iso(now + ORDER_TTL_MS), cfg.maxHoldHours, JSON.stringify(body)),
+        );
+      }
+    }
+    if (statements.length) await db.batch(statements);
+
+    const detail: ProfileCycleDetail = {
+      bot: id,
+      bias: plan?.bias ?? null,
+      market: plan?.market ?? null,
+      universe: { source: universe?.source ?? "fallback", at: universe?.at ? new Date(universe.at).toISOString() : null, size: features.length, error: universe?.error ?? null },
+      ranked: (plan?.ranked ?? []).map((f) => ({
+        symbol: f.symbol, price: f.price, atrPct: f.atrPct, zone: f.zone, balance: f.balance, edgeAtr: f.edgeAtr, pocAtr: f.pocAtr, vaWidthAtr: f.vaWidthAtr,
+        poc: f.profile.poc, vah: f.profile.vah, val: f.profile.val,
+      })),
       chosen: plan?.chosen ?? [],
       placed: plan?.orders.length ?? 0,
       skipped: plan?.skipped ?? [],
