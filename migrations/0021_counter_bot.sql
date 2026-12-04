@@ -62,7 +62,7 @@ CREATE TABLE ctr_days (
 );
 
 INSERT INTO settings (key, value) VALUES
-  ('ctr_enabled', '"on"'),
+  ('ctr_enabled', '"off"'),
   ('ctr_top_n', '50'),
   ('ctr_parts', '4'),
   ('ctr_pick_n', '4'),
