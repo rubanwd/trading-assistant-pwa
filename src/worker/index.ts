@@ -692,6 +692,7 @@ interface CounterPositionRow {
   share: number;
   entry: number;
   target: number;
+  stop: number | null;
   liq: number;
   adds: number;
   status: "open" | "closed";
@@ -717,6 +718,7 @@ interface CounterOrderRow {
   atr: number;
   entry: number;
   target: number;
+  stop: number | null;
   basis: "profile" | "level" | "trend";
   offset_atr: number;
   expires_at: string | null;
@@ -791,7 +793,7 @@ async function counterPage(db: D1Database, days: number | null) {
       count: closed.length,
       wins: closed.filter((r) => r.net_pct > 0).length,
       netPct: Number(closed.reduce((sum, r) => sum + r.net_pct, 0).toFixed(4)),
-      byReason: ["target", "timeout", "liquidation"].map((reason) => ({
+      byReason: ["target", "stop", "timeout", "liquidation"].map((reason) => ({
         reason,
         count: closed.filter((r) => r.reason === reason).length,
         netPct: Number(closed.filter((r) => r.reason === reason).reduce((sum, r) => sum + r.net_pct, 0).toFixed(4)),
@@ -826,7 +828,7 @@ app.get("/api/bots", async (c) => {
       if (b.id === "ctr") {
         const [period, open, cycles] = await Promise.all([
           counterPeriod(db, since.slice(0, 10)),
-          db.prepare("SELECT symbol, side, entry, share, adds, target, liq, leverage, opened_at FROM ctr_positions WHERE status = 'open' ORDER BY id DESC LIMIT 1").first<CounterPositionRow>(),
+          db.prepare("SELECT symbol, side, entry, share, adds, target, stop, liq, leverage, opened_at FROM ctr_positions WHERE status = 'open' ORDER BY id DESC LIMIT 1").first<CounterPositionRow>(),
           botCycles<CounterCycleDetail>(db, b.id, 1),
         ]);
         const last = cycles[0] ?? null;

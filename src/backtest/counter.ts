@@ -7,6 +7,7 @@ import {
   counterLevel,
   counterPnlPct,
   counterRoiPct,
+  counterStop,
   counterTarget,
   needsAdd,
   planCounterCycle,
@@ -25,7 +26,7 @@ import type { SymbolCandles } from "./simulate";
  * Бектест бота Counter Trend: ті самі ознаки, рівні ліміток, план циклу й паперове виконання, що й у рушії
  * (src/worker/bots/counter.ts). Цикл щогодини о HH:04 (рушій стартує о :03): ознаки зі свічок 1h і 4h, що вже
  * закрились; лімітки живуть годину; виконання, добір, тейк, ліквідація й закриття за часом — за свічками 15m.
- * Облік у % капіталу бота: стопа немає, тож R не визначений.
+ * Облік у % капіталу бота, а не в R: розмір позиції задано часткою капіталу, а не ризиком.
  *
  * Чого бектест не бачить: черги в стакані (лімітка вважається виконаною, коли ціна її пройшла), проковзування
  * ліквідації в різкому русі (вона рахується за розрахунковою ціною), тарифної сітки підтримуючої маржі Bybit
@@ -102,7 +103,7 @@ export interface CounterTrade {
   adds: number;
   /** Маржа позиції, частка капіталу бота. */
   share: number;
-  reason: "target" | "timeout" | "liquidation";
+  reason: "target" | "stop" | "timeout" | "liquidation";
   /** Усе у % капіталу бота. */
   pnlPct: number;
   feePct: number;
@@ -187,7 +188,10 @@ export function simulateCounter(hours: CounterHour[], m15: Map<string, Candle[]>
     for (const ev of r.events) {
       if (ev.type === "fill") {
         filled++;
-        position = { symbol: ev.symbol, side: ev.side, share: legShare, leverage: cfg.leverage, entry: ev.price, target: counterTarget(ev.price, ev.side, cfg.takePct, cfg.leverage), liq: 0, adds: 0, filledAt: ev.at };
+        position = {
+          symbol: ev.symbol, side: ev.side, share: legShare, leverage: cfg.leverage, entry: ev.price,
+          target: counterTarget(ev.price, ev.side, cfg.takePct, cfg.leverage), stop: counterStop(ev.price, ev.side, cfg.stopPct, cfg.leverage), liq: 0, adds: 0, filledAt: ev.at,
+        };
         legs = [{ at: ev.at, share: legShare }];
         feePct = counterFeePct(legShare, cfg.leverage, "maker", bt.fees);
         slipPct = 0;
@@ -268,7 +272,7 @@ export interface CounterSummary {
   utilization: number;
   avgNetPct: number | null;
   avgHoldHours: number | null;
-  byReason: Record<"target" | "timeout" | "liquidation", { count: number; netPct: number }>;
+  byReason: Record<"target" | "stop" | "timeout" | "liquidation", { count: number; netPct: number }>;
   addRate: number | null;
   feePct: number;
   fundingPct: number;
@@ -284,7 +288,7 @@ export function counterSummary(result: CounterResult, from: number, to: number):
   for (let i = 0; i < hours.length; i += 168) weeks.push(hours.slice(i, i + 168).reduce((s, h) => s + h.net, 0));
   const total = trades.reduce((s, x) => s + x.netPct, 0);
   const closed = trades.length;
-  const reason = (k: "target" | "timeout" | "liquidation") => {
+  const reason = (k: "target" | "stop" | "timeout" | "liquidation") => {
     const mine = trades.filter((x) => x.reason === k);
     return { count: mine.length, netPct: r2(mine.reduce((s, x) => s + x.netPct, 0)) };
   };
@@ -301,7 +305,7 @@ export function counterSummary(result: CounterResult, from: number, to: number):
     utilization: hours.length ? Number((hours.filter((h) => h.open).length / hours.length).toFixed(3)) : 0,
     avgNetPct: closed ? Number((total / closed).toFixed(4)) : null,
     avgHoldHours: closed ? r2(trades.reduce((s, x) => s + x.hours, 0) / closed) : null,
-    byReason: { target: reason("target"), timeout: reason("timeout"), liquidation: reason("liquidation") },
+    byReason: { target: reason("target"), stop: reason("stop"), timeout: reason("timeout"), liquidation: reason("liquidation") },
     addRate: closed ? Number((trades.filter((x) => x.adds > 0).length / closed).toFixed(3)) : null,
     feePct: r2(trades.reduce((s, x) => s + x.feePct + x.slipPct, 0)),
     fundingPct: r2(trades.reduce((s, x) => s + x.fundingPct, 0)),
@@ -316,7 +320,7 @@ export function formatCounterLine(name: string, s: CounterSummary): string {
   return (
     `  ${name.padEnd(26)} ${sign(s.aprPct, 1)} річних · разом ${sign(s.totalPct, 1)} · тиждень ${s.weekPct ?? "—"}%${ci} · просадка ${s.maxDrawdownPct}% · ` +
     `угод ${s.trades} (у плюсі ${s.winRate === null ? "—" : Math.round(s.winRate * 100) + "%"}, ${s.avgHoldHours ?? "—"} год, доборів ${s.addRate === null ? "—" : Math.round(s.addRate * 100) + "%"}) · ` +
-    `зайнято ${Math.round(s.utilization * 100)}% · ліквідацій ${s.byReason.liquidation.count} (${sign(s.byReason.liquidation.netPct, 1)})`
+    `зайнято ${Math.round(s.utilization * 100)}% · стопів ${s.byReason.stop.count} · ліквідацій ${s.byReason.liquidation.count} (${sign(s.byReason.liquidation.netPct, 1)})`
   );
 }
 
@@ -364,8 +368,8 @@ export function formatCounterReport(r: ReturnType<typeof counterReport>, meta: {
     `Разом: ${sign(o.aprPct, 1)} річних, ${sign(o.totalPct, 1)} за ${o.days} днів · просадка ${o.maxDrawdownPct}% · зайнято ${Math.round(o.utilization * 100)}% годин`,
     `Угоди: ${o.trades} закритих з ${o.placed} ліміток (виконалось ${o.fillRate === null ? "—" : Math.round(o.fillRate * 100) + "%"}) · у плюсі ${o.winRate === null ? "—" : Math.round(o.winRate * 100) + "%"} · ` +
       `середня ${o.avgNetPct === null ? "—" : sign(o.avgNetPct, 3)} капіталу · тримав ${o.avgHoldHours} год · доборів ${o.adds}`,
-    `Виходи: тейк ${o.byReason.target.count} (${sign(o.byReason.target.netPct, 1)}) · за часом ${o.byReason.timeout.count} (${sign(o.byReason.timeout.netPct, 1)}) · ` +
-      `ліквідацій ${o.byReason.liquidation.count} (${sign(o.byReason.liquidation.netPct, 1)})`,
+    `Виходи: тейк ${o.byReason.target.count} (${sign(o.byReason.target.netPct, 1)}) · стоп ${o.byReason.stop.count} (${sign(o.byReason.stop.netPct, 1)}) · ` +
+      `за часом ${o.byReason.timeout.count} (${sign(o.byReason.timeout.netPct, 1)}) · ліквідацій ${o.byReason.liquidation.count} (${sign(o.byReason.liquidation.netPct, 1)})`,
     `Витрати: комісії й проковзування −${o.feePct}% · фандинг ${sign(o.fundingPct, 2)} · тиждень ${o.weekPct ?? "—"}%${o.weekCi ? ` [${o.weekCi[0]} … ${o.weekCi[1]}]` : ""} · найгірший ${o.worstWeekPct ?? "—"}%`,
     ...rows("Напрямок:", r.bySide),
     ...rows("Роки:", r.byYear),

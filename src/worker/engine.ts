@@ -77,6 +77,7 @@ import {
   counterLiq,
   counterPnlPct,
   counterRoiPct,
+  counterStop,
   counterSide,
   counterTarget,
   needsAdd,
@@ -408,7 +409,7 @@ export interface CounterOrderBody {
   basis: CounterBasis;
   offsetAtr: number;
   volumeShare: number | null;
-  cfg: Pick<CounterConfig, "parts" | "leverage" | "takePct" | "addLossPct" | "addTakePct" | "maxAdds" | "maxHoldHours" | "profileHours" | "bins" | "minEntryAtr" | "maxEntryAtr" | "trendFactor">;
+  cfg: Pick<CounterConfig, "parts" | "leverage" | "takePct" | "stopPct" | "addLossPct" | "addTakePct" | "maxAdds" | "maxHoldHours" | "profileHours" | "bins" | "minEntryAtr" | "maxEntryAtr" | "trendFactor">;
 }
 
 /** Рядок відкритої позиції Counter Trend. */
@@ -421,6 +422,7 @@ interface CounterPositionRow {
   share: number;
   entry: number;
   target: number;
+  stop: number | null;
   liq: number;
   adds: number;
   tracked_to: string | null;
@@ -457,12 +459,12 @@ export interface CounterCycleDetail {
   /** Монети в порядку сили руху з боком, у який бот входив би. */
   ranked: (Pick<TubeFeatures, "symbol" | "price" | "atrPct" | "volRatio" | "score" | "trend4h" | "change24hPct" | "ema20"> & { side: "long" | "short" })[];
   /** Лімітки, поставлені цієї години. */
-  orders: { symbol: string; side: "long" | "short"; entry: number; target: number; basis: CounterBasis; offsetAtr: number }[];
+  orders: { symbol: string; side: "long" | "short"; entry: number; target: number; stop: number | null; basis: CounterBasis; offsetAtr: number }[];
   /** Відкрита позиція після циклу. */
   position:
-    | { id: number; symbol: string; side: "long" | "short"; entry: number; share: number; adds: number; target: number; liq: number; price: number | null; roiPct: number | null; hours: number }
+    | { id: number; symbol: string; side: "long" | "short"; entry: number; share: number; adds: number; target: number; stop: number | null; liq: number; price: number | null; roiPct: number | null; hours: number }
     | null;
-  resolved: { filled: number; cancelled: number; added: number; target: number; timeout: number; liquidation: number };
+  resolved: { filled: number; cancelled: number; added: number; target: number; stop: number; timeout: number; liquidation: number };
   /** Результат закритих цього циклу позицій, % капіталу бота. */
   pnlPct: number;
   feePct: number;
@@ -2188,12 +2190,12 @@ export class Engine extends DurableObject<Env> {
     const r4 = (v: number) => Number(v.toFixed(4));
     const errors: string[] = [];
     const statements: D1PreparedStatement[] = [];
-    const resolved = { filled: 0, cancelled: 0, added: 0, target: 0, timeout: 0, liquidation: 0 };
+    const resolved = { filled: 0, cancelled: 0, added: 0, target: 0, stop: 0, timeout: 0, liquidation: 0 };
 
     // 1. Стан: відкрита позиція (вона одна) і лімітки, що чекають.
     const [row, pendingRows] = await Promise.all([
       db
-        .prepare("SELECT id, opened_at, symbol, side, leverage, share, entry, target, liq, adds, tracked_to, fee_pct, body FROM ctr_positions WHERE status = 'open' ORDER BY id DESC LIMIT 1")
+        .prepare("SELECT id, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body FROM ctr_positions WHERE status = 'open' ORDER BY id DESC LIMIT 1")
         .first<CounterPositionRow>(),
       db.prepare("SELECT id, symbol, side, kind, entry, created_at, expires_at, rank, body FROM ctr_orders WHERE status = 'pending' ORDER BY rank, id").all<CounterOrderRow>(),
     ]);
@@ -2208,7 +2210,7 @@ export class Engine extends DurableObject<Env> {
       rank: r.rank,
     }));
     let live: CounterPosition | null = row
-      ? { symbol: row.symbol, side: row.side, share: row.share, leverage: row.leverage, entry: row.entry, target: row.target, liq: row.liq, adds: row.adds, filledAt: Date.parse(row.opened_at) }
+      ? { symbol: row.symbol, side: row.side, share: row.share, leverage: row.leverage, entry: row.entry, target: row.target, stop: row.stop, liq: row.liq, adds: row.adds, filledAt: Date.parse(row.opened_at) }
       : null;
 
     // 2. Свічки 15m монет, у яких є ордер або позиція.
@@ -2249,9 +2251,10 @@ export class Engine extends DurableObject<Env> {
       } else if (ev.type === "fill") {
         const entryBody = orderById.get(ev.orderId);
         const target = counterTarget(ev.price, ev.side, cfg.takePct, cfg.leverage);
+        const stop = counterStop(ev.price, ev.side, cfg.stopPct, cfg.leverage);
         const liq = counterLiq(ev.price, ev.side, cfg.leverage);
         const fee = counterFeePct(legShare, cfg.leverage, "maker", fees);
-        live = { symbol: ev.symbol, side: ev.side, share: legShare, leverage: cfg.leverage, entry: ev.price, target, liq, adds: 0, filledAt: ev.at };
+        live = { symbol: ev.symbol, side: ev.side, share: legShare, leverage: cfg.leverage, entry: ev.price, target, stop, liq, adds: 0, filledAt: ev.at };
         feePct = fee;
         cycleFee += fee;
         resolved.filled++;
@@ -2262,10 +2265,10 @@ export class Engine extends DurableObject<Env> {
         };
         const inserted = await db
           .prepare(
-            `INSERT INTO ctr_positions (opened_at, symbol, side, leverage, share, entry, target, liq, adds, tracked_to, fee_pct, body)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
+            `INSERT INTO ctr_positions (opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
           )
-          .bind(iso(ev.at), ev.symbol, ev.side, cfg.leverage, legShare, ev.price, target, liq, iso(ev.at), r4(fee), JSON.stringify(body))
+          .bind(iso(ev.at), ev.symbol, ev.side, cfg.leverage, legShare, ev.price, target, stop, liq, iso(ev.at), r4(fee), JSON.stringify(body))
           .first<{ id: number }>();
         posId = inserted?.id ?? null;
         statements.push(markFilled.bind(iso(ev.at), posId, ev.orderId));
@@ -2274,13 +2277,13 @@ export class Engine extends DurableObject<Env> {
         feePct += fee;
         cycleFee += fee;
         resolved.added++;
-        live = { ...live, share: ev.share, entry: ev.entry, target: ev.target, liq: counterLiq(ev.entry, live.side, live.leverage), adds: live.adds + 1 };
+        live = { ...live, share: ev.share, entry: ev.entry, target: ev.target, stop: ev.stop, liq: counterLiq(ev.entry, live.side, live.leverage), adds: live.adds + 1 };
         body?.legs.push({ at: iso(ev.at), price: ev.price, share: legShare, kind: "add" });
         statements.push(markFilled.bind(iso(ev.at), posId, ev.orderId));
         statements.push(
           db
-            .prepare("UPDATE ctr_positions SET share = ?, entry = ?, target = ?, liq = ?, adds = ?, fee_pct = ?, body = ? WHERE id = ?")
-            .bind(live.share, live.entry, live.target, live.liq, live.adds, r4(feePct), JSON.stringify(body), posId),
+            .prepare("UPDATE ctr_positions SET share = ?, entry = ?, target = ?, stop = ?, liq = ?, adds = ?, fee_pct = ?, body = ? WHERE id = ?")
+            .bind(live.share, live.entry, live.target, live.stop, live.liq, live.adds, r4(feePct), JSON.stringify(body), posId),
         );
       } else if (ev.type === "close" && live) {
         const fee = counterFeePct(live.share, live.leverage, ev.reason === "target" ? "maker" : "taker", fees);
@@ -2329,8 +2332,8 @@ export class Engine extends DurableObject<Env> {
     const features = [...parts.values()].flatMap((x) => x.counters ?? []).filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
     errors.push(...[...parts.values()].flatMap((x) => x.errors));
     const insertOrder = db.prepare(
-      `INSERT INTO ctr_orders (created_at, symbol, side, kind, position_id, rank, price, atr, entry, target, basis, offset_atr, expires_at, body)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO ctr_orders (created_at, symbol, side, kind, position_id, rank, price, atr, entry, target, stop, basis, offset_atr, expires_at, body)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const orderBody = (f: CounterFeatures, basis: CounterBasis, offsetAtr: number, volumeShare: number | null): CounterOrderBody => {
       const { profile, ...rest } = f;
@@ -2345,7 +2348,7 @@ export class Engine extends DurableObject<Env> {
         offsetAtr,
         volumeShare,
         cfg: {
-          parts: cfg.parts, leverage: cfg.leverage, takePct: cfg.takePct, addLossPct: cfg.addLossPct, addTakePct: cfg.addTakePct, maxAdds: cfg.maxAdds,
+          parts: cfg.parts, leverage: cfg.leverage, takePct: cfg.takePct, stopPct: cfg.stopPct, addLossPct: cfg.addLossPct, addTakePct: cfg.addTakePct, maxAdds: cfg.maxAdds,
           maxHoldHours: cfg.maxHoldHours, profileHours: cfg.profileHours, bins: cfg.bins, minEntryAtr: cfg.minEntryAtr, maxEntryAtr: cfg.maxEntryAtr, trendFactor: cfg.trendFactor,
         },
       };
@@ -2378,7 +2381,8 @@ export class Engine extends DurableObject<Env> {
           statements.push(
             insertOrder.bind(
               iso(now), live.symbol, live.side, "add", posId, 1, f.price, f.atr, level.entry,
-              counterTarget(level.entry, live.side, cfg.addTakePct, live.leverage), level.basis, level.offsetAtr, null,
+              counterTarget(level.entry, live.side, cfg.addTakePct, live.leverage),
+              counterStop(level.entry, live.side, cfg.stopPct, live.leverage), level.basis, level.offsetAtr, null,
               JSON.stringify(orderBody(f, level.basis, level.offsetAtr, level.volumeShare)),
             ),
           );
@@ -2401,7 +2405,7 @@ export class Engine extends DurableObject<Env> {
           const f = byCoin.get(o.symbol)!;
           statements.push(
             insertOrder.bind(
-              iso(now), o.symbol, o.side, "entry", null, o.rank, o.price, o.atr, o.entry, o.target, o.basis, o.offsetAtr, iso(now + ORDER_TTL_MS),
+              iso(now), o.symbol, o.side, "entry", null, o.rank, o.price, o.atr, o.entry, o.target, o.stop, o.basis, o.offsetAtr, iso(now + ORDER_TTL_MS),
               JSON.stringify(orderBody(f, o.basis, o.offsetAtr, o.volumeShare)),
             ),
           );
@@ -2427,10 +2431,10 @@ export class Engine extends DurableObject<Env> {
         symbol: f.symbol, price: f.price, atrPct: f.atrPct, volRatio: f.volRatio, score: f.score, trend4h: f.trend4h, change24hPct: f.change24hPct, ema20: f.ema20,
         side: counterSide(f),
       })),
-      orders: (plan?.orders ?? []).map((o) => ({ symbol: o.symbol, side: o.side, entry: o.entry, target: o.target, basis: o.basis, offsetAtr: o.offsetAtr })),
+      orders: (plan?.orders ?? []).map((o) => ({ symbol: o.symbol, side: o.side, entry: o.entry, target: o.target, stop: o.stop, basis: o.basis, offsetAtr: o.offsetAtr })),
       position: live
         ? {
-            id: posId ?? 0, symbol: live.symbol, side: live.side, entry: live.entry, share: live.share, adds: live.adds, target: live.target, liq: live.liq,
+            id: posId ?? 0, symbol: live.symbol, side: live.side, entry: live.entry, share: live.share, adds: live.adds, target: live.target, stop: live.stop, liq: live.liq,
             price, roiPct: price === null ? null : Number(counterRoiPct(live, price).toFixed(2)), hours: Number(((now - live.filledAt) / HOUR).toFixed(1)),
           }
         : null,

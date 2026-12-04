@@ -197,7 +197,7 @@ function counterSettings(): SettingSpec[] {
       group: g,
       label: name,
       help:
-        "Паперова торгівля: щогодини лімітки проти тренду на найрухливіших монетах топ-50, одна позиція з плечем, тейк у відсотках від суми позиції, стопа немає — на просадці бот добирає. " +
+        "Паперова торгівля: щогодини лімітки проти тренду на найрухливіших монетах топ-50, одна позиція з плечем, тейк і стоп у відсотках від суми позиції; на просадці до стопа бот один раз добирає. " +
         "Ордери на біржу не йдуть. Вимкнений бот не ставить нових ліміток, але відкриту позицію веде до виходу (зокрема добирає, бо це її план виходу).",
       kind: "enum",
       options: ["on", "off"],
@@ -208,11 +208,12 @@ function counterSettings(): SettingSpec[] {
     { key: COUNTER_KEYS.pickN, group: g, label: `${name}: ліміток щогодини`, help: "Скільки найрухливіших монет отримує лімітку, поки позиції немає. Не більше за кількість частин.", kind: "number", check: n("pickN") },
     { key: COUNTER_KEYS.leverage, group: g, label: `${name}: плече`, help: "Обсяг позиції = маржа × плече. Чим більше плече, тим ближча ліквідація: при ×5 це рух ціни приблизно на 19.5% проти позиції.", kind: "number", check: n("leverage") },
     { key: COUNTER_KEYS.takePct, group: g, label: `${name}: тейк, % від суми позиції`, help: "Як показує біржа: при плечі 5 тейк 10% — це рух ціни на 2%.", kind: "number", check: n("takePct") },
+    { key: COUNTER_KEYS.stopPct, group: g, label: `${name}: стоп, % від суми позиції`, help: "При плечі 5 стоп 25% — це рух ціни на 5% проти позиції. Стоп має стояти далі за поріг добору, інакше добір не встигне спрацювати; 0 вимикає стоп, і тоді позицію закриває лише ліквідація (−97.5% маржі при плечі 5).", kind: "number", check: n("stopPct") },
     { key: COUNTER_KEYS.addLossPct, group: g, label: `${name}: добір при збитку, % від суми позиції`, help: "При плечі 5 збиток 20% — це рух ціни на 4% проти позиції.", kind: "number", check: n("addLossPct") },
     { key: COUNTER_KEYS.addAfterHours, group: g, label: `${name}: добір не раніше, год`, help: "Скільки позиція має прожити, перш ніж бот почне добирати.", kind: "number", check: n("addAfterHours") },
     { key: COUNTER_KEYS.addTakePct, group: g, label: `${name}: тейк після добору, % від суми позиції`, help: "Мета добору — вийти в беззбиток або дрібний плюс, тому тейк переставляється близько до нового середнього входу.", kind: "number", check: n("addTakePct") },
     { key: COUNTER_KEYS.maxAdds, group: g, label: `${name}: доборів не більше`, help: "Кожен добір — ще одна частина капіталу. Разом з першою частиною не більше, ніж частин усього. 0 вимикає добори.", kind: "number", check: n("maxAdds") },
-    { key: COUNTER_KEYS.maxHoldHours, group: g, label: `${name}: закривати в плюсі через, год`, help: "Позиція, що прожила стільки й зараз у плюсі, закривається за ринком. У мінусі — лишається: стопа в стратегії немає.", kind: "number", check: n("maxHoldHours") },
+    { key: COUNTER_KEYS.maxHoldHours, group: g, label: `${name}: закривати в плюсі через, год`, help: "Позиція, що прожила стільки й зараз у плюсі, закривається за ринком. У мінусі — лишається до стопа.", kind: "number", check: n("maxHoldHours") },
     { key: COUNTER_KEYS.profileHours, group: g, label: `${name}: вікно профілю обсягу, свічок 1h`, help: "За скільки останніх годин шукається рівень з найбільшим обсягом: 240 — 10 діб.", kind: "number", check: n("profileHours") },
     { key: COUNTER_KEYS.bins, group: g, label: `${name}: смуг у профілі`, help: "На скільки смуг діляться ціни вікна. Більше смуг — точніший рівень, але більше шуму.", kind: "number", check: n("bins") },
     { key: COUNTER_KEYS.minEntryAtr, group: g, label: `${name}: лімітка не ближче, ATR 1h`, help: "Ближча лімітка виконається одразу, як ринковий ордер, і корекції не дочекається.", kind: "number", check: n("minEntryAtr") },

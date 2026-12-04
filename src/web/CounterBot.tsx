@@ -8,21 +8,21 @@ import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed
 import { Meter, Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
 
 /**
- * Сторінка бота Counter Trend: контртренд з плечем, одна позиція, добір замість стопа.
- * Облік у % капіталу бота, а не в R: стопа немає, тож R не визначений.
+ * Сторінка бота Counter Trend: контртренд з плечем, одна позиція, добір на просадці й стоп за ним.
+ * Облік у % капіталу бота, а не в R: розмір позиції задано часткою капіталу, а не ризиком.
  */
 
 type Basis = "profile" | "level" | "trend";
-type Reason = "target" | "timeout" | "liquidation";
+type Reason = "target" | "stop" | "timeout" | "liquidation";
 
 interface Ranked { symbol: string; price: number; atrPct: number; volRatio: number | null; score: number; trend4h: "up" | "down" | "range" | null; change24hPct: number | null; ema20: number; side: Side }
-interface DetailPosition { id: number; symbol: string; side: Side; entry: number; share: number; adds: number; target: number; liq: number; price: number | null; roiPct: number | null; hours: number }
+interface DetailPosition { id: number; symbol: string; side: Side; entry: number; share: number; adds: number; target: number; stop: number | null; liq: number; price: number | null; roiPct: number | null; hours: number }
 interface Detail {
   universe: { source: string; at: string | null; size: number; error: string | null };
   ranked: Ranked[];
   orders: { symbol: string; side: Side; entry: number; target: number; basis: Basis; offsetAtr: number }[];
   position: DetailPosition | null;
-  resolved: { filled: number; cancelled: number; added: number; target: number; timeout: number; liquidation: number };
+  resolved: { filled: number; cancelled: number; added: number; target: number; stop: number; timeout: number; liquidation: number };
   pnlPct: number;
   feePct: number;
   fundingPct: number;
@@ -41,6 +41,7 @@ interface Position {
   share: number;
   entry: number;
   target: number;
+  stop: number | null;
   liq: number;
   adds: number;
   status: "open" | "closed";
@@ -65,6 +66,7 @@ interface Order {
   atr: number;
   entry: number;
   target: number;
+  stop: number | null;
   basis: Basis;
   offset_atr: number;
   status: "pending" | "cancelled" | "filled";
@@ -91,6 +93,7 @@ const pctText = (v: number | null, digits = 2) => (v === null ? "—" : `${signe
 const BASIS: Record<Basis, string> = { profile: "рівень обсягу", level: "підтримка/опір", trend: "відстань за трендом" };
 const REASON: Record<Reason, { text: string; color: string }> = {
   target: { text: "тейк ✓", color: c.up },
+  stop: { text: "стоп", color: c.down },
   timeout: { text: "за часом, у плюсі", color: c.blue },
   liquidation: { text: "ліквідація", color: c.down },
 };
@@ -114,9 +117,25 @@ function Header({ d }: { d: Page }) {
         (не ближче {cfg.minEntryAtr} і не далі {cfg.maxEntryAtr} ATR 1h; чим далі ціна відійшла від EMA20, тим далі лімітка). Перша, що виконалась, скасовує решту.
       </p>
       <p style={{ ...p, fontSize: 13 }}>
-        Тейк — {cfg.takePct}% від суми позиції (рух ціни на {(cfg.takePct / cfg.leverage).toFixed(1)}%). Стопа немає: якщо через {cfg.addAfterHours} год збиток дійшов до{" "}
-        {cfg.addLossPct}% від суми позиції, бот добирає ще {cfg.maxAdds === 1 ? "одну частину" : `до ${cfg.maxAdds} частин`} далі проти тренду й переставляє тейк на{" "}
-        {cfg.addTakePct}% — вихід майже в нуль. Позиція в плюсі, що прожила {cfg.maxHoldHours} год, закривається за ринком.
+        Тейк — {cfg.takePct}% від суми позиції (рух ціни на {(cfg.takePct / cfg.leverage).toFixed(1)}%). Якщо через {cfg.addAfterHours} год збиток дійшов до {cfg.addLossPct}% від
+        суми позиції, бот добирає ще {cfg.maxAdds === 1 ? "одну частину" : `до ${cfg.maxAdds} частин`} далі проти тренду й переставляє тейк на {cfg.addTakePct}% — вихід майже в
+        нуль.{" "}
+        {cfg.stopPct > 0 ? (
+          <>
+            Стоп — {cfg.stopPct}% від суми позиції (рух ціни на {(cfg.stopPct / cfg.leverage).toFixed(1)}%), тобто збиток угоди обмежений{" "}
+            {(cfg.stopPct / cfg.parts).toFixed(1)}% капіталу, а після добору — {((cfg.stopPct / cfg.parts) * (1 + cfg.maxAdds)).toFixed(1)}%.
+            {cfg.stopPct < 40 && (
+              <>
+                {" "}
+                Стоп стоїть близько до порога добору, тож до самого добору справа майже не доходить: у бектесті він не виконався ні разу. Щоб добір лишався частиною стратегії,
+                стоп має бути від 45%.
+              </>
+            )}
+          </>
+        ) : (
+          <>Стопа немає: збиткову позицію закриває лише ліквідація.</>
+        )}{" "}
+        Позиція в плюсі, що прожила {cfg.maxHoldHours} год, закривається за ринком.
       </p>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
@@ -138,10 +157,14 @@ function Risk({ d }: { d: Page }) {
     <section style={{ ...card, borderColor: `${c.orange}66` }}>
       <h2 style={{ ...h2, color: c.orange }}>Чим ця стратегія ризикує</h2>
       <p style={{ ...p, fontSize: 13 }}>
-        Стоп-лоса немає, тож збиткову позицію закриває лише ліквідація: рух ціни приблизно на {liqMove}% проти позиції при плечі ×{cfg.leverage} з'їдає всю її маржу — це{" "}
-        −{Math.round(100 / cfg.parts)}% капіталу бота за одну угоду{cfg.maxAdds > 0 ? `, а після добору — −${Math.round((100 / cfg.parts) * (1 + cfg.maxAdds))}%` : ""}. Дрібні
-        тейки по {cfg.takePct}% ({(cfg.takePct / cfg.leverage).toFixed(1)}% ціни) набираються довго, а один такий рух забирає десятки виграшів. Добір проти тренду збільшує
-        позицію саме там, де ринок проти неї.
+        Угода асиметрична: тейк {cfg.takePct}% від суми позиції, стоп {cfg.stopPct > 0 ? `${cfg.stopPct}%` : "—"}, тож один стоп з'їдає{" "}
+        {cfg.stopPct > 0 ? Math.round(cfg.stopPct / cfg.takePct) : "десятки"} виграшів. Після добору стоп рахується від більшої позиції, тобто коштує до{" "}
+        −{Math.round((cfg.stopPct / cfg.parts) * (1 + cfg.maxAdds))}% капіталу бота. Добір проти тренду збільшує позицію саме там, де ринок проти неї.
+      </p>
+      <p style={{ ...p, fontSize: 13 }}>
+        {cfg.stopPct > 0
+          ? `Стоп не захищає від розриву ціни: якщо ринок перестрибне його, позицію закриє ліквідація — рух на ${liqMove}% проти позиції при плечі ×${cfg.leverage} з'їдає всю маржу, тобто −${Math.round((100 / cfg.parts) * (1 + cfg.maxAdds))}% капіталу бота за одну угоду.`
+          : `Стоп вимкнено (ctr_stop_pct = 0): збиткову позицію закриває лише ліквідація — рух на ${liqMove}% проти позиції з'їдає всю маржу, тобто −${Math.round((100 / cfg.parts) * (1 + cfg.maxAdds))}% капіталу бота за одну угоду. Бектест такого варіанта різко негативний.`}
       </p>
       <p style={{ ...dim, fontSize: 12 }}>
         Це паперовий бот: ордери на біржу не йдуть. Ліквідацію код рахує за формулою ізольованої маржі (1/плече мінус підтримуюча маржа 0.5%); на біржі вона спрацьовує трохи
@@ -188,8 +211,10 @@ function OpenPosition({ d }: { d: Page }) {
   if (!pos) return null;
   const price = live && live.symbol === pos.symbol ? live.price : null;
   const roi = price === null ? null : ((price - pos.entry) / pos.entry) * (pos.side === "long" ? 1 : -1) * pos.leverage * 100;
-  const span = Math.abs(pos.target - pos.liq);
-  const at = (v: number) => (span > 0 ? Math.max(0, Math.min(1, Math.abs(v - pos.liq) / span)) : 0.5);
+  // Шкала від найближчого примусового виходу (стоп, а без нього ліквідація) до тейка.
+  const floor = pos.stop ?? pos.liq;
+  const span = Math.abs(pos.target - floor);
+  const at = (v: number) => (span > 0 ? Math.max(0, Math.min(1, Math.abs(v - floor) / span)) : 0.5);
   return (
     <section style={card}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -205,12 +230,14 @@ function OpenPosition({ d }: { d: Page }) {
       </div>
       <Meter value={price === null ? null : at(price)} marker={at(pos.entry)} color={roi !== null && roi >= 0 ? c.up : c.orange} />
       <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: c.faint }}>
-        <span>ліквідація {fmtPrice(pos.liq)}</span>
+        <span>
+          {pos.stop === null ? "ліквідація" : "стоп"} {fmtPrice(floor)}
+        </span>
         <span>тейк {fmtPrice(pos.target)}</span>
       </div>
       <span style={{ ...num, fontSize: 12, color: c.dim }}>
         середній вхід {fmtPrice(pos.entry)} · ціна {price === null ? "—" : fmtPrice(price)} · маржа {Math.round(pos.share * 100)}% капіталу · доборів {pos.adds} з{" "}
-        {d.config.maxAdds} · відкрита {day(pos.opened_at)} {time(pos.opened_at)}
+        {d.config.maxAdds} · ліквідація {fmtPrice(pos.liq)} · відкрита {day(pos.opened_at)} {time(pos.opened_at)}
       </span>
       {pos.body?.legs && pos.body.legs.length > 1 && (
         <span style={{ ...num, fontSize: 12, color: c.dim }}>
@@ -304,6 +331,7 @@ function PositionRow({ x, cfg }: { x: Position; cfg: CounterConfig }) {
         {x.funding_events ? ` · фандинг ${pctText(x.funding_pct, 3)}` : ""} · {pctText((x.net_pct / Math.max(x.share, 1e-9)), 1)} від суми позиції
       </span>
       {x.adds >= cfg.maxAdds && x.reason === "liquidation" && <span style={{ fontSize: 12, color: c.down }}>Добори не врятували: маржу з'їло повністю.</span>}
+      {x.adds >= cfg.maxAdds && x.reason === "stop" && <span style={{ fontSize: 12, color: c.down }}>Добір не витягнув: стоп закрив подвоєну позицію.</span>}
     </div>
   );
 }
@@ -327,7 +355,8 @@ function Journal({ cycles }: { cycles: Page["cycles"] }) {
               )}
             </div>
             <span style={{ ...num, color: c.dim }}>
-              ліміток {x.detail.placed} · виконано {r.filled} · знято {r.cancelled} · доборів {r.added} · тейк {r.target} · за часом {r.timeout} · ліквідацій {r.liquidation}
+              ліміток {x.detail.placed} · виконано {r.filled} · знято {r.cancelled} · доборів {r.added} · тейк {r.target} · стоп {r.stop ?? 0} · за часом {r.timeout} ·
+              ліквідацій {r.liquidation}
             </span>
             {(x.detail.note || x.error) && <span style={{ color: c.orange }}>{x.detail.note ?? x.error}</span>}
           </div>
