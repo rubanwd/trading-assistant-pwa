@@ -6,6 +6,8 @@ import {
   CARRY_LIMITS,
   CHANNEL_KEYS,
   CHANNEL_LIMITS,
+  COUNTER_KEYS,
+  COUNTER_LIMITS,
   PROFILE_ENTRY_MODES,
   PROFILE_KEYS,
   PROFILE_LIMITS,
@@ -184,6 +186,41 @@ function profileSettings(): SettingSpec[] {
   ];
 }
 
+/** Налаштування Counter Trend. */
+function counterSettings(): SettingSpec[] {
+  const g = "Боти" as const;
+  const name = botInfo("ctr").name;
+  const n = (field: keyof typeof COUNTER_LIMITS) => num(COUNTER_LIMITS[field].min, COUNTER_LIMITS[field].max, COUNTER_LIMITS[field].integer);
+  return [
+    {
+      key: botEnabledKey("ctr"),
+      group: g,
+      label: name,
+      help:
+        "Паперова торгівля: щогодини лімітки проти тренду на найрухливіших монетах топ-50, одна позиція з плечем, тейк у відсотках від суми позиції, стопа немає — на просадці бот добирає. " +
+        "Ордери на біржу не йдуть. Вимкнений бот не ставить нових ліміток, але відкриту позицію веде до виходу (зокрема добирає, бо це її план виходу).",
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    { key: COUNTER_KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за капіталізацією (CoinGecko) з контрактом на Bybit. Список спільний з іншими ботами, але цей бот бере найглибшу його частину.", kind: "number", check: n("topN") },
+    { key: COUNTER_KEYS.parts, group: g, label: `${name}: на скільки частин ділиться капітал`, help: "Маржа однієї позиції — 1/частин капіталу бота. 4 частини: 25% капіталу на позицію, решта тримається на добори.", kind: "number", check: n("parts") },
+    { key: COUNTER_KEYS.pickN, group: g, label: `${name}: ліміток щогодини`, help: "Скільки найрухливіших монет отримує лімітку, поки позиції немає. Не більше за кількість частин.", kind: "number", check: n("pickN") },
+    { key: COUNTER_KEYS.leverage, group: g, label: `${name}: плече`, help: "Обсяг позиції = маржа × плече. Чим більше плече, тим ближча ліквідація: при ×5 це рух ціни приблизно на 19.5% проти позиції.", kind: "number", check: n("leverage") },
+    { key: COUNTER_KEYS.takePct, group: g, label: `${name}: тейк, % від суми позиції`, help: "Як показує біржа: при плечі 5 тейк 10% — це рух ціни на 2%.", kind: "number", check: n("takePct") },
+    { key: COUNTER_KEYS.addLossPct, group: g, label: `${name}: добір при збитку, % від суми позиції`, help: "При плечі 5 збиток 20% — це рух ціни на 4% проти позиції.", kind: "number", check: n("addLossPct") },
+    { key: COUNTER_KEYS.addAfterHours, group: g, label: `${name}: добір не раніше, год`, help: "Скільки позиція має прожити, перш ніж бот почне добирати.", kind: "number", check: n("addAfterHours") },
+    { key: COUNTER_KEYS.addTakePct, group: g, label: `${name}: тейк після добору, % від суми позиції`, help: "Мета добору — вийти в беззбиток або дрібний плюс, тому тейк переставляється близько до нового середнього входу.", kind: "number", check: n("addTakePct") },
+    { key: COUNTER_KEYS.maxAdds, group: g, label: `${name}: доборів не більше`, help: "Кожен добір — ще одна частина капіталу. Разом з першою частиною не більше, ніж частин усього. 0 вимикає добори.", kind: "number", check: n("maxAdds") },
+    { key: COUNTER_KEYS.maxHoldHours, group: g, label: `${name}: закривати в плюсі через, год`, help: "Позиція, що прожила стільки й зараз у плюсі, закривається за ринком. У мінусі — лишається: стопа в стратегії немає.", kind: "number", check: n("maxHoldHours") },
+    { key: COUNTER_KEYS.profileHours, group: g, label: `${name}: вікно профілю обсягу, свічок 1h`, help: "За скільки останніх годин шукається рівень з найбільшим обсягом: 240 — 10 діб.", kind: "number", check: n("profileHours") },
+    { key: COUNTER_KEYS.bins, group: g, label: `${name}: смуг у профілі`, help: "На скільки смуг діляться ціни вікна. Більше смуг — точніший рівень, але більше шуму.", kind: "number", check: n("bins") },
+    { key: COUNTER_KEYS.minEntryAtr, group: g, label: `${name}: лімітка не ближче, ATR 1h`, help: "Ближча лімітка виконається одразу, як ринковий ордер, і корекції не дочекається.", kind: "number", check: n("minEntryAtr") },
+    { key: COUNTER_KEYS.maxEntryAtr, group: g, label: `${name}: лімітка не далі, ATR 1h`, help: "Лімітка живе годину: далі ціна до неї не дійде.", kind: "number", check: n("maxEntryAtr") },
+    { key: COUNTER_KEYS.trendFactor, group: g, label: `${name}: наскільки тренд відсуває лімітку`, help: "До мінімальної відстані додається (відхилення ціни від EMA20 1h в ATR) × це число: у сильному русі лімітка стоїть далі. 0 — відстань не залежить від тренду.", kind: "number", check: n("trendFactor") },
+  ];
+}
+
 /** Налаштування Funding Carry. */
 function carrySettings(): SettingSpec[] {
   const g = "Боти" as const;
@@ -309,6 +346,7 @@ export const SETTINGS: SettingSpec[] = [
   ...carrySettings(),
   ...trendSettings(),
   ...profileSettings(),
+  ...counterSettings(),
   { key: "signal_cooldown_hours", group: "Сигнали", label: "Пауза для того самого сетапу по монеті, год", kind: "number", check: num(0, 72) },
   { key: "macro_blackout_hours", group: "Сигнали", label: "Без нових сигналів до макроподії, год", kind: "number", check: num(0, 24) },
   {

@@ -1,0 +1,412 @@
+import type { CounterConfig } from "../../shared/bots";
+import type { Fees, Side } from "../../shared/risk";
+import type { Candle } from "../market/types";
+import { round, type TimeframeFeatures } from "../snapshot";
+import { volumeProfile, type VolumeProfile } from "./profile";
+import { tubeFeatures, type TubeFeatures } from "./tube";
+
+/**
+ * Бот Counter Trend. Чисті функції: їх викликають і рушій (паперова торгівля щогодини), і бектест.
+ *
+ * Правила, які задав користувач:
+ *   1. Капітал ділиться на parts (4) рівних частин; маржа однієї частини — 1/parts капіталу, обсяг — маржа × плече (5).
+ *   2. Поки позиції немає, щогодини беруться pickN (4) найрухливіші монети з топ-topN (50) за капіталізацією,
+ *      і кожна отримує одну лімітку ПРОТИ тренду: ціна вище EMA20 1h — лімітка в шорт над ціною, нижче — в лонг під нею.
+ *      Ціна лімітки — рівень, на якому наторгували найбільше обсягу (смуга горизонтального профілю за 10 діб);
+ *      якщо такої смуги в потрібній смузі відстаней немає — найближчий рівень підтримки чи опору (екстремум 1h);
+ *      якщо немає й такого — відстань від сили тренду (чим далі ціна відійшла від EMA20, тим далі лімітка).
+ *   3. Перша лімітка, що виконалась, скасовує решту: відкритою може бути лише одна позиція.
+ *   4. До позиції одразу ставиться тейк-профіт на takePct (10%) від суми позиції. Стопа немає.
+ *   5. Якщо позиція прожила addAfterHours (1 год), тейк не спрацював, а збиток дійшов до addLossPct (20%) від суми
+ *      позиції, бот добирає ще одну частину тією ж лімітною ціною далі проти тренду й переставляє тейк на
+ *      addTakePct (1%) від суми збільшеної позиції — вихід у беззбиток або дрібний плюс.
+ *   6. Позиція, що прожила maxHoldHours (4 год), у плюсі й не дійшла до тейка, закривається за ринком.
+ *   7. Коли позиція закрита, бот знову сканує й ставить лімітки.
+ *
+ * Стопа немає, тож єдиний примусовий вихід — ліквідація: при плечі 5 це рух ціни приблизно на 19.5% проти позиції
+ * (1/плече мінус підтримуюча маржа). Код рахує її так само, як біржа з ізольованою маржею, і закриває позицію.
+ */
+
+const HOUR = 3_600_000;
+const M15 = 15 * 60_000;
+
+/** Підтримуюча маржа, % від обсягу позиції: наближення до тарифів Bybit для великих монет. */
+export const MAINT_MARGIN_PCT = 0.5;
+
+/** Скільки закритих свічок 1h бере бот: вікно профілю (до 288) плюс запас на ATR, EMA20 і екстремуми. */
+export const COUNTER_H1_LIMIT = 300;
+/** Скільки свічок 1h з кожного боку робить екстремум рівнем підтримки чи опору. */
+const PIVOT = 3;
+/** Скільки найближчих рівнів з кожного боку бот тримає в ознаках. */
+const PIVOTS_KEPT = 12;
+/**
+ * У скільки разів смуга профілю має бути більша за середню, щоб вважатись рівнем, де справді найбільше торгували.
+ * Нижчі смуги — це просто ціни, крізь які ринок проходив; для них бот бере підтримку чи опір.
+ */
+const HVN_RATIO = 1.2;
+
+/** Ознаки монети на момент циклу: усе, що є в ботів «труби», плюс профіль обсягу й рівні. */
+export interface CounterFeatures extends TubeFeatures {
+  /** Горизонтальний профіль обсягу за profileHours останніх свічок 1h; null — свічок замало. */
+  profile: VolumeProfile | null;
+  /** Локальні максимуми (опори) і мінімуми (підтримки) вікна, від найближчих до ціни. */
+  highs: number[];
+  lows: number[];
+}
+
+/** Локальні екстремуми: свічка, вище (нижче) за PIVOT сусідів з кожного боку. */
+function pivots(candles: Candle[], kind: "high" | "low"): number[] {
+  const out: number[] = [];
+  for (let i = PIVOT; i < candles.length - PIVOT; i++) {
+    const v = kind === "high" ? candles[i]!.high : candles[i]!.low;
+    let best = true;
+    for (let j = i - PIVOT; j <= i + PIVOT && best; j++) {
+      if (j === i) continue;
+      const u = kind === "high" ? candles[j]!.high : candles[j]!.low;
+      if (kind === "high" ? u > v : u < v) best = false;
+    }
+    if (best) out.push(round(v)!);
+  }
+  return out;
+}
+
+/** Профіль обсягу й рівні поверх уже порахованих ознак «труби»: щоб крок bot:data не рахував ATR і EMA двічі. */
+export function counterFrom(base: TubeFeatures, h1: Candle[], cfg: Pick<CounterConfig, "profileHours" | "bins">): CounterFeatures {
+  const window = h1.slice(-cfg.profileHours);
+  const profile = window.length >= Math.min(cfg.profileHours, 48) ? volumeProfile(window, cfg.bins, 70) : null;
+  const near = (xs: number[]) => xs.sort((a, b) => Math.abs(a - base.price) - Math.abs(b - base.price)).slice(0, PIVOTS_KEPT);
+  return { ...base, profile, highs: near(pivots(window, "high")), lows: near(pivots(window, "low")) };
+}
+
+/** Ознаки однієї монети. h4 — ознаки 4h (timeframeFeatures), як у решті ботів. null, якщо свічок замало. */
+export function counterFeatures(
+  symbol: string,
+  h1: Candle[],
+  h4: TimeframeFeatures | null,
+  cfg: Pick<CounterConfig, "profileHours" | "bins">,
+): CounterFeatures | null {
+  const base = tubeFeatures(symbol, h1, h4);
+  return base ? counterFrom(base, h1, cfg) : null;
+}
+
+/** Монети від найрухливішої: той самий бал руху (ATR% × √активності обсягу), що в ботів «труби». */
+export function rankCounter(features: CounterFeatures[]): CounterFeatures[] {
+  return [...features].sort((a, b) => b.score - a.score || b.atrPct - a.atrPct);
+}
+
+/** Куди бот входить: проти руху монети. Ціна вище EMA20 1h — шорт, нижче — лонг. */
+export const counterSide = (f: Pick<CounterFeatures, "price" | "ema20">): Side => (f.price >= f.ema20 ? "short" : "long");
+
+/** Звідки взято ціну лімітки: profile — смуга обсягу, level — екстремум 1h, trend — відстань від сили тренду. */
+export type CounterBasis = "profile" | "level" | "trend";
+
+export interface CounterLevel {
+  entry: number;
+  basis: CounterBasis;
+  /** Відстань лімітки від ціни, ATR. */
+  offsetAtr: number;
+  /** Частка обсягу профілю в смузі рівня (лише для basis = profile). */
+  volumeShare: number | null;
+}
+
+/**
+ * Ціна лімітки для монети й боку.
+ *
+ * Смуга пошуку: від minEntryAtr (відсунутої силою тренду) до maxEntryAtr ATR від ціни, у бік, протилежний входу
+ * (лонг — під ціною, шорт — над нею). У цій смузі беремо смугу профілю з найбільшим обсягом, якщо він помітно вищий
+ * за середній (HVN_RATIO); якщо такого рівня немає — найдальший від ціни екстремум у смузі (ціна радше дійде до
+ * глибшого рівня, перш ніж розвернутись); якщо немає й екстремумів — ближню межу смуги, тобто чисту відстань від сили тренду.
+ */
+export function counterLevel(f: CounterFeatures, side: Side, cfg: CounterConfig): CounterLevel | null {
+  if (!(f.atr > 0) || !(f.price > 0)) return null;
+  // Лонг купує під ціною, шорт продає над нею.
+  const dir = side === "long" ? -1 : 1;
+  const stretch = Math.abs(f.price - f.ema20) / f.atr;
+  const minDist = Math.max(cfg.minEntryAtr, stretch * cfg.trendFactor) * f.atr;
+  const maxDist = cfg.maxEntryAtr * f.atr;
+  if (!(maxDist > minDist)) return null;
+  const inBand = (price: number) => {
+    const d = (price - f.price) * dir;
+    return d >= minDist && d <= maxDist;
+  };
+  const level = (entry: number, basis: CounterBasis, volumeShare: number | null): CounterLevel | null =>
+    entry > 0 ? { entry: round(entry)!, basis, offsetAtr: Number((Math.abs(entry - f.price) / f.atr).toFixed(2)), volumeShare } : null;
+
+  const p = f.profile;
+  if (p && p.total > 0) {
+    let best = -1;
+    let bestVol = 0;
+    for (let i = 0; i < p.bins.length; i++) {
+      const mid = p.low + (i + 0.5) * p.step;
+      if (!inBand(mid) || p.bins[i]! <= bestVol) continue;
+      best = i;
+      bestVol = p.bins[i]!;
+    }
+    if (best >= 0 && bestVol >= (HVN_RATIO * p.total) / p.bins.length) return level(p.low + (best + 0.5) * p.step, "profile", Number((bestVol / p.total).toFixed(4)));
+  }
+  const pool = (side === "long" ? f.lows : f.highs).filter(inBand);
+  if (pool.length) return level(side === "long" ? Math.min(...pool) : Math.max(...pool), "level", null);
+  return level(f.price + dir * minDist, "trend", null);
+}
+
+/** Тейк-профіт: pct відсотків від суми позиції, тобто рух ціни на pct / плече відсотків. */
+export function counterTarget(entry: number, side: Side, pct: number, leverage: number): number {
+  const move = pct / Math.max(1e-9, leverage) / 100;
+  return round(entry * (1 + (side === "long" ? move : -move)))!;
+}
+
+/**
+ * Ціна ліквідації для ізольованої маржі: збиток з'їдає маржу, лишаючи підтримуючу.
+ * Рух ціни = 1/плече − підтримуюча маржа. Від доборів не залежить: маржа й обсяг ростуть разом.
+ */
+export function counterLiq(entry: number, side: Side, leverage: number, maintPct = MAINT_MARGIN_PCT): number {
+  const move = Math.max(0.0005, 1 / Math.max(1e-9, leverage) - maintPct / 100);
+  return round(entry * (1 - (side === "long" ? move : -move)))!;
+}
+
+/** Результат позиції у % від суми позиції (як показує біржа): рух ціни × плече. */
+export const counterRoiPct = (p: { side: Side; entry: number; leverage: number }, price: number) =>
+  ((price - p.entry) / p.entry) * (p.side === "long" ? 1 : -1) * p.leverage * 100;
+
+/** Результат позиції у % капіталу бота: рух ціни × плече × частка капіталу в маржі. */
+export const counterPnlPct = (p: { side: Side; entry: number; leverage: number; share: number }, price: number) =>
+  counterRoiPct(p, price) * p.share;
+
+/** Комісія одного виконання у % капіталу бота: обсяг (маржа × плече) × ставка. */
+export const counterFeePct = (share: number, leverage: number, kind: "maker" | "taker", fees: Fees) =>
+  share * leverage * Math.max(0, kind === "maker" ? fees.makerPct : fees.takerPct);
+
+// ── Паперове виконання ─────────────────────────────────────────────────────
+
+/** Лімітка бота: entry — поки чекає, add — добір до відкритої позиції. */
+export interface CounterOrder {
+  id: number;
+  symbol: string;
+  side: Side;
+  kind: "entry" | "add";
+  entry: number;
+  placedAt: number;
+  /** Коли ордер знімається; null — добір живе, поки жива позиція. */
+  expiresAt: number | null;
+  /** Місце монети в рейтингу руху: за рівних умов першою виконується найрухливіша. */
+  rank: number;
+}
+
+/** Відкрита позиція бота. entry — середня ціна з урахуванням доборів. */
+export interface CounterPosition {
+  symbol: string;
+  side: Side;
+  /** Маржа, частка капіталу бота: 1/parts на вході, по 1/parts за кожен добір. */
+  share: number;
+  leverage: number;
+  entry: number;
+  target: number;
+  liq: number;
+  adds: number;
+  filledAt: number;
+}
+
+export type CounterCloseReason = "target" | "timeout" | "liquidation";
+
+/** Що сталося за час між циклами. */
+export type CounterEvent =
+  | { type: "fill"; at: number; orderId: number; symbol: string; side: Side; price: number }
+  | { type: "cancel"; at: number; orderId: number }
+  | { type: "add"; at: number; orderId: number; price: number; entry: number; share: number; target: number }
+  | { type: "close"; at: number; price: number; reason: CounterCloseReason; roiPct: number };
+
+export interface CounterReplay {
+  events: CounterEvent[];
+  position: CounterPosition | null;
+  /** Ордери, що й далі чекають. */
+  pending: CounterOrder[];
+  /** Останнє закриття 15m кожної монети: з нього бот рахує поточний стан позиції. */
+  last: Map<string, { price: number; at: number }>;
+  /** До якого часу свічки вже пораховано: наступний цикл починає звідси, щоб не зарахувати ту саму подію двічі. */
+  trackedTo: number | null;
+}
+
+/** Чи ціна пройшла лімітку в цій свічці. Лімітка лонга — під ціною, шорта — над нею; торкання не рахується. */
+const crossed = (c: Candle, side: Side, price: number) => (side === "long" ? c.low < price : c.high > price);
+
+/** Остання свічка 15m години: за нею бот ухвалює щогодинні рішення (закриття за часом). */
+const endsHour = (c: Candle) => (c.openTime % HOUR) + M15 >= HOUR;
+
+/**
+ * Паперове виконання за свічками 15m: виконання ліміток, добір, тейк, ліквідація й закриття за часом.
+ * Свічки всіх монет зводяться в один час: перша лімітка, що виконалась, відкриває позицію, решта в ту саму мить
+ * скасовується. У свічці, де позиція відкрилась або добралась, перевіряється лише ліквідація: порядок цін усередині
+ * свічки невідомий, тож тейк у ній не зараховуємо. Ліквідація має перевагу над тейком, добір — над тейком.
+ * Закриття за часом перевіряється на останній свічці години, бо саме щогодини бот ухвалює рішення.
+ */
+export function replayCounter(
+  input: {
+    orders: CounterOrder[];
+    position: CounterPosition | null;
+    candles: Map<string, Candle[]>;
+    now: number;
+    cfg: CounterConfig;
+    /** Свічки, що закрились не пізніше, вже пораховані минулими циклами. */
+    trackedTo?: number | null;
+  },
+): CounterReplay {
+  const { cfg, now } = input;
+  const from = input.trackedTo ?? -Infinity;
+  const events: CounterEvent[] = [];
+  let position = input.position ? { ...input.position } : null;
+  let pending = [...input.orders];
+  const share = 1 / cfg.parts;
+
+  const timeline: Candle[] = [];
+  const owner = new Map<Candle, string>();
+  const rankOf = new Map<string, number>();
+  for (const o of input.orders) rankOf.set(o.symbol, Math.min(rankOf.get(o.symbol) ?? Infinity, o.rank));
+  for (const [symbol, candles] of input.candles) {
+    for (const c of candles) {
+      if (c.closeTime > now || c.closeTime <= from) continue;
+      timeline.push(c);
+      owner.set(c, symbol);
+    }
+  }
+  timeline.sort((a, b) => a.openTime - b.openTime || (rankOf.get(owner.get(a)!) ?? 99) - (rankOf.get(owner.get(b)!) ?? 99) || owner.get(a)!.localeCompare(owner.get(b)!));
+
+  const last = new Map<string, { price: number; at: number }>();
+  let trackedTo: number | null = input.trackedTo ?? null;
+  const close = (price: number, at: number, reason: CounterCloseReason) => {
+    events.push({ type: "close", at, price: round(price)!, reason, roiPct: Number(counterRoiPct(position!, price).toFixed(2)) });
+    position = null;
+  };
+
+  for (const c of timeline) {
+    const symbol = owner.get(c)!;
+    last.set(symbol, { price: c.close, at: c.closeTime });
+    trackedTo = trackedTo === null ? c.closeTime : Math.max(trackedTo, c.closeTime);
+    if (position && position.symbol === symbol && c.openTime >= position.filledAt) {
+      // 1. Ліквідація: маржі більше немає, позиція закривається біржею.
+      if (position.side === "long" ? c.low <= position.liq : c.high >= position.liq) {
+        close(position.liq, c.closeTime, "liquidation");
+        pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
+        continue;
+      }
+      // 2. Добір: лімітка далі проти позиції. У свічці добору тейк не зараховуємо.
+      const add = pending.find((o) => o.kind === "add" && o.symbol === symbol && c.openTime >= o.placedAt && crossed(c, position!.side, o.entry));
+      if (add) {
+        const total = position.share + share;
+        const entry = round((position.entry * position.share + add.entry * share) / total)!;
+        position = {
+          ...position,
+          share: total,
+          entry,
+          adds: position.adds + 1,
+          target: counterTarget(entry, position.side, cfg.addTakePct, position.leverage),
+          liq: counterLiq(entry, position.side, position.leverage),
+        };
+        pending = pending.filter((o) => o.id !== add.id);
+        events.push({ type: "add", at: c.openTime, orderId: add.id, price: add.entry, entry, share: total, target: position.target });
+        continue;
+      }
+      // 3. Тейк-профіт.
+      if (position.side === "long" ? c.high > position.target : c.low < position.target) {
+        close(position.target, c.closeTime, "target");
+        pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
+        continue;
+      }
+      // 4. Щогодинне рішення: позиція прожила своє й зараз у плюсі — закриваємо за ринком.
+      if (endsHour(c) && c.closeTime >= position.filledAt + cfg.maxHoldHours * HOUR && counterRoiPct(position, c.close) > 0) {
+        close(c.close, c.closeTime, "timeout");
+        pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
+      }
+      continue;
+    }
+    if (position) continue;
+    // Позиції немає: шукаємо першу лімітку, яку пройшла ціна.
+    const hit = pending.find(
+      (o) => o.kind === "entry" && o.symbol === symbol && c.openTime >= o.placedAt && (o.expiresAt === null || c.closeTime < o.expiresAt) && crossed(c, o.side, o.entry),
+    );
+    if (!hit) continue;
+    position = {
+      symbol: hit.symbol,
+      side: hit.side,
+      share,
+      leverage: cfg.leverage,
+      entry: hit.entry,
+      target: counterTarget(hit.entry, hit.side, cfg.takePct, cfg.leverage),
+      liq: counterLiq(hit.entry, hit.side, cfg.leverage),
+      adds: 0,
+      filledAt: c.openTime,
+    };
+    events.push({ type: "fill", at: c.openTime, orderId: hit.id, symbol: hit.symbol, side: hit.side, price: hit.entry });
+    // Правило 3: виконана лімітка скасовує решту.
+    for (const o of pending) if (o.id !== hit.id) events.push({ type: "cancel", at: c.openTime, orderId: o.id });
+    pending = [];
+    // У свічці входу перевіряємо лише ліквідацію.
+    if (position.side === "long" ? c.low <= position.liq : c.high >= position.liq) close(position.liq, c.closeTime, "liquidation");
+  }
+
+  return { events, position, pending: position ? pending : pending.filter((o) => o.kind !== "add"), last, trackedTo };
+}
+
+/** Чи час добирати: позиція прожила своє, тейк не спрацював, а збиток дійшов до порога. */
+export function needsAdd(p: CounterPosition, price: number, now: number, cfg: CounterConfig): boolean {
+  if (p.adds >= cfg.maxAdds || p.share + 1 / cfg.parts > 1 + 1e-9) return false;
+  if (now < p.filledAt + cfg.addAfterHours * HOUR) return false;
+  return counterRoiPct(p, price) <= -cfg.addLossPct;
+}
+
+/** Чи час закривати за ринком: позиція прожила maxHoldHours, у плюсі й не дійшла до тейка. */
+export const needsTimeoutExit = (p: CounterPosition, price: number, now: number, cfg: CounterConfig) =>
+  now >= p.filledAt + cfg.maxHoldHours * HOUR && counterRoiPct(p, price) > 0;
+
+export interface CounterOrderPlan {
+  symbol: string;
+  side: Side;
+  price: number;
+  atr: number;
+  entry: number;
+  target: number;
+  liq: number;
+  basis: CounterBasis;
+  offsetAtr: number;
+  volumeShare: number | null;
+  rank: number;
+}
+
+export interface CounterCyclePlan {
+  ranked: CounterFeatures[];
+  chosen: string[];
+  orders: CounterOrderPlan[];
+  /** Монети, яким не вдалося порахувати рівень лімітки. */
+  skipped: { symbol: string; reason: "level" }[];
+}
+
+/** План години, коли позиції немає: pickN найрухливіших монет і по одній лімітці проти тренду для кожної. */
+export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig): CounterCyclePlan {
+  const ranked = rankCounter(features);
+  const orders: CounterOrderPlan[] = [];
+  const skipped: CounterCyclePlan["skipped"] = [];
+  const chosen: string[] = [];
+  for (const f of ranked) {
+    if (orders.length >= cfg.pickN) break;
+    const side = counterSide(f);
+    const level = counterLevel(f, side, cfg);
+    if (!level) {
+      skipped.push({ symbol: f.symbol, reason: "level" });
+      continue;
+    }
+    chosen.push(f.symbol);
+    orders.push({
+      symbol: f.symbol,
+      side,
+      price: f.price,
+      atr: f.atr,
+      entry: level.entry,
+      target: counterTarget(level.entry, side, cfg.takePct, cfg.leverage),
+      liq: counterLiq(level.entry, side, cfg.leverage),
+      basis: level.basis,
+      offsetAtr: level.offsetAtr,
+      volumeShare: level.volumeShare,
+      rank: orders.length + 1,
+    });
+  }
+  return { ranked, chosen, orders, skipped };
+}

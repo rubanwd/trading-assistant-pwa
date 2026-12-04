@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -20,9 +20,10 @@ export const isTubeBot = (v: unknown): v is TubeBotId => typeof v === "string" &
  * channel — денний пробій каналу з підтягуванням стопа за коротшим каналом, без тейка (Channel 20/10);
  * carry — спот у лонг і шорт контракту на той самий обсяг, дохід — фандинг (Funding Carry);
  * trend — лонг монет вище денної середньої з частками за волатильністю (Trend Basket);
- * profile — рівні з горизонтального профілю обсягу: краї зони вартості й POC (Volume Profile).
+ * profile — рівні з горизонтального профілю обсягу: краї зони вартості й POC (Volume Profile);
+ * counter — лімітки проти тренду на рівнях обсягу, одна позиція з плечем, добір на просадці (Counter Trend).
  */
-export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile";
+export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile" | "counter";
 
 export interface BotInfo {
   id: BotId;
@@ -76,6 +77,14 @@ export const BOTS: BotInfo[] = [
     mode: "profile",
     summary: "Горизонтальний профіль обсягу за 10 діб: межі зони, де наторгували 70% обсягу. Щогодини стоп-ордери за цими межами входять у бік виходу з зони — за нею торгували мало, і ціна проходить її швидко. Стоп 2 ATR, тейк 3R.",
   },
+  {
+    id: "ctr",
+    name: "Counter Trend",
+    desk: "crypto",
+    mode: "counter",
+    summary:
+      "Капітал ділиться на 4 частини. Щогодини 4 найрухливіші монети з топ-50 отримують по лімітці проти тренду — на рівні, де наторгували найбільше обсягу. Перша, що виконалась, скасовує решту: позиція одна, з плечем, тейк 10% суми позиції. Стопа немає: на просадці бот добирає й виходить майже в нуль.",
+  },
 ];
 
 export const botInfo = (id: BotId): BotInfo => BOTS.find((b) => b.id === id)!;
@@ -88,6 +97,20 @@ export const TUBE_FALLBACK = [
   "BTCUSDT", "ETHUSDT", "BNBUSDT", "XRPUSDT", "SOLUSDT", "TRXUSDT", "HYPEUSDT", "ZECUSDT", "XMRUSDT", "DOGEUSDT",
   "LINKUSDT", "ADAUSDT", "XLMUSDT", "BCHUSDT", "NEARUSDT", "LTCUSDT", "AVAXUSDT", "UNIUSDT", "SUIUSDT", "HBARUSDT",
 ];
+
+/**
+ * Ще 30 відомих монет з безстроковим USDT-контрактом на Bybit — продовження стартового списку для ботів,
+ * яким потрібно більше ніж топ-20 (Counter Trend бере топ-50). Порядок приблизний: це запасний список на випадок,
+ * коли CoinGecko недоступний, а не рейтинг капіталізації.
+ */
+export const BOT_FALLBACK_EXTRA = [
+  "DOTUSDT", "AAVEUSDT", "TAOUSDT", "APTUSDT", "ARBUSDT", "OPUSDT", "ETCUSDT", "ATOMUSDT", "FILUSDT", "ICPUSDT",
+  "INJUSDT", "TIAUSDT", "SEIUSDT", "STXUSDT", "IMXUSDT", "GRTUSDT", "ALGOUSDT", "VETUSDT", "FETUSDT", "LDOUSDT",
+  "CRVUSDT", "SANDUSDT", "THETAUSDT", "WLDUSDT", "KASUSDT", "ONDOUSDT", "PYTHUSDT", "JUPUSDT", "DYDXUSDT", "ENAUSDT",
+];
+
+/** Стартовий список ботів на всю глибину, яку вони можуть попросити (до 50 монет). */
+export const BOT_FALLBACK = [...TUBE_FALLBACK, ...BOT_FALLBACK_EXTRA];
 
 /** Що з двох ордерів ставиться ближче до ціни, коли ринок має напрямок. */
 export type TubeBiasSide = "counter" | "trend" | "off";
@@ -161,7 +184,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -500,5 +523,122 @@ export function profileConfig(values: Record<string, unknown>): ProfileConfig {
     const v = values[PROFILE_KEYS[field]];
     if (v === "on" || v === "off") out[field] = v === "on";
   }
+  return out;
+}
+
+// ── Контртренд з добором ───────────────────────────────────────────────────
+
+/**
+ * Налаштування бота Counter Trend. Однакові для рушія й бектесту.
+ *
+ * Капітал бота ділиться на parts рівних частин; маржа однієї частини — 1/parts капіталу, обсяг позиції —
+ * маржа × leverage. Усі відсотки прибутку й збитку (takePct, addLossPct, addTakePct) — від суми позиції,
+ * тобто від маржі, як їх показує біржа: рух ціни на 1% при плечі 5 дає 5% від суми позиції.
+ */
+export interface CounterConfig {
+  /** Скільки монет з найбільшою капіталізацією в списку бота. */
+  topN: number;
+  /** На скільки частин ділиться капітал бота: маржа однієї частини — 1/parts капіталу. */
+  parts: number;
+  /** Скільки монет отримує лімітку щогодини, коли позиції немає. */
+  pickN: number;
+  /** Плече позиції. */
+  leverage: number;
+  /** Тейк-профіт першої частини, % від суми позиції (рух ціни = takePct / leverage %). */
+  takePct: number;
+  /** Добір, коли збиток позиції дійшов до цього, % від суми позиції. */
+  addLossPct: number;
+  /** Добір не раніше, ніж позиція прожила стільки годин. */
+  addAfterHours: number;
+  /** Тейк-профіт після добору, % від суми збільшеної позиції: вихід у беззбиток або дрібний плюс. */
+  addTakePct: number;
+  /** Скільки разів бот може добрати в одну позицію. Разом з першою частиною — не більше parts. */
+  maxAdds: number;
+  /** Позиція в плюсі, що не дійшла до тейка, закривається за ринком через стільки годин. */
+  maxHoldHours: number;
+  /** Вікно профілю обсягу: скільки останніх свічок 1h у нього входить (240 = 10 діб). */
+  profileHours: number;
+  /** На скільки смуг діляться ціни вікна профілю. */
+  bins: number;
+  /** Лімітка не ближче до ціни, ніж стільки ATR(14) 1h. */
+  minEntryAtr: number;
+  /** Лімітка не далі від ціни, ніж стільки ATR(14) 1h: далі ціна за годину не дійде. */
+  maxEntryAtr: number;
+  /**
+   * Наскільки сила тренду відсуває лімітку: до мінімальної відстані додається
+   * trendFactor × (відхилення ціни від EMA20 1h в ATR). 0 — відстань не залежить від тренду.
+   */
+  trendFactor: number;
+}
+
+/** Стартові значення — правила, які задав користувач: 4 частини, плече 5, тейк 10%, добір на −20% з тейком 1%. */
+export const COUNTER_DEFAULTS: CounterConfig = {
+  topN: 50,
+  parts: 4,
+  pickN: 4,
+  leverage: 5,
+  takePct: 10,
+  addLossPct: 20,
+  addAfterHours: 1,
+  addTakePct: 1,
+  maxAdds: 1,
+  maxHoldHours: 4,
+  profileHours: 240,
+  bins: 50,
+  minEntryAtr: 1,
+  maxEntryAtr: 4,
+  trendFactor: 0.5,
+};
+
+export const COUNTER_LIMITS: Record<keyof CounterConfig, { min: number; max: number; integer?: boolean }> = {
+  topN: { min: 10, max: 50, integer: true },
+  parts: { min: 2, max: 8, integer: true },
+  pickN: { min: 1, max: 8, integer: true },
+  leverage: { min: 1, max: 20 },
+  takePct: { min: 1, max: 100 },
+  addLossPct: { min: 5, max: 90 },
+  addAfterHours: { min: 0, max: 24 },
+  addTakePct: { min: 0.1, max: 50 },
+  maxAdds: { min: 0, max: 7, integer: true },
+  maxHoldHours: { min: 1, max: 96 },
+  profileHours: { min: 48, max: 288, integer: true },
+  bins: { min: 10, max: 120, integer: true },
+  minEntryAtr: { min: 0.25, max: 6 },
+  maxEntryAtr: { min: 0.5, max: 12 },
+  trendFactor: { min: 0, max: 3 },
+};
+
+export const COUNTER_KEYS: Record<keyof CounterConfig, string> = {
+  topN: "ctr_top_n",
+  parts: "ctr_parts",
+  pickN: "ctr_pick_n",
+  leverage: "ctr_leverage",
+  takePct: "ctr_take_pct",
+  addLossPct: "ctr_add_loss_pct",
+  addAfterHours: "ctr_add_after_hours",
+  addTakePct: "ctr_add_take_pct",
+  maxAdds: "ctr_max_adds",
+  maxHoldHours: "ctr_max_hold_hours",
+  profileHours: "ctr_profile_hours",
+  bins: "ctr_bins",
+  minEntryAtr: "ctr_min_entry_atr",
+  maxEntryAtr: "ctr_max_entry_atr",
+  trendFactor: "ctr_trend_factor",
+};
+
+/**
+ * Налаштування Counter Trend з таблиці settings; непридатне значення замінюється стартовим.
+ * Ордерів за цикл не більше, ніж частин капіталу, доборів — не більше, ніж вільних частин,
+ * а дальня межа лімітки не ближча за ближню.
+ */
+export function counterConfig(values: Record<string, unknown>): CounterConfig {
+  const out = { ...COUNTER_DEFAULTS };
+  for (const [field, l] of Object.entries(COUNTER_LIMITS) as [keyof CounterConfig, (typeof COUNTER_LIMITS)[keyof CounterConfig]][]) {
+    const v = values[COUNTER_KEYS[field]];
+    if (typeof v === "number" && Number.isFinite(v) && v >= l.min && v <= l.max && (!l.integer || Number.isInteger(v))) out[field] = v;
+  }
+  out.pickN = Math.min(out.pickN, out.parts);
+  out.maxAdds = Math.min(out.maxAdds, out.parts - 1);
+  out.maxEntryAtr = Math.max(out.maxEntryAtr, out.minEntryAtr);
   return out;
 }

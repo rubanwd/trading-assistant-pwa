@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { ChannelCycleDetail, ReportBody, TubeCycleDetail } from "./engine";
+import type { ChannelCycleDetail, CounterCycleDetail, ReportBody, TubeCycleDetail } from "./engine";
 import { checkAccess } from "./access";
 import { engineStub, type Env } from "./env";
 import { parseSubscription } from "./push";
@@ -19,6 +19,8 @@ import {
   carryConfig,
   CHANNEL_KEYS,
   channelConfig,
+  COUNTER_KEYS,
+  counterConfig,
   isBotId,
   PROFILE_KEYS,
   profileConfig,
@@ -28,6 +30,7 @@ import {
   type BotId,
 } from "../shared/bots";
 import { carryNetPct } from "./bots/carry";
+import { counterRoiPct } from "./bots/counter";
 import { netR as tubeNetR, outcomeOf, tubeGroup, tubeSummarize, type TubeRecord } from "./bots/tubeStats";
 
 export { Engine } from "./engine";
@@ -538,12 +541,16 @@ const BOT_ORDERS = `
   FROM bot_orders WHERE bot = ? AND created_at >= ? ORDER BY id DESC LIMIT ?`;
 
 /** Останні години бота з журналу запусків. */
-async function botCycles(db: D1Database, id: BotId, limit: number): Promise<{ at: string; status: string; error: string | null; detail: TubeCycleDetail & Partial<ChannelCycleDetail> }[]> {
+async function botCycles<D = TubeCycleDetail & Partial<ChannelCycleDetail>>(
+  db: D1Database,
+  id: BotId,
+  limit: number,
+): Promise<{ at: string; status: string; error: string | null; detail: D }[]> {
   const rows = await db
     .prepare("SELECT started_at, status, error, detail FROM runs WHERE kind = 'bot' AND json_extract(detail, '$.bot') = ? ORDER BY id DESC LIMIT ?")
     .bind(id, limit)
     .all<{ started_at: string; status: string; error: string | null; detail: string }>();
-  return rows.results.map((r) => ({ at: r.started_at, status: r.status, error: r.error, detail: JSON.parse(r.detail) as TubeCycleDetail & Partial<ChannelCycleDetail> }));
+  return rows.results.map((r) => ({ at: r.started_at, status: r.status, error: r.error, detail: JSON.parse(r.detail) as D }));
 }
 
 interface CarryRow {
@@ -676,6 +683,125 @@ async function trendPage(db: D1Database, days: number | null) {
   };
 }
 
+interface CounterPositionRow {
+  id: number;
+  opened_at: string;
+  symbol: string;
+  side: "long" | "short";
+  leverage: number;
+  share: number;
+  entry: number;
+  target: number;
+  liq: number;
+  adds: number;
+  status: "open" | "closed";
+  closed_at: string | null;
+  exit_price: number | null;
+  reason: string | null;
+  pnl_pct: number;
+  fee_pct: number;
+  funding_pct: number;
+  funding_events: number;
+  body: string;
+}
+
+interface CounterOrderRow {
+  id: number;
+  created_at: string;
+  symbol: string;
+  side: "long" | "short";
+  kind: "entry" | "add";
+  position_id: number | null;
+  rank: number;
+  price: number;
+  atr: number;
+  entry: number;
+  target: number;
+  basis: "profile" | "level" | "trend";
+  offset_atr: number;
+  expires_at: string | null;
+  status: "pending" | "cancelled" | "filled";
+  resolved_at: string | null;
+  body: string;
+}
+
+/** Результат позиції Counter Trend у % капіталу бота: рух ціни мінус комісії плюс фандинг. */
+const counterNetPct = (p: Pick<CounterPositionRow, "pnl_pct" | "fee_pct" | "funding_pct">) => Number((p.pnl_pct - p.fee_pct + p.funding_pct).toFixed(4));
+
+/** Підсумок Counter Trend за дні з ctr_days, % капіталу бота. */
+async function counterPeriod(db: D1Database, since: string) {
+  const r = await db
+    .prepare(
+      "SELECT COUNT(*) AS days, COALESCE(SUM(pnl_pct), 0) AS pnl, COALESCE(SUM(fee_pct), 0) AS fee, COALESCE(SUM(funding_pct), 0) AS funding, COALESCE(SUM(trades), 0) AS trades, COALESCE(SUM(open > 0), 0) AS busy FROM ctr_days WHERE day >= ?",
+    )
+    .bind(since)
+    .first<{ days: number; pnl: number; fee: number; funding: number; trades: number; busy: number }>();
+  const days = r?.days ?? 0;
+  const net = (r?.pnl ?? 0) - (r?.fee ?? 0) + (r?.funding ?? 0);
+  const r4 = (v: number) => Number(v.toFixed(4));
+  return {
+    days,
+    pnlPct: r4(r?.pnl ?? 0),
+    feePct: r4(r?.fee ?? 0),
+    fundingPct: r4(r?.funding ?? 0),
+    netPct: r4(net),
+    aprPct: days >= 7 ? Number(((net / days) * 365).toFixed(2)) : null,
+    trades: r?.trades ?? 0,
+    busyDays: r?.busy ?? 0,
+  };
+}
+
+/** Денна крива Counter Trend: накопичений результат, % капіталу. */
+async function counterCurve(db: D1Database, since: string) {
+  const rows = await db.prepare("SELECT day, pnl_pct + funding_pct - fee_pct AS net FROM ctr_days WHERE day >= ? ORDER BY day").bind(since).all<{ day: string; net: number }>();
+  let sum = 0;
+  return rows.results.map((r) => ({ day: r.day, net: Number((sum += r.net).toFixed(4)) }));
+}
+
+/** Сторінка Counter Trend: налаштування, остання година, лімітки, позиції й підсумки за період. */
+async function counterPage(db: D1Database, days: number | null) {
+  const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
+  const keys = [...Object.values(COUNTER_KEYS), botEnabledKey("ctr"), "fee_maker_pct", "fee_taker_pct", "deposit_usd"];
+  const [values, cycles, period, curve, positions, orders] = await Promise.all([
+    settingValues(db, keys),
+    botCycles<CounterCycleDetail>(db, "ctr", 24),
+    counterPeriod(db, since.slice(0, 10)),
+    counterCurve(db, since.slice(0, 10)),
+    db.prepare("SELECT * FROM ctr_positions WHERE status = 'open' OR closed_at >= ? ORDER BY id DESC LIMIT 300").bind(since).all<CounterPositionRow>(),
+    db.prepare("SELECT * FROM ctr_orders WHERE status = 'pending' OR created_at >= ? ORDER BY id DESC LIMIT 400").bind(since).all<CounterOrderRow>(),
+  ]);
+  const withNet = positions.results.map((r) => ({ ...r, body: JSON.parse(r.body) as unknown, net_pct: counterNetPct(r) }));
+  const open = withNet.filter((r) => r.status === "open");
+  const closed = withNet.filter((r) => r.status === "closed");
+  const last = cycles[0] ?? null;
+  return {
+    bot: BOTS.find((b) => b.id === "ctr"),
+    enabled: values[botEnabledKey("ctr")] !== "off",
+    config: counterConfig(values),
+    fees: { makerPct: typeof values.fee_maker_pct === "number" ? values.fee_maker_pct : 0.02, takerPct: typeof values.fee_taker_pct === "number" ? values.fee_taker_pct : 0.05 },
+    depositUsd: typeof values.deposit_usd === "number" ? values.deposit_usd : null,
+    from: since || null,
+    last,
+    cycles: cycles.map((x) => ({ at: x.at, status: x.status, error: x.error, detail: x.detail })),
+    period,
+    curve,
+    open,
+    closed,
+    closedSummary: {
+      count: closed.length,
+      wins: closed.filter((r) => r.net_pct > 0).length,
+      netPct: Number(closed.reduce((sum, r) => sum + r.net_pct, 0).toFixed(4)),
+      byReason: ["target", "timeout", "liquidation"].map((reason) => ({
+        reason,
+        count: closed.filter((r) => r.reason === reason).length,
+        netPct: Number(closed.filter((r) => r.reason === reason).reduce((sum, r) => sum + r.net_pct, 0).toFixed(4)),
+      })),
+    },
+    pending: orders.results.filter((r) => r.status === "pending").map((r) => ({ ...r, body: JSON.parse(r.body) as unknown })),
+    orders: orders.results.map(({ body: _b, ...r }) => r),
+  };
+}
+
 /** Список ботів: назва, стан і підсумок за 30 днів. */
 app.get("/api/bots", async (c) => {
   const db = c.env.DB;
@@ -694,6 +820,24 @@ app.get("/api/bots", async (c) => {
           ...b,
           enabled: opts[botEnabledKey(b.id)] !== "off",
           trend: { ...period, open: open.results.map((r) => r.symbol), weight: Number(open.results.reduce((sum, r) => sum + Math.abs(r.weight), 0).toFixed(4)) },
+          lastCycle: last ? { at: last.at, bias: null, chosen: last.detail.chosen, placed: last.detail.placed, open: last.detail.open, note: last.detail.note } : null,
+        };
+      }
+      if (b.id === "ctr") {
+        const [period, open, cycles] = await Promise.all([
+          counterPeriod(db, since.slice(0, 10)),
+          db.prepare("SELECT symbol, side, entry, share, adds, target, liq, leverage, opened_at FROM ctr_positions WHERE status = 'open' ORDER BY id DESC LIMIT 1").first<CounterPositionRow>(),
+          botCycles<CounterCycleDetail>(db, b.id, 1),
+        ]);
+        const last = cycles[0] ?? null;
+        const price = last?.detail.position?.price ?? null;
+        return {
+          ...b,
+          enabled: opts[botEnabledKey(b.id)] !== "off",
+          counter: {
+            ...period,
+            open: open ? { symbol: open.symbol, side: open.side, adds: open.adds, share: open.share, roiPct: price === null ? null : Number(counterRoiPct({ side: open.side, entry: open.entry, leverage: open.leverage }, price).toFixed(2)) } : null,
+          },
           lastCycle: last ? { at: last.at, bias: null, chosen: last.detail.chosen, placed: last.detail.placed, open: last.detail.open, note: last.detail.note } : null,
         };
       }
@@ -736,6 +880,7 @@ app.get("/api/bots/:id", async (c) => {
   if (days !== null && ![7, 30, 90].includes(days)) return c.json({ error: "period must be all, 7, 30 or 90" }, 400);
   const db = c.env.DB;
   if (id === "carry") return c.json(await carryPage(db, days));
+  if (id === "ctr") return c.json(await counterPage(db, days));
   if (id === "trend") return c.json(await trendPage(db, days));
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
   const channel = id === "c2010";

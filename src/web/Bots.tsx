@@ -3,6 +3,7 @@ import type { BotId, BotInfo, BotMode, TubeConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
+import { CounterView } from "./CounterBot";
 import { ChannelView } from "./ChannelBot";
 import { ProfileView } from "./ProfileBot";
 import { TrendView } from "./TrendBot";
@@ -64,6 +65,14 @@ interface BotListItem extends BotInfo {
   /** Для ботів у R; у Funding Carry замість нього carry. */
   stats30?: Group;
   carry?: { days: number; netPct: number; aprPct: number | null; busyDays: number; open: string[] };
+  counter?: {
+    days: number;
+    netPct: number;
+    aprPct: number | null;
+    trades: number;
+    busyDays: number;
+    open: { symbol: string; side: Side; adds: number; share: number; roiPct: number | null } | null;
+  };
   trend?: { days: number; netPct: number; aprPct: number | null; exposure: number; weight: number; open: string[] };
   lastCycle: { at: string; bias: Bias | null; chosen: string[]; placed: number; open: number; note: string | null } | null;
 }
@@ -153,7 +162,42 @@ function CarryCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
   );
 }
 
+/** Картка Counter Trend: одна позиція з плечем, облік у % капіталу. */
+function CounterCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+  const s = b.counter!;
+  const last = b.lastCycle;
+  return (
+    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
+        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
+          {b.enabled ? "працює" : "вимкнено"}
+        </Pill>
+      </div>
+      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
+        <Stat
+          label="Позиція"
+          value={s.open ? coin(s.open.symbol) : "—"}
+          color={s.open ? SIDE[s.open.side].color : undefined}
+          sub={s.open ? `${SIDE[s.open.side].text}${s.open.adds ? ` +${s.open.adds}` : ""}${s.open.roiPct === null ? "" : ` · ${signed(s.open.roiPct, 1)}%`}` : "капітал вільний"}
+        />
+        <Stat label="30 дн" value={s.days ? `${signed(s.netPct)}%` : "—"} color={s.days ? tone(s.netPct) : undefined} sub={`капіталу · ${s.trades} угод`} />
+        <Stat label="Річних" value={s.aprPct === null ? "—" : `${signed(s.aprPct, 1)}%`} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub="після комісій" />
+      </div>
+      {last && (
+        <span style={{ fontSize: 12, color: c.dim }}>
+          Остання година {time(last.at)}: {last.open ? "позиція відкрита" : `ліміток ${last.placed}`}
+          {last.note ? ` · ${last.note}` : ""}
+        </span>
+      )}
+      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
+    </button>
+  );
+}
+
 function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+  if (b.counter) return <CounterCard b={b} onOpen={onOpen} />;
   if (b.carry) return <CarryCard b={b} onOpen={onOpen} />;
   if (b.trend) return <TrendCard b={b} onOpen={onOpen} />;
   const s = b.stats30!;
@@ -189,7 +233,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
 }
 
 /** Розділ «Боти»: список ботів, а вибраний бот відкривається окремою сторінкою. Поки боти працюють лише з крипто. */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp"];
+const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr"];
 
 export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: string | null) => void }) {
   const desk = useDesk();
@@ -212,6 +256,7 @@ export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: s
   if (bot === "carry") return <CarryView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "trend") return <TrendView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "vp") return <ProfileView key={bot} onBack={() => onOpen(null)} />;
+  if (bot === "ctr") return <CounterView key={bot} onBack={() => onOpen(null)} />;
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
   return (
     <>
@@ -617,7 +662,7 @@ function Cycles({ cycles, mode }: { cycles: Cycle[]; mode: BotMode }) {
 }
 
 /** Сторінка бота: що він робить зараз, як торгував, бектест і кожна угода. */
-function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend">; onBack: () => void }) {
+function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | "ctr">; onBack: () => void }) {
   const [period, setPeriod] = useState<Period>("all");
   const [data, setData] = useState<BotPage | null>(null);
   const [error, setError] = useState<string | null>(null);

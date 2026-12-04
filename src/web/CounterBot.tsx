@@ -1,0 +1,389 @@
+import { useEffect, useState } from "react";
+import type { BotInfo, CounterConfig } from "../shared/bots";
+import { COUNTER_BACKTEST } from "../shared/tubeBacktest";
+import { PERIODS, SIDE, type Period, type Side } from "./botParts";
+import { PctBacktest } from "./CarryBot";
+import { fmtPrice } from "./live";
+import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
+import { Meter, Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
+
+/**
+ * Сторінка бота Counter Trend: контртренд з плечем, одна позиція, добір замість стопа.
+ * Облік у % капіталу бота, а не в R: стопа немає, тож R не визначений.
+ */
+
+type Basis = "profile" | "level" | "trend";
+type Reason = "target" | "timeout" | "liquidation";
+
+interface Ranked { symbol: string; price: number; atrPct: number; volRatio: number | null; score: number; trend4h: "up" | "down" | "range" | null; change24hPct: number | null; ema20: number; side: Side }
+interface DetailPosition { id: number; symbol: string; side: Side; entry: number; share: number; adds: number; target: number; liq: number; price: number | null; roiPct: number | null; hours: number }
+interface Detail {
+  universe: { source: string; at: string | null; size: number; error: string | null };
+  ranked: Ranked[];
+  orders: { symbol: string; side: Side; entry: number; target: number; basis: Basis; offsetAtr: number }[];
+  position: DetailPosition | null;
+  resolved: { filled: number; cancelled: number; added: number; target: number; timeout: number; liquidation: number };
+  pnlPct: number;
+  feePct: number;
+  fundingPct: number;
+  chosen: string[];
+  placed: number;
+  open: number;
+  note: string | null;
+  errors: string[];
+}
+interface Position {
+  id: number;
+  opened_at: string;
+  symbol: string;
+  side: Side;
+  leverage: number;
+  share: number;
+  entry: number;
+  target: number;
+  liq: number;
+  adds: number;
+  status: "open" | "closed";
+  closed_at: string | null;
+  exit_price: number | null;
+  reason: Reason | null;
+  pnl_pct: number;
+  fee_pct: number;
+  funding_pct: number;
+  funding_events: number;
+  net_pct: number;
+  body: { legs?: { at: string; price: number; share: number; kind: "entry" | "add" }[]; entry?: { basis?: Basis; offsetAtr?: number; volumeShare?: number | null } | null } | null;
+}
+interface Order {
+  id: number;
+  created_at: string;
+  symbol: string;
+  side: Side;
+  kind: "entry" | "add";
+  rank: number;
+  price: number;
+  atr: number;
+  entry: number;
+  target: number;
+  basis: Basis;
+  offset_atr: number;
+  status: "pending" | "cancelled" | "filled";
+  resolved_at: string | null;
+}
+interface Page {
+  bot: BotInfo;
+  enabled: boolean;
+  config: CounterConfig;
+  fees: { makerPct: number; takerPct: number };
+  depositUsd: number | null;
+  last: { at: string; status: string; error: string | null; detail: Detail } | null;
+  cycles: { at: string; status: string; error: string | null; detail: Detail }[];
+  period: { days: number; pnlPct: number; feePct: number; fundingPct: number; netPct: number; aprPct: number | null; trades: number; busyDays: number };
+  curve: { day: string; net: number }[];
+  open: Position[];
+  closed: Position[];
+  closedSummary: { count: number; wins: number; netPct: number; byReason: { reason: string; count: number; netPct: number }[] };
+  pending: Order[];
+  orders: Order[];
+}
+
+const pctText = (v: number | null, digits = 2) => (v === null ? "—" : `${signed(v, digits)}%`);
+const BASIS: Record<Basis, string> = { profile: "рівень обсягу", level: "підтримка/опір", trend: "відстань за трендом" };
+const REASON: Record<Reason, { text: string; color: string }> = {
+  target: { text: "тейк ✓", color: c.up },
+  timeout: { text: "за часом, у плюсі", color: c.blue },
+  liquidation: { text: "ліквідація", color: c.down },
+};
+
+function Header({ d }: { d: Page }) {
+  const cfg = d.config;
+  const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
+  const part = d.depositUsd ? ` (${Math.round(d.depositUsd / cfg.parts)}$ з ${Math.round(d.depositUsd)}$)` : "";
+  return (
+    <section style={card} className="rise">
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
+        <Pill color={d.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
+          {d.enabled ? "працює" : "вимкнено"}
+        </Pill>
+      </div>
+      <p style={dim}>{d.bot.summary}</p>
+      <p style={{ ...p, fontSize: 13 }}>
+        Капітал ділиться на {cfg.parts} частини: одна позиція — {Math.round(100 / cfg.parts)}% капіталу{part} з плечем ×{cfg.leverage}. Поки позиції немає, щогодини беруться{" "}
+        {cfg.pickN} найрухливіші монети з топ-{cfg.topN} і кожна отримує лімітку <b>проти тренду</b> на рівні з найбільшим обсягом за {Math.round(cfg.profileHours / 24)} діб
+        (не ближче {cfg.minEntryAtr} і не далі {cfg.maxEntryAtr} ATR 1h; чим далі ціна відійшла від EMA20, тим далі лімітка). Перша, що виконалась, скасовує решту.
+      </p>
+      <p style={{ ...p, fontSize: 13 }}>
+        Тейк — {cfg.takePct}% від суми позиції (рух ціни на {(cfg.takePct / cfg.leverage).toFixed(1)}%). Стопа немає: якщо через {cfg.addAfterHours} год збиток дійшов до{" "}
+        {cfg.addLossPct}% від суми позиції, бот добирає ще {cfg.maxAdds === 1 ? "одну частину" : `до ${cfg.maxAdds} частин`} далі проти тренду й переставляє тейк на{" "}
+        {cfg.addTakePct}% — вихід майже в нуль. Позиція в плюсі, що прожила {cfg.maxHoldHours} год, закривається за ринком.
+      </p>
+      {d.last ? (
+        <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
+          Остання година: {day(d.last.at)}, {time(d.last.at)}
+          {stale ? " · давно не було циклу" : ""}
+          {d.last.detail.note ? ` · ${d.last.detail.note}` : ""}
+        </span>
+      ) : (
+        <span style={{ fontSize: 12, color: c.dim }}>Бот ще не мав жодної години: перша почнеться з найближчим запуском рушія.</span>
+      )}
+    </section>
+  );
+}
+
+function Risk({ d }: { d: Page }) {
+  const cfg = d.config;
+  const liqMove = (100 / cfg.leverage - 0.5).toFixed(1);
+  return (
+    <section style={{ ...card, borderColor: `${c.orange}66` }}>
+      <h2 style={{ ...h2, color: c.orange }}>Чим ця стратегія ризикує</h2>
+      <p style={{ ...p, fontSize: 13 }}>
+        Стоп-лоса немає, тож збиткову позицію закриває лише ліквідація: рух ціни приблизно на {liqMove}% проти позиції при плечі ×{cfg.leverage} з'їдає всю її маржу — це{" "}
+        −{Math.round(100 / cfg.parts)}% капіталу бота за одну угоду{cfg.maxAdds > 0 ? `, а після добору — −${Math.round((100 / cfg.parts) * (1 + cfg.maxAdds))}%` : ""}. Дрібні
+        тейки по {cfg.takePct}% ({(cfg.takePct / cfg.leverage).toFixed(1)}% ціни) набираються довго, а один такий рух забирає десятки виграшів. Добір проти тренду збільшує
+        позицію саме там, де ринок проти неї.
+      </p>
+      <p style={{ ...dim, fontSize: 12 }}>
+        Це паперовий бот: ордери на біржу не йдуть. Ліквідацію код рахує за формулою ізольованої маржі (1/плече мінус підтримуюча маржа 0.5%); на біржі вона спрацьовує трохи
+        раніше через комісії та тарифну сітку, а в різкому русі — за гіршою ціною.
+      </p>
+    </section>
+  );
+}
+
+function Summary({ d }: { d: Page }) {
+  const s = d.period;
+  return (
+    <section style={card}>
+      <h2 style={h2}>Результат</h2>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
+        <Stat label="Разом" value={s.days ? pctText(s.netPct) : "—"} color={s.days ? tone(s.netPct) : undefined} sub="капіталу, після комісій" />
+        <Stat label="Річних" value={pctText(s.aprPct, 1)} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub={s.aprPct === null ? "мало днів" : `за ${s.days} дн`} />
+        <Stat
+          label="Угод"
+          value={String(s.trades)}
+          sub={d.closedSummary.count ? `у плюсі ${d.closedSummary.wins} з ${d.closedSummary.count}` : "ще немає закритих"}
+        />
+      </div>
+      {d.curve.length > 1 && <Spark values={[0, ...d.curve.map((x) => x.net)]} width={320} height={64} />}
+      <span style={{ ...num, fontSize: 12, color: c.dim }}>
+        рух цін {pctText(s.pnlPct)} · комісії −{s.feePct.toFixed(2)}% · фандинг {pctText(s.fundingPct)} · зайнято {s.days ? Math.round((s.busyDays / s.days) * 100) : 0}% днів
+      </span>
+      {d.closedSummary.count > 0 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          {d.closedSummary.byReason
+            .filter((r) => r.count)
+            .map((r) => `${REASON[r.reason as Reason].text}: ${r.count} (${pctText(r.netPct)})`)
+            .join(" · ")}
+        </span>
+      )}
+    </section>
+  );
+}
+
+/** Відкрита позиція: середній вхід, тейк, ціна ліквідації й поточний стан. */
+function OpenPosition({ d }: { d: Page }) {
+  const pos = d.open[0];
+  const live = d.last?.detail.position ?? null;
+  if (!pos) return null;
+  const price = live && live.symbol === pos.symbol ? live.price : null;
+  const roi = price === null ? null : ((price - pos.entry) / pos.entry) * (pos.side === "long" ? 1 : -1) * pos.leverage * 100;
+  const span = Math.abs(pos.target - pos.liq);
+  const at = (v: number) => (span > 0 ? Math.max(0, Math.min(1, Math.abs(v - pos.liq) / span)) : 0.5);
+  return (
+    <section style={card}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <h2 style={h2}>Відкрита позиція</h2>
+        <Pill color={SIDE[pos.side].color} style={{ marginLeft: "auto" }}>
+          {SIDE[pos.side].icon} {SIDE[pos.side].text} ×{pos.leverage}
+        </Pill>
+      </div>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 20, fontWeight: 800 }}>{coin(pos.symbol)}</span>
+        <span style={{ ...num, fontSize: 20, fontWeight: 800, color: roi === null ? c.dim : tone(roi) }}>{roi === null ? "—" : `${signed(roi, 1)}%`}</span>
+        <span style={{ fontSize: 12, color: c.dim }}>від суми позиції · {pctText(roi === null ? null : roi * pos.share, 2)} капіталу</span>
+      </div>
+      <Meter value={price === null ? null : at(price)} marker={at(pos.entry)} color={roi !== null && roi >= 0 ? c.up : c.orange} />
+      <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: c.faint }}>
+        <span>ліквідація {fmtPrice(pos.liq)}</span>
+        <span>тейк {fmtPrice(pos.target)}</span>
+      </div>
+      <span style={{ ...num, fontSize: 12, color: c.dim }}>
+        середній вхід {fmtPrice(pos.entry)} · ціна {price === null ? "—" : fmtPrice(price)} · маржа {Math.round(pos.share * 100)}% капіталу · доборів {pos.adds} з{" "}
+        {d.config.maxAdds} · відкрита {day(pos.opened_at)} {time(pos.opened_at)}
+      </span>
+      {pos.body?.legs && pos.body.legs.length > 1 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          входи: {pos.body.legs.map((l) => `${l.kind === "add" ? "добір " : ""}${fmtPrice(l.price)} (${time(l.at)})`).join(" · ")}
+        </span>
+      )}
+      {d.pending.some((o) => o.kind === "add") && (
+        <span style={{ fontSize: 12, color: c.orange }}>
+          Добір чекає на {d.pending.filter((o) => o.kind === "add").map((o) => fmtPrice(o.entry)).join(", ")}: після нього тейк стане {d.config.addTakePct}% від суми позиції.
+        </span>
+      )}
+    </section>
+  );
+}
+
+/** Лімітки, що чекають виконання. */
+function Pending({ d }: { d: Page }) {
+  const rows = d.pending.filter((o) => o.kind === "entry");
+  if (d.open.length) return null;
+  return (
+    <section style={card}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Лімітки</h2>
+        <span style={{ fontSize: 12, color: c.dim, marginLeft: "auto" }}>проти тренду · перша виконана скасує решту</span>
+      </div>
+      {rows.length === 0 && <p style={dim}>Зараз ліміток немає: або бот вимкнено, або цієї години не було придатних монет.</p>}
+      {rows.map((o) => (
+        <div key={o.id} style={{ display: "flex", flexDirection: "column", gap: 3, padding: "8px 0", borderBottom: `1px solid ${c.line}` }}>
+          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14 }}>
+            <span style={{ fontWeight: 600 }}>
+              {coin(o.symbol)} <span style={{ color: SIDE[o.side].color }}>{SIDE[o.side].icon} {SIDE[o.side].text}</span>
+            </span>
+            <span style={{ ...num }}>{fmtPrice(o.entry)}</span>
+          </div>
+          <span style={{ ...num, fontSize: 12, color: c.dim }}>
+            ціна {fmtPrice(o.price)} · {o.offset_atr} ATR від ціни ({(((o.entry - o.price) / o.price) * 100).toFixed(2)}%) · {BASIS[o.basis]} · тейк {fmtPrice(o.target)}
+          </span>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+/** Рейтинг монет останньої години: сила руху й бік, у який бот входив би. */
+function Ranking({ d }: { d: Page }) {
+  const det = d.last?.detail;
+  if (!det || !det.ranked.length) return null;
+  const max = Math.max(...det.ranked.map((r) => r.score), 0.001);
+  const chosen = new Set(det.chosen);
+  return (
+    <section style={card}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Сила руху</h2>
+        <span style={{ fontSize: 12, color: c.dim, marginLeft: "auto" }}>
+          {det.universe.size} монет · {det.universe.source === "coingecko" ? "топ за капіталізацією" : "стартовий список"}
+        </span>
+      </div>
+      {det.ranked.slice(0, 12).map((r) => (
+        <div key={r.symbol} style={{ display: "grid", gridTemplateColumns: "76px minmax(0, 1fr) 64px", alignItems: "center", gap: 8, fontSize: 13 }}>
+          <span style={{ fontWeight: chosen.has(r.symbol) ? 700 : 500, color: chosen.has(r.symbol) ? c.ink : c.dim }}>
+            {coin(r.symbol)} <span style={{ color: SIDE[r.side].color }}>{SIDE[r.side].icon}</span>
+          </span>
+          <Meter value={Math.max(0, Math.min(1, r.score / max))} color={chosen.has(r.symbol) ? c.blue : c.faint} />
+          <span style={{ ...num, textAlign: "right", color: c.dim }}>{r.atrPct.toFixed(2)}%</span>
+        </div>
+      ))}
+      <span style={{ fontSize: 11, color: c.faint }}>Бал руху — ATR% × √активності обсягу. Стрілка — бік лімітки: проти руху монети відносно EMA20 1h.</span>
+      {det.errors.length > 0 && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Помилки: {det.errors.slice(0, 3).join("; ")}</p>}
+    </section>
+  );
+}
+
+function PositionRow({ x, cfg }: { x: Position; cfg: CounterConfig }) {
+  const hours = (Date.parse(x.closed_at ?? new Date().toISOString()) - Date.parse(x.opened_at)) / 3_600_000;
+  const reason = x.reason ? REASON[x.reason] : null;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 3, padding: "8px 0", borderBottom: `1px solid ${c.line}` }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14 }}>
+        <span style={{ fontWeight: 600 }}>
+          {coin(x.symbol)} <span style={{ color: SIDE[x.side].color }}>{SIDE[x.side].icon}</span>
+          {x.adds > 0 && <span style={{ color: c.orange, fontSize: 12 }}> +{x.adds}</span>}
+        </span>
+        <span style={{ ...num, fontWeight: 700, color: tone(x.net_pct) }}>{pctText(x.net_pct, 2)}</span>
+      </div>
+      <span style={{ ...num, fontSize: 12, color: c.dim }}>
+        {day(x.opened_at)} {time(x.opened_at)} · {hours.toFixed(1)} год · вхід {fmtPrice(x.entry)} → {x.exit_price === null ? "—" : fmtPrice(x.exit_price)}
+        {reason ? <span style={{ color: reason.color }}> · {reason.text}</span> : ""}
+      </span>
+      <span style={{ ...num, fontSize: 12, color: c.dim }}>
+        маржа {Math.round(x.share * 100)}% капіталу ×{x.leverage} · рух {pctText(x.pnl_pct, 2)} · комісії −{x.fee_pct.toFixed(3)}%
+        {x.funding_events ? ` · фандинг ${pctText(x.funding_pct, 3)}` : ""} · {pctText((x.net_pct / Math.max(x.share, 1e-9)), 1)} від суми позиції
+      </span>
+      {x.adds >= cfg.maxAdds && x.reason === "liquidation" && <span style={{ fontSize: 12, color: c.down }}>Добори не врятували: маржу з'їло повністю.</span>}
+    </div>
+  );
+}
+
+function Journal({ cycles }: { cycles: Page["cycles"] }) {
+  return (
+    <section style={card}>
+      <h2 style={h2}>Журнал годин</h2>
+      {cycles.length === 0 && <p style={dim}>Ще порожньо.</p>}
+      {cycles.map((x) => {
+        const r = x.detail.resolved;
+        return (
+          <div key={x.at} style={{ display: "flex", flexDirection: "column", gap: 2, padding: "6px 0", borderBottom: `1px solid ${c.line}`, fontSize: 12 }}>
+            <div style={{ display: "flex", gap: 8 }}>
+              <span style={{ ...num, color: c.dim }}>
+                {day(x.at)} {time(x.at)}
+              </span>
+              <span style={{ fontWeight: 600 }}>{x.detail.position ? `${coin(x.detail.position.symbol)} у позиції` : x.detail.chosen.map(coin).join(", ") || "—"}</span>
+              {x.detail.position?.roiPct !== undefined && x.detail.position?.roiPct !== null && (
+                <span style={{ ...num, marginLeft: "auto", color: tone(x.detail.position.roiPct) }}>{signed(x.detail.position.roiPct, 1)}%</span>
+              )}
+            </div>
+            <span style={{ ...num, color: c.dim }}>
+              ліміток {x.detail.placed} · виконано {r.filled} · знято {r.cancelled} · доборів {r.added} · тейк {r.target} · за часом {r.timeout} · ліквідацій {r.liquidation}
+            </span>
+            {(x.detail.note || x.error) && <span style={{ color: c.orange }}>{x.detail.note ?? x.error}</span>}
+          </div>
+        );
+      })}
+    </section>
+  );
+}
+
+export function CounterView({ onBack }: { onBack: () => void }) {
+  const [period, setPeriod] = useState<Period>("all");
+  const [data, setData] = useState<Page | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    api<Page>(`/api/bots/ctr?period=${period}`).then(
+      (d) => {
+        setData(d);
+        setError(null);
+      },
+      (e) => setError(String(e)),
+    );
+  }, [period]);
+  return (
+    <>
+      <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
+        ← Усі боти
+      </button>
+      {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
+      {!data && !error && (
+        <>
+          <Skeleton height={190} />
+          <Skeleton height={320} />
+        </>
+      )}
+      {data && (
+        <>
+          <Header d={data} />
+          <OpenPosition d={data} />
+          <Pending d={data} />
+          <Ranking d={data} />
+          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
+          <Summary d={data} />
+          <Risk d={data} />
+          <PctBacktest b={COUNTER_BACKTEST} />
+          <section style={card}>
+            <h2 style={h2}>Закриті позиції</h2>
+            {data.closed.length ? data.closed.map((x) => <PositionRow key={x.id} x={x} cfg={data.config} />) : <p style={dim}>Закритих позицій за період немає.</p>}
+          </section>
+          <Journal cycles={data.cycles} />
+          <p style={{ ...dim, fontSize: 11 }}>
+            <span style={label}>Паперова торгівля</span> Ордери на біржу не йдуть, торгових ключів немає. Виконання рахує код за свічками 15m Bybit: лімітка виконується, лише
+            коли ціна її пройшла; у свічці входу й добору перевіряється лише ліквідація. Комісії: вхід і добір maker {data.fees.makerPct}%, тейк maker, закриття за ринком і
+            ліквідація taker {data.fees.takerPct}%. Фандинг нараховується на виході за ставками Bybit, тож у відкритої позиції він ще не врахований.
+          </p>
+        </>
+      )}
+    </>
+  );
+}

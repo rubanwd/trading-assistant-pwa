@@ -20,6 +20,7 @@ export const WORD: Record<BotMode, { one: string; many: string; gen: string; nea
   trend: { one: "позиція", many: "позиції", gen: "позицій", near: "позиція", far: "позиція", Many: "Позиції" },
   carry: { one: "позиція", many: "позиції", gen: "позицій", near: "позиція", far: "позиція", Many: "Позиції" },
   profile: { one: "ордер", many: "ордери", gen: "ордерів", near: "ордер", far: "ордер", Many: "Ордери" },
+  counter: { one: "лімітка", many: "лімітки", gen: "ліміток", near: "лімітка", far: "лімітка", Many: "Лімітки" },
 };
 
 /** Підсумок групи ордерів бота (як TubeGroup у рушії): R після комісій. */
@@ -76,7 +77,7 @@ export function GroupLine({ name, g }: { name: string; g: Group }) {
 }
 
 /** Бектест стратегії на історії: ті самі правила й код виконання, що в боті (npm run backtest:tube, backtest:channel). */
-export function Backtest({ id, mode }: { id: Exclude<BotId, "carry" | "trend">; mode: BotMode }) {
+export function Backtest({ id, mode }: { id: Exclude<BotId, "carry" | "trend" | "ctr">; mode: BotMode }) {
   const b = BOT_BACKTESTS[id];
   const [open, setOpen] = useState(false);
   const row = (s: (typeof b.periods)[number]) => (

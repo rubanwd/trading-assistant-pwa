@@ -19,10 +19,12 @@ import {
 } from "./llm";
 import {
   BOT_IDS,
+  BOT_FALLBACK,
   botEnabledKey,
   botInfo,
   carryConfig,
   channelConfig,
+  counterConfig,
   isTubeBot,
   profileConfig,
   SPOT_TAKER_PCT,
@@ -33,6 +35,7 @@ import {
   type BotId,
   type BotMode,
   type ChannelConfig,
+  type CounterConfig,
   type ProfileConfig,
   type ProfileEntryMode,
   type TubeBotId,
@@ -65,6 +68,26 @@ import {
   type ProfileFeatures,
   type VolumeProfile,
 } from "./bots/profile";
+import {
+  COUNTER_H1_LIMIT,
+  counterFeePct,
+  counterFrom,
+  counterLevel,
+  counterFeatures,
+  counterLiq,
+  counterPnlPct,
+  counterRoiPct,
+  counterSide,
+  counterTarget,
+  needsAdd,
+  planCounterCycle,
+  replayCounter,
+  type CounterBasis,
+  type CounterCyclePlan,
+  type CounterFeatures,
+  type CounterOrder,
+  type CounterPosition,
+} from "./bots/counter";
 import { marketCaps, topUniverse } from "./bots/universe";
 import { atr } from "./indicators";
 import { choosePick, PICK_MIN_RSI_1H, PICK_RULES_VERSION, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
@@ -226,6 +249,9 @@ const HOUR = 3_600_000;
 const SIDE_NAME = { long: "лонг", short: "шорт" } as const;
 
 const BOT_CHUNK = 5;
+/** Найбільший список, який може попросити бот (Counter Trend бере топ-50): стільки частин читають кроки run. */
+const BOT_MAX_TOP_N = 50;
+const BOT_PARTS = Math.ceil(BOT_MAX_TOP_N / BOT_CHUNK);
 /** Список монет ботів у сховищі рушія: спільний для всіх ботів. */
 const UNIVERSE_KEY = "bot-universe";
 /** Невиконаний ордер живе годину: до наступного циклу бота. */
@@ -252,6 +278,8 @@ interface BotPart {
   features: TubeFeatures[];
   /** Профілі обсягу для бота Volume Profile; у частинах старих циклів поля немає. */
   profiles?: ProfileFeatures[];
+  /** Ознаки з профілем і рівнями для бота Counter Trend; у частинах старих циклів поля немає. */
+  counters?: CounterFeatures[];
   errors: string[];
 }
 
@@ -360,6 +388,85 @@ export interface TrendCycleDetail {
   feePct: number;
   fundingPct: number;
   exposure: number;
+  bias: null;
+  chosen: string[];
+  placed: number;
+  open: number;
+  note: string | null;
+  errors: string[];
+}
+
+/** Ознаки монети Counter Trend у тілі ордера: сам масив смуг профілю лежить окремо, у bins. */
+export type CounterBody = Omit<CounterFeatures, "profile"> & { profile: Omit<VolumeProfile, "bins" | "total"> | null };
+
+/** Тіло лімітки Counter Trend у ctr_orders.body. */
+export interface CounterOrderBody {
+  v: 1;
+  features: CounterBody;
+  /** Висоти смуг профілю для графіка: частка від найбільшої смуги, від нижньої. */
+  bins: number[];
+  basis: CounterBasis;
+  offsetAtr: number;
+  volumeShare: number | null;
+  cfg: Pick<CounterConfig, "parts" | "leverage" | "takePct" | "addLossPct" | "addTakePct" | "maxAdds" | "maxHoldHours" | "profileHours" | "bins" | "minEntryAtr" | "maxEntryAtr" | "trendFactor">;
+}
+
+/** Рядок відкритої позиції Counter Trend. */
+interface CounterPositionRow {
+  id: number;
+  opened_at: string;
+  symbol: string;
+  side: "long" | "short";
+  leverage: number;
+  share: number;
+  entry: number;
+  target: number;
+  liq: number;
+  adds: number;
+  tracked_to: string | null;
+  fee_pct: number;
+  body: string;
+}
+
+/** Рядок лімітки Counter Trend, що чекає. */
+interface CounterOrderRow {
+  id: number;
+  symbol: string;
+  side: "long" | "short";
+  kind: "entry" | "add";
+  entry: number;
+  created_at: string;
+  expires_at: string | null;
+  rank: number;
+  body: string;
+}
+
+/** Тіло позиції Counter Trend у ctr_positions.body: лімітка входу й кожне виконання. */
+export interface CounterPositionBody {
+  v: 1;
+  /** Лімітка, якою бот увійшов; null — ордер уже не знайти. */
+  entry: CounterOrderBody | null;
+  /** Кожне виконання: коли, за якою ціною і яку частку капіталу додало. */
+  legs: { at: string; price: number; share: number; kind: "entry" | "add" }[];
+}
+
+/** Підсумок години Counter Trend у runs.detail (kind = 'bot'). Поля bias, chosen, placed, open — як у інших ботів. */
+export interface CounterCycleDetail {
+  bot: "ctr";
+  universe: { source: string; at: string | null; size: number; error: string | null };
+  /** Монети в порядку сили руху з боком, у який бот входив би. */
+  ranked: (Pick<TubeFeatures, "symbol" | "price" | "atrPct" | "volRatio" | "score" | "trend4h" | "change24hPct" | "ema20"> & { side: "long" | "short" })[];
+  /** Лімітки, поставлені цієї години. */
+  orders: { symbol: string; side: "long" | "short"; entry: number; target: number; basis: CounterBasis; offsetAtr: number }[];
+  /** Відкрита позиція після циклу. */
+  position:
+    | { id: number; symbol: string; side: "long" | "short"; entry: number; share: number; adds: number; target: number; liq: number; price: number | null; roiPct: number | null; hours: number }
+    | null;
+  resolved: { filled: number; cancelled: number; added: number; target: number; timeout: number; liquidation: number };
+  /** Результат закритих цього циклу позицій, % капіталу бота. */
+  pnlPct: number;
+  feePct: number;
+  fundingPct: number;
   bias: null;
   chosen: string[];
   placed: number;
@@ -1718,7 +1825,8 @@ export class Engine extends DurableObject<Env> {
   private async botUniverseSize(): Promise<number> {
     const values = Object.fromEntries(await this.settingsMap());
     const vp = values[botEnabledKey("vp")] !== "off" ? profileConfig(values).topN : 0;
-    return Math.max(0, vp, ...TUBE_BOT_IDS.filter((id) => values[botEnabledKey(id)] !== "off").map((id) => tubeConfig(values, id).topN));
+    const ctr = values[botEnabledKey("ctr")] !== "off" ? counterConfig(values).topN : 0;
+    return Math.max(0, vp, ctr, ...TUBE_BOT_IDS.filter((id) => values[botEnabledKey(id)] !== "off").map((id) => tubeConfig(values, id).topN));
   }
 
   /** Скільки монет має бути у спільному списку: боти «труби» і Funding Carry (йому свічки не потрібні). */
@@ -1756,6 +1864,7 @@ export class Engine extends DurableObject<Env> {
     if (a === "carry" && b === "run") return this.carryRun(now);
     if (a === "trend" && b === "run") return this.trendRun(now);
     if (a === "vp" && b === "run") return this.profileRun(now);
+    if (a === "ctr" && b === "run") return this.counterRun(now);
     if (isTubeBot(a) && b === "run") return this.botRun(a, now);
   }
 
@@ -1773,7 +1882,7 @@ export class Engine extends DurableObject<Env> {
       if (symbols.length < Math.min(size, 5)) throw new Error(`знайдено лише ${symbols.length} монет з контрактом на Bybit`);
       await this.ctx.storage.put<BotUniverse>(UNIVERSE_KEY, { at: now, symbols, source: "coingecko" });
     } catch (e) {
-      const symbols = cached?.symbols.length ? cached.symbols : TUBE_FALLBACK.slice(0, size);
+      const symbols = cached?.symbols.length ? cached.symbols : BOT_FALLBACK.slice(0, size);
       await this.ctx.storage.put<BotUniverse>(UNIVERSE_KEY, { at: cached?.at ?? 0, symbols, source: cached?.source ?? "fallback", error: String(e).slice(0, 300) });
     }
   }
@@ -1786,24 +1895,27 @@ export class Engine extends DurableObject<Env> {
     const values = Object.fromEntries(await this.settingsMap());
     const size = await this.botUniverseSize();
     const vpCfg = values[botEnabledKey("vp")] !== "off" ? profileConfig(values) : null;
+    const ctrCfg = values[botEnabledKey("ctr")] !== "off" ? counterConfig(values) : null;
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
-    const symbols = (universe?.symbols ?? TUBE_FALLBACK).slice(0, size).slice(index * BOT_CHUNK, (index + 1) * BOT_CHUNK);
+    const symbols = (universe?.symbols ?? BOT_FALLBACK).slice(0, size).slice(index * BOT_CHUNK, (index + 1) * BOT_CHUNK);
     const market = this.botMarket();
-    const part: BotPart = { features: [], profiles: [], errors: [] };
+    const part: BotPart = { features: [], profiles: [], counters: [], errors: [] };
     // Не більше трьох монет одночасно, як у скані: спільні IP Cloudflare легко впираються в ліміт частоти Bybit.
     for (let i = 0; i < symbols.length; i += 3) {
       await Promise.all(
         symbols.slice(i, i + 3).map(async (symbol) => {
           try {
             const [h1, h4] = await Promise.all([
-              market.candles(symbol, "1h", Math.max(TUBE_H1_LIMIT, PROFILE_H1_LIMIT)),
+              market.candles(symbol, "1h", Math.max(TUBE_H1_LIMIT, PROFILE_H1_LIMIT, COUNTER_H1_LIMIT)),
               market.candles(symbol, "4h", TUBE_H4_LIMIT),
             ]);
             const h4f = h4.length ? timeframeFeatures(h4) : null;
             const f = tubeFeatures(symbol, h1, h4f);
             // Свіжа свічка 1h: інакше торги контрактом зупинено.
-            if (f && f.closedAt >= now - 2 * HOUR) part.features.push(f);
-            else part.errors.push(`${symbol}: немає свіжих свічок 1h`);
+            if (f && f.closedAt >= now - 2 * HOUR) {
+              part.features.push(f);
+              if (ctrCfg) part.counters!.push(counterFrom(f, h1, ctrCfg));
+            } else part.errors.push(`${symbol}: немає свіжих свічок 1h`);
             if (vpCfg) {
               const pf = profileFeatures(symbol, h1, h4f, vpCfg);
               if (pf && pf.closedAt >= now - 2 * HOUR) part.profiles!.push(pf);
@@ -1915,8 +2027,8 @@ export class Engine extends DurableObject<Env> {
     let plan: CyclePlan | null = null;
     let note: string | null = null;
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
-    const mine = new Set((universe?.symbols ?? TUBE_FALLBACK).slice(0, cfg.topN));
-    const parts = await this.ctx.storage.get<BotPart>(Array.from({ length: Math.ceil(30 / BOT_CHUNK) }, (_, i) => `bot-part:${i}`));
+    const mine = new Set((universe?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN));
+    const parts = await this.ctx.storage.get<BotPart>(Array.from({ length: BOT_PARTS }, (_, i) => `bot-part:${i}`));
     // Лише свіжі ознаки: частина з циклу, що не дійшов до кінця, могла пролежати годину.
     const features = [...parts.values()].flatMap((p) => p.features).filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
     errors.push(...[...parts.values()].flatMap((p) => p.errors));
@@ -1997,8 +2109,8 @@ export class Engine extends DurableObject<Env> {
     let plan: ProfileCyclePlan | null = null;
     let note: string | null = null;
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
-    const mine = new Set((universe?.symbols ?? TUBE_FALLBACK).slice(0, cfg.topN));
-    const parts = await this.ctx.storage.get<BotPart>(Array.from({ length: Math.ceil(30 / BOT_CHUNK) }, (_, i) => `bot-part:${i}`));
+    const mine = new Set((universe?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN));
+    const parts = await this.ctx.storage.get<BotPart>(Array.from({ length: BOT_PARTS }, (_, i) => `bot-part:${i}`));
     // Лише свіжі профілі: частина з циклу, що не дійшов до кінця, могла пролежати годину.
     const features = [...parts.values()].flatMap((x) => x.profiles ?? []).filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
     errors.push(...[...parts.values()].flatMap((x) => x.errors));
@@ -2055,6 +2167,287 @@ export class Engine extends DurableObject<Env> {
     await this.logRun("bot", started, detail, plan || !enabled ? null : (note ?? `бот не поставив ордерів`), "crypto");
   }
 
+
+  /**
+   * Година бота Counter Trend. Спершу код доводить те, що сталося між циклами (свічки 15m): виконання ліміток
+   * (перша виконана скасовує решту), добір, тейк, ліквідацію й закриття за часом. Далі, якщо позиції немає,
+   * ставить нові лімітки проти тренду на найрухливіших монетах; якщо позиція є — перевіряє, чи час добрати.
+   * Ордери паперові: на біржу нічого не йде. Запитів: свічки 15m монет з ордерами (до 5), історія фандингу на
+   * виході (один) і свічки 1h монети позиції, якщо її вже немає в списку (один).
+   */
+  private async counterRun(now: number): Promise<void> {
+    const id = "ctr" as const;
+    const started = Date.now();
+    const db = this.env.DB;
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = counterConfig(values);
+    const enabled = values[botEnabledKey(id)] !== "off";
+    const fees = botFees(values);
+    await this.ctx.storage.put(`bot-last:${id}`, now);
+    const iso = (t: number) => new Date(t).toISOString();
+    const r4 = (v: number) => Number(v.toFixed(4));
+    const errors: string[] = [];
+    const statements: D1PreparedStatement[] = [];
+    const resolved = { filled: 0, cancelled: 0, added: 0, target: 0, timeout: 0, liquidation: 0 };
+
+    // 1. Стан: відкрита позиція (вона одна) і лімітки, що чекають.
+    const [row, pendingRows] = await Promise.all([
+      db
+        .prepare("SELECT id, opened_at, symbol, side, leverage, share, entry, target, liq, adds, tracked_to, fee_pct, body FROM ctr_positions WHERE status = 'open' ORDER BY id DESC LIMIT 1")
+        .first<CounterPositionRow>(),
+      db.prepare("SELECT id, symbol, side, kind, entry, created_at, expires_at, rank, body FROM ctr_orders WHERE status = 'pending' ORDER BY rank, id").all<CounterOrderRow>(),
+    ]);
+    const orders: CounterOrder[] = pendingRows.results.map((r) => ({
+      id: r.id,
+      symbol: r.symbol,
+      side: r.side,
+      kind: r.kind,
+      entry: r.entry,
+      placedAt: Date.parse(r.created_at),
+      expiresAt: r.expires_at ? Date.parse(r.expires_at) : null,
+      rank: r.rank,
+    }));
+    let live: CounterPosition | null = row
+      ? { symbol: row.symbol, side: row.side, share: row.share, leverage: row.leverage, entry: row.entry, target: row.target, liq: row.liq, adds: row.adds, filledAt: Date.parse(row.opened_at) }
+      : null;
+
+    // 2. Свічки 15m монет, у яких є ордер або позиція.
+    const market = this.botMarket();
+    const symbols = [...new Set([...(live ? [live.symbol] : []), ...orders.map((o) => o.symbol)])];
+    const candles = new Map<string, Candle[]>();
+    for (let i = 0; i < symbols.length; i += 3) {
+      await Promise.all(
+        symbols.slice(i, i + 3).map(async (symbol) => {
+          try {
+            candles.set(symbol, await market.candles(symbol, "15m", 500));
+          } catch (e) {
+            errors.push(`${symbol} 15m: ${String(e)}`.slice(0, 200));
+          }
+        }),
+      );
+    }
+
+    // 3. Що сталося між циклами.
+    const replay = replayCounter({ orders, position: live, candles, now, cfg, trackedTo: row?.tracked_to ? Date.parse(row.tracked_to) : null });
+    const orderById = new Map(pendingRows.results.map((r) => [r.id, r]));
+    const markFilled = db.prepare("UPDATE ctr_orders SET status = 'filled', resolved_at = ?, position_id = ? WHERE id = ?");
+    const markCancelled = db.prepare("UPDATE ctr_orders SET status = 'cancelled', resolved_at = ? WHERE id = ?");
+    let posId = row?.id ?? null;
+    let body: CounterPositionBody | null = row ? (JSON.parse(row.body) as CounterPositionBody) : null;
+    let feePct = row?.fee_pct ?? 0;
+    let cyclePnl = 0;
+    let cycleFee = 0;
+    let cycleFunding = 0;
+    let closedTrades = 0;
+    const bybit = new BybitLinear(this.http);
+    const legShare = 1 / cfg.parts;
+
+    for (const ev of replay.events) {
+      if (ev.type === "cancel") {
+        resolved.cancelled++;
+        statements.push(markCancelled.bind(iso(ev.at), ev.orderId));
+      } else if (ev.type === "fill") {
+        const entryBody = orderById.get(ev.orderId);
+        const target = counterTarget(ev.price, ev.side, cfg.takePct, cfg.leverage);
+        const liq = counterLiq(ev.price, ev.side, cfg.leverage);
+        const fee = counterFeePct(legShare, cfg.leverage, "maker", fees);
+        live = { symbol: ev.symbol, side: ev.side, share: legShare, leverage: cfg.leverage, entry: ev.price, target, liq, adds: 0, filledAt: ev.at };
+        feePct = fee;
+        cycleFee += fee;
+        resolved.filled++;
+        body = {
+          v: 1,
+          entry: entryBody ? (JSON.parse(entryBody.body) as CounterOrderBody) : null,
+          legs: [{ at: iso(ev.at), price: ev.price, share: legShare, kind: "entry" }],
+        };
+        const inserted = await db
+          .prepare(
+            `INSERT INTO ctr_positions (opened_at, symbol, side, leverage, share, entry, target, liq, adds, tracked_to, fee_pct, body)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
+          )
+          .bind(iso(ev.at), ev.symbol, ev.side, cfg.leverage, legShare, ev.price, target, liq, iso(ev.at), r4(fee), JSON.stringify(body))
+          .first<{ id: number }>();
+        posId = inserted?.id ?? null;
+        statements.push(markFilled.bind(iso(ev.at), posId, ev.orderId));
+      } else if (ev.type === "add" && live) {
+        const fee = counterFeePct(legShare, cfg.leverage, "maker", fees);
+        feePct += fee;
+        cycleFee += fee;
+        resolved.added++;
+        live = { ...live, share: ev.share, entry: ev.entry, target: ev.target, liq: counterLiq(ev.entry, live.side, live.leverage), adds: live.adds + 1 };
+        body?.legs.push({ at: iso(ev.at), price: ev.price, share: legShare, kind: "add" });
+        statements.push(markFilled.bind(iso(ev.at), posId, ev.orderId));
+        statements.push(
+          db
+            .prepare("UPDATE ctr_positions SET share = ?, entry = ?, target = ?, liq = ?, adds = ?, fee_pct = ?, body = ? WHERE id = ?")
+            .bind(live.share, live.entry, live.target, live.liq, live.adds, r4(feePct), JSON.stringify(body), posId),
+        );
+      } else if (ev.type === "close" && live) {
+        const fee = counterFeePct(live.share, live.leverage, ev.reason === "target" ? "maker" : "taker", fees);
+        feePct += fee;
+        cycleFee += fee;
+        const pnl = counterPnlPct(live, ev.price);
+        // Фандинг за час позиції: ставки Bybit у моменти нарахування, на обсяг, який позиція мала саме тоді.
+        let funding = 0;
+        let fundingEvents = 0;
+        try {
+          const dir = live.side === "long" ? 1 : -1;
+          const legs = body?.legs ?? [{ at: iso(live.filledAt), price: live.entry, share: live.share, kind: "entry" as const }];
+          for (const e of await bybit.fundingHistory(live.symbol, live.filledAt, ev.at, 2)) {
+            if (e.at <= live.filledAt || e.at > ev.at) continue;
+            const share = legs.filter((l) => Date.parse(l.at) <= e.at).reduce((s, l) => s + l.share, 0);
+            funding += -dir * e.rate * share * live.leverage * 100;
+            fundingEvents++;
+          }
+        } catch (e) {
+          errors.push(`${live.symbol} фандинг: ${String(e)}`.slice(0, 200));
+        }
+        resolved[ev.reason]++;
+        cyclePnl += pnl;
+        cycleFunding += funding;
+        closedTrades++;
+        statements.push(
+          db
+            .prepare(
+              "UPDATE ctr_positions SET status = 'closed', closed_at = ?, exit_price = ?, reason = ?, pnl_pct = ?, fee_pct = ?, funding_pct = ?, funding_events = ?, tracked_to = ?, body = ? WHERE id = ?",
+            )
+            .bind(iso(ev.at), ev.price, ev.reason, r4(pnl), r4(feePct), r4(funding), fundingEvents, iso(ev.at), JSON.stringify(body), posId),
+        );
+        live = null;
+        posId = null;
+        body = null;
+        feePct = 0;
+      }
+    }
+
+    // 4. Нові лімітки або добір. Ознаки спільні з кроком bot:data; бот бере лише свій розмір списку.
+    let plan: CounterCyclePlan | null = null;
+    let note: string | null = null;
+    const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
+    const mine = new Set((universe?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN));
+    const parts = await this.ctx.storage.get<BotPart>(Array.from({ length: BOT_PARTS }, (_, i) => `bot-part:${i}`));
+    const features = [...parts.values()].flatMap((x) => x.counters ?? []).filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
+    errors.push(...[...parts.values()].flatMap((x) => x.errors));
+    const insertOrder = db.prepare(
+      `INSERT INTO ctr_orders (created_at, symbol, side, kind, position_id, rank, price, atr, entry, target, basis, offset_atr, expires_at, body)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    const orderBody = (f: CounterFeatures, basis: CounterBasis, offsetAtr: number, volumeShare: number | null): CounterOrderBody => {
+      const { profile, ...rest } = f;
+      const bins = profile?.bins ?? [];
+      const peak = Math.max(0, ...bins);
+      const { bins: _b, total: _t, ...levels } = profile ?? { bins: [], total: 0 };
+      return {
+        v: 1,
+        features: { ...rest, profile: profile ? (levels as Omit<VolumeProfile, "bins" | "total">) : null },
+        bins: peak > 0 ? bins.map((v) => Number((v / peak).toFixed(3))) : [],
+        basis,
+        offsetAtr,
+        volumeShare,
+        cfg: {
+          parts: cfg.parts, leverage: cfg.leverage, takePct: cfg.takePct, addLossPct: cfg.addLossPct, addTakePct: cfg.addTakePct, maxAdds: cfg.maxAdds,
+          maxHoldHours: cfg.maxHoldHours, profileHours: cfg.profileHours, bins: cfg.bins, minEntryAtr: cfg.minEntryAtr, maxEntryAtr: cfg.maxEntryAtr, trendFactor: cfg.trendFactor,
+        },
+      };
+    };
+    const price = live ? (replay.last.get(live.symbol)?.price ?? null) : null;
+
+    if (live) {
+      // Поки позиція відкрита, нових входів немає: лишається тільки довести її до виходу.
+      for (const o of replay.pending) {
+        if (o.kind !== "entry") continue;
+        resolved.cancelled++;
+        statements.push(markCancelled.bind(iso(now), o.id));
+      }
+      const hasAdd = replay.pending.some((o) => o.kind === "add");
+      if (price === null) note = "немає свіжих свічок 15m монети позиції: цикл нічого не змінив";
+      else if (!hasAdd && needsAdd(live, price, now, cfg)) {
+        let f = features.find((x) => x.symbol === live!.symbol) ?? null;
+        if (!f) {
+          // Монета випала зі списку: ознаки для добору доводиться брати окремо.
+          try {
+            f = counterFeatures(live.symbol, await market.candles(live.symbol, "1h", COUNTER_H1_LIMIT), null, cfg);
+          } catch (e) {
+            errors.push(`${live.symbol} 1h: ${String(e)}`.slice(0, 200));
+          }
+        }
+        const level = f ? counterLevel(f, live.side, cfg) : null;
+        if (!level || !f) note = `добір за правилами потрібен, але рівень для ${live.symbol} не порахувати`;
+        else {
+          note = `збиток ${counterRoiPct(live, price).toFixed(0)}% від суми позиції: поставлено добір ще на 1/${cfg.parts} капіталу`;
+          statements.push(
+            insertOrder.bind(
+              iso(now), live.symbol, live.side, "add", posId, 1, f.price, f.atr, level.entry,
+              counterTarget(level.entry, live.side, cfg.addTakePct, live.leverage), level.basis, level.offsetAtr, null,
+              JSON.stringify(orderBody(f, level.basis, level.offsetAtr, level.volumeShare)),
+            ),
+          );
+        }
+      }
+      const seen = replay.last.get(live.symbol)?.at ?? (row?.tracked_to ? Date.parse(row.tracked_to) : null);
+      if (seen !== null && posId !== null) statements.push(db.prepare("UPDATE ctr_positions SET tracked_to = ? WHERE id = ?").bind(iso(seen), posId));
+    } else {
+      // Позиції немає: минулі лімітки знімаються, і година ставить нові.
+      for (const o of replay.pending) {
+        resolved.cancelled++;
+        statements.push(markCancelled.bind(iso(now), o.id));
+      }
+      if (!enabled) note = "бот вимкнено: нові лімітки не ставляться";
+      else if (features.length < Math.max(cfg.pickN, Math.ceil(cfg.topN / 4))) note = `ознаки лише для ${features.length} монет: лімітки цієї години не ставляться`;
+      else {
+        plan = planCounterCycle(features, cfg);
+        const byCoin = new Map(features.map((f) => [f.symbol, f]));
+        for (const o of plan.orders) {
+          const f = byCoin.get(o.symbol)!;
+          statements.push(
+            insertOrder.bind(
+              iso(now), o.symbol, o.side, "entry", null, o.rank, o.price, o.atr, o.entry, o.target, o.basis, o.offsetAtr, iso(now + ORDER_TTL_MS),
+              JSON.stringify(orderBody(f, o.basis, o.offsetAtr, o.volumeShare)),
+            ),
+          );
+        }
+      }
+    }
+
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO ctr_days (day, pnl_pct, fee_pct, funding_pct, trades, open) VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT (day) DO UPDATE SET pnl_pct = pnl_pct + excluded.pnl_pct, fee_pct = fee_pct + excluded.fee_pct,
+             funding_pct = funding_pct + excluded.funding_pct, trades = trades + excluded.trades, open = excluded.open`,
+        )
+        .bind(iso(now).slice(0, 10), r4(cyclePnl), r4(cycleFee), r4(cycleFunding), closedTrades, live ? 1 : 0),
+    );
+    if (statements.length) await db.batch(statements);
+
+    const detail: CounterCycleDetail = {
+      bot: id,
+      universe: { source: universe?.source ?? "fallback", at: universe?.at ? new Date(universe.at).toISOString() : null, size: features.length, error: universe?.error ?? null },
+      ranked: (plan?.ranked ?? []).map((f) => ({
+        symbol: f.symbol, price: f.price, atrPct: f.atrPct, volRatio: f.volRatio, score: f.score, trend4h: f.trend4h, change24hPct: f.change24hPct, ema20: f.ema20,
+        side: counterSide(f),
+      })),
+      orders: (plan?.orders ?? []).map((o) => ({ symbol: o.symbol, side: o.side, entry: o.entry, target: o.target, basis: o.basis, offsetAtr: o.offsetAtr })),
+      position: live
+        ? {
+            id: posId ?? 0, symbol: live.symbol, side: live.side, entry: live.entry, share: live.share, adds: live.adds, target: live.target, liq: live.liq,
+            price, roiPct: price === null ? null : Number(counterRoiPct(live, price).toFixed(2)), hours: Number(((now - live.filledAt) / HOUR).toFixed(1)),
+          }
+        : null,
+      resolved,
+      pnlPct: r4(cyclePnl),
+      feePct: r4(cycleFee),
+      fundingPct: r4(cycleFunding),
+      bias: null,
+      chosen: plan?.chosen ?? (live ? [live.symbol] : []),
+      placed: plan?.orders.length ?? 0,
+      open: live ? 1 : 0,
+      note,
+      errors: errors.slice(0, 20),
+    };
+    await this.logRun("bot", started, detail, null, "crypto");
+  }
+
   /**
    * Доба Funding Carry: раз на добу, у перший цикл після 00:00 UTC. Спершу нараховується фандинг за відкритими
    * позиціями (історія ставок Bybit), потім за середньою ставкою за lookbackDays вирішується, що закрити й що відкрити.
@@ -2088,7 +2481,7 @@ export class Engine extends DurableObject<Env> {
     }
     const bybit = new BybitLinear(this.http);
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
-    const listed = (universe?.symbols ?? TUBE_FALLBACK).slice(0, cfg.topN);
+    const listed = (universe?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN);
     detail.universe = { source: universe?.source ?? "fallback", size: listed.length, withSpot: 0, error: universe?.error ?? null };
 
     // Спотові пари Bybit: раз на добу, у сховищі рушія. Без них нових входів немає, а супровід працює.
@@ -2243,7 +2636,7 @@ export class Engine extends DurableObject<Env> {
       return;
     }
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
-    const list = universe?.symbols ?? TUBE_FALLBACK;
+    const list = universe?.symbols ?? BOT_FALLBACK;
     const top = list.slice(0, cfg.topN);
     const wide = new Set(list.slice(0, cfg.topN * 2));
     detail.universe = { source: universe?.source ?? "fallback", size: top.length, error: universe?.error ?? null };
