@@ -21,8 +21,12 @@ import { tubeFeatures, type TubeFeatures } from "./tube";
  *   5. Якщо позиція прожила addAfterHours (1 год), тейк не спрацював, а збиток дійшов до addLossPct (20%) від суми
  *      позиції, бот добирає ще одну частину тією ж лімітною ціною далі проти тренду й переставляє тейк на
  *      addTakePct (1%) від суми збільшеної позиції — вихід у беззбиток або дрібний плюс.
- *   6. Позиція, що прожила maxHoldHours (4 год), у плюсі й не дійшла до тейка, закривається за ринком.
+ *   6. Позиція, що прожила maxHoldHours, у плюсі й не дійшла до тейка, закривається за ринком.
  *   7. Коли позиція закрита, бот знову сканує й ставить лімітки.
+ *
+ * Два значення змінено після бектесту (COUNTER_DEFAULTS пояснює, чому саме ці й чому це не підбір порога):
+ * налаштування sides стартово «long» — бот купує падіння, але не продає ривки вгору, — а maxHoldHours 24
+ * замість 4 годин. Правила входу й розміру позиції не змінювались.
  *
  * Ліквідацію код рахує так само, як біржа з ізольованою маржею: рух ціни на 1/плече мінус підтримуюча маржа
  * (при плечі 5 це 19.5% проти позиції). Зі стопом позиція до неї доживає лише в розриві ціни, але перевірка
@@ -403,11 +407,17 @@ export interface CounterCyclePlan {
   ranked: CounterFeatures[];
   chosen: string[];
   orders: CounterOrderPlan[];
-  /** Монети, яким не вдалося порахувати рівень лімітки. */
-  skipped: { symbol: string; reason: "level" }[];
+  /** Монети, які цикл пропустив: side — бік заборонений налаштуванням, level — не вдалося порахувати рівень. */
+  skipped: { symbol: string; reason: "level" | "side" }[];
 }
 
-/** План години, коли позиції немає: pickN найрухливіших монет і по одній лімітці проти тренду для кожної. */
+/** Чи бот бере цей бік: налаштування sides (both — обидва, long — лише купівля падінь, short — лише продаж ривків). */
+export const sideAllowed = (side: Side, cfg: Pick<CounterConfig, "sides">): boolean => cfg.sides === "both" || cfg.sides === side;
+
+/**
+ * План години, коли позиції немає: pickN найрухливіших монет і по одній лімітці проти тренду для кожної.
+ * Монети з забороненим боком пропускаються, а не замінюють собою порядок: список спершу впорядкований за балом руху.
+ */
 export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig): CounterCyclePlan {
   const ranked = rankCounter(features);
   const orders: CounterOrderPlan[] = [];
@@ -416,6 +426,10 @@ export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig
   for (const f of ranked) {
     if (orders.length >= cfg.pickN) break;
     const side = counterSide(f);
+    if (!sideAllowed(side, cfg)) {
+      skipped.push({ symbol: f.symbol, reason: "side" });
+      continue;
+    }
     const level = counterLevel(f, side, cfg);
     if (!level) {
       skipped.push({ symbol: f.symbol, reason: "level" });

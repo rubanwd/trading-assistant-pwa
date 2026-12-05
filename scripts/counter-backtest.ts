@@ -10,7 +10,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { botInfo, COUNTER_DEFAULTS, TUBE_FALLBACK, type CounterConfig } from "../src/shared/bots";
+import { botInfo, COUNTER_DEFAULTS, COUNTER_SIDES, TUBE_FALLBACK, type CounterConfig } from "../src/shared/bots";
 import { months, shiftMonth } from "../src/backtest/data";
 import { loadSymbols, pool, ROOT } from "../src/backtest/load";
 import { fundingMonth } from "../src/research/load";
@@ -48,6 +48,7 @@ const HELP = `Бектест бота Counter Trend: лімітки проти �
   --add-take N        тейк після добору, % (${D.addTakePct})
   --max-adds N        доборів не більше (${D.maxAdds})
   --hold N            закривати в плюсі через, год (${D.maxHoldHours})
+  --sides S           боки: both | long | short (${D.sides})
   --window N          вікно профілю обсягу, свічок 1h (${D.profileHours})
   --bins N            смуг у профілі (${D.bins})
   --min-entry N       лімітка не ближче, ATR 1h (${D.minEntryAtr})
@@ -92,7 +93,7 @@ async function main() {
       leverage: { type: "string" }, take: { type: "string" }, stop: { type: "string" }, "add-loss": { type: "string" }, "add-after": { type: "string" },
       "add-take": { type: "string" }, "max-adds": { type: "string" }, hold: { type: "string" }, window: { type: "string" },
       bins: { type: "string" }, "min-entry": { type: "string" }, "max-entry": { type: "string" }, "trend-factor": { type: "string" },
-      "no-funding": { type: "boolean" }, maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" },
+      sides: { type: "string" }, "no-funding": { type: "boolean" }, maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" },
       grid: { type: "boolean" }, "train-to": { type: "string" }, "test-from": { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
@@ -119,6 +120,12 @@ async function main() {
     minEntryAtr: num(values["min-entry"], D.minEntryAtr),
     maxEntryAtr: num(values["max-entry"], D.maxEntryAtr),
     trendFactor: num(values["trend-factor"], D.trendFactor),
+    sides: (() => {
+      const v = values.sides;
+      if (v === undefined) return D.sides;
+      if ((COUNTER_SIDES as readonly string[]).includes(v)) return v as CounterConfig["sides"];
+      throw new Error(`--sides: ${COUNTER_SIDES.join(" | ")}`);
+    })(),
   };
   // Комісії Bybit VIP 0: maker 0.02%, taker 0.055%. Проковзування — на ринкових виходах і ліквідації.
   const fees = { makerPct: num(values.maker, 0.02), takerPct: num(values.taker, 0.055) };
@@ -164,7 +171,10 @@ async function main() {
     period("full", "Увесь період", `${from} — ${to}`, hours),
     period("train", "До тесту", `${from} — ${shiftMonth(testFrom, -1)}`, train),
     period("test", "Тест", `${testFrom} — ${to}`, test),
-    period("nostop", "Без стопа", "перші правила: позицію закриває лише ліквідація", hours, { cfg: { ...cfg, stopPct: 0 } }),
+    period("old", "Перші правила", "обидва боки, вихід через 4 год", hours, { cfg: { ...cfg, sides: "both", maxHoldHours: 4 } }),
+    period("both", "Обидва боки", `вихід через ${cfg.maxHoldHours} год`, hours, { cfg: { ...cfg, sides: "both" } }),
+    period("hold4", "Вихід через 4 год", `боки: ${cfg.sides}`, hours, { cfg: { ...cfg, maxHoldHours: 4 } }),
+    period("nostop", "Без стопа", "позицію закриває лише ліквідація", hours, { cfg: { ...cfg, stopPct: 0 } }),
     period("noadd", "Без доборів", "увесь період, maxAdds = 0", hours, { cfg: { ...cfg, maxAdds: 0 } }),
     period("lev3", "Плече ×3", "увесь період", hours, { cfg: { ...cfg, leverage: 3 } }),
     period("slip5", "Проковзування 0.05%", "увесь період, на ринкових виходах", hours, { slippagePct: 0.05 }),
@@ -225,7 +235,7 @@ async function grid(
     r.test = counterSummary(simulateCounter(hs, m15, { ...o.bt, cfg: r.cfg }), hs[0]!.t, hs[hs.length - 1]!.t);
   }
   const name = (c: CounterConfig) =>
-    `×${c.leverage} тейк ${c.takePct}% стоп ${c.stopPct ? `${c.stopPct}%` : "—"} добір −${c.addLossPct}%×${c.maxAdds} ${c.maxHoldHours}год ${c.minEntryAtr}ATR ${c.profileHours}h`;
+    `${c.sides} ×${c.leverage} тейк ${c.takePct}% стоп ${c.stopPct ? `${c.stopPct}%` : "—"} добір −${c.addLossPct}%×${c.maxAdds} ${c.maxHoldHours}год ${c.minEntryAtr}ATR ${c.profileHours}h`;
   const text = [
     `Сітка Counter Trend: ${combos.length} комбінацій, навчання до ${o.trainTo}`,
     "",

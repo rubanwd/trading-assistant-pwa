@@ -163,7 +163,7 @@ describe("налаштування", () => {
       vp_stop_atr: 2, vp_target_r: 3, vp_min_target_r: 0.5, vp_min_stop_pct: 0.5, vp_max_edge_atr: 1.5, vp_balance_max: 0,
       vp_max_hold_hours: 24, vp_max_positions: 6, vp_trend_only: "off", vp_skip_neutral: "off",
       ctr_enabled: "on", ctr_top_n: 50, ctr_parts: 4, ctr_pick_n: 4, ctr_leverage: 5, ctr_take_pct: 10, ctr_stop_pct: 25, ctr_add_loss_pct: 20,
-      ctr_add_after_hours: 1, ctr_add_take_pct: 1, ctr_max_adds: 1, ctr_max_hold_hours: 4, ctr_profile_hours: 240, ctr_bins: 50,
+      ctr_add_after_hours: 1, ctr_add_take_pct: 1, ctr_max_adds: 1, ctr_max_hold_hours: 24, ctr_profile_hours: 240, ctr_bins: 50, ctr_sides: "long",
       ctr_min_entry_atr: 1, ctr_max_entry_atr: 4, ctr_trend_factor: 0.5,
     };
     expect(validateSettings(defaults).errors).toEqual({});

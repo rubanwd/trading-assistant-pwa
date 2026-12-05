@@ -83,7 +83,7 @@ export const BOTS: BotInfo[] = [
     desk: "crypto",
     mode: "counter",
     summary:
-      "Капітал ділиться на 4 частини. Щогодини 4 найрухливіші монети з топ-50 отримують по лімітці проти тренду — на рівні, де наторгували найбільше обсягу. Перша, що виконалась, скасовує решту: позиція одна, з плечем, тейк 10% і стоп 25% від суми позиції. На просадці бот один раз добирає, щоб вийти майже в нуль.",
+      "Капітал ділиться на 4 частини. Щогодини 4 найрухливіші монети з топ-50 отримують по лімітці проти тренду — на рівні, де наторгували найбільше обсягу. Стартово бот бере лише лонги: купує падіння, а ривки вгору не продає. Перша лімітка, що виконалась, скасовує решту: позиція одна, з плечем, тейк 10% і стоп 25% від суми позиції. На просадці бот один раз добирає, щоб вийти майже в нуль; у плюсі виходить за ринком через добу.",
   },
 ];
 
@@ -575,13 +575,27 @@ export interface CounterConfig {
    * trendFactor × (відхилення ціни від EMA20 1h в ATR). 0 — відстань не залежить від тренду.
    */
   trendFactor: number;
+  /** Які боки бот бере: both — як у перших правилах, long — лише купівля падінь, short — лише продаж ривків. */
+  sides: CounterSides;
 }
+
+/** Боки, які бот може брати. */
+export const COUNTER_SIDES = ["both", "long", "short"] as const;
+export type CounterSides = (typeof COUNTER_SIDES)[number];
 
 /**
  * Стартові значення — правила, які задав користувач: 4 частини, плече 5, тейк 10%, добір на −20% з тейком 1%.
  * Стоп 25% від суми позиції додано пізніше на прохання користувача. Він стоїть одразу за порогом добору (20%),
  * тож добір спрацьовує першим, а збиток угоди обмежений чвертю маржі замість усієї (−97.5% при плечі 5).
  * Значення не підбиралося за бектестом: на сітці порядок варіантів між навчанням і тестом міняється.
+ *
+ * Два значення змінено за бектестом, і обидва — не вершина сітки, а плато:
+ *   maxHoldHours 4 → 24. Корекція приходить, але не за 4 години, а примусовий вихід «у плюсі через 4 год»
+ *     ріже саме переможців, тоді як стоп лишається повного розміру. Горизонт покращує підсумок у кожній
+ *     конфігурації, і всі значення від 16 до 120 год дають той самий знак, тож це не підбір порога.
+ *   sides both → long. Разом боки дають −92% капіталу на рік, кожен окремо ≈ −12%: угод удвічі більше,
+ *     а очікування кожної від'ємне. Лонги лишаються, бо купівля падінь спирається на зростаючий дрейф ринку.
+ * Прибуткового варіанта на бектесті немає; детальні цифри — у COUNTER_BACKTEST (src/shared/tubeBacktest.ts).
  */
 export const COUNTER_DEFAULTS: CounterConfig = {
   topN: 50,
@@ -594,15 +608,19 @@ export const COUNTER_DEFAULTS: CounterConfig = {
   addAfterHours: 1,
   addTakePct: 1,
   maxAdds: 1,
-  maxHoldHours: 4,
+  maxHoldHours: 24,
   profileHours: 240,
   bins: 50,
   minEntryAtr: 1,
   maxEntryAtr: 4,
   trendFactor: 0.5,
+  sides: "long",
 };
 
-export const COUNTER_LIMITS: Record<keyof CounterConfig, { min: number; max: number; integer?: boolean }> = {
+/** Числові поля налаштувань: `sides` перевіряється окремо, бо це перелік, а не число. */
+type CounterNumeric = Exclude<keyof CounterConfig, "sides">;
+
+export const COUNTER_LIMITS: Record<CounterNumeric, { min: number; max: number; integer?: boolean }> = {
   topN: { min: 10, max: 50, integer: true },
   parts: { min: 2, max: 8, integer: true },
   pickN: { min: 1, max: 8, integer: true },
@@ -638,6 +656,7 @@ export const COUNTER_KEYS: Record<keyof CounterConfig, string> = {
   minEntryAtr: "ctr_min_entry_atr",
   maxEntryAtr: "ctr_max_entry_atr",
   trendFactor: "ctr_trend_factor",
+  sides: "ctr_sides",
 };
 
 /**
@@ -647,10 +666,12 @@ export const COUNTER_KEYS: Record<keyof CounterConfig, string> = {
  */
 export function counterConfig(values: Record<string, unknown>): CounterConfig {
   const out = { ...COUNTER_DEFAULTS };
-  for (const [field, l] of Object.entries(COUNTER_LIMITS) as [keyof CounterConfig, (typeof COUNTER_LIMITS)[keyof CounterConfig]][]) {
+  for (const [field, l] of Object.entries(COUNTER_LIMITS) as [CounterNumeric, (typeof COUNTER_LIMITS)[CounterNumeric]][]) {
     const v = values[COUNTER_KEYS[field]];
     if (typeof v === "number" && Number.isFinite(v) && v >= l.min && v <= l.max && (!l.integer || Number.isInteger(v))) out[field] = v;
   }
+  const sides = values[COUNTER_KEYS.sides];
+  if (typeof sides === "string" && (COUNTER_SIDES as readonly string[]).includes(sides)) out.sides = sides as CounterSides;
   out.pickN = Math.min(out.pickN, out.parts);
   out.maxAdds = Math.min(out.maxAdds, out.parts - 1);
   out.maxEntryAtr = Math.max(out.maxEntryAtr, out.minEntryAtr);

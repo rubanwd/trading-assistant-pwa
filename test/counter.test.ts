@@ -12,6 +12,7 @@ import {
   counterTarget,
   needsAdd,
   planCounterCycle,
+  sideAllowed,
   replayCounter,
   type CounterFeatures,
   type CounterOrder,
@@ -23,6 +24,8 @@ const HOUR = 3_600_000;
 const M15 = 900_000;
 const T0 = Date.parse("2026-01-01T00:00:00Z");
 const cfg = COUNTER_DEFAULTS;
+/** Перші правила: обидва боки. Стартово бот бере лише лонги, тож перевірки обох боків задають sides явно. */
+const bothSides: CounterConfig = { ...COUNTER_DEFAULTS, sides: "both" };
 
 /** Свічка 15m з указаним діапазоном. */
 const m15 = (i: number, low: number, high: number, close = (low + high) / 2): Candle => ({
@@ -52,12 +55,31 @@ const feat = (over: Partial<CounterFeatures> & Pick<CounterFeatures, "symbol" | 
   ...over,
 });
 
+/** Монети для плану години: два шорти (вище EMA20) і три лонги, у порядку сили руху. */
+const mixed = (): CounterFeatures[] => [
+  feat({ symbol: "AUSDT", price: 104, ema20: 100, score: 5 }),
+  feat({ symbol: "BUSDT", price: 96, ema20: 100, score: 4 }),
+  feat({ symbol: "CUSDT", price: 102, ema20: 100, score: 3 }),
+  feat({ symbol: "DUSDT", price: 98, ema20: 100, score: 2 }),
+  feat({ symbol: "EUSDT", price: 99, ema20: 100, score: 1 }),
+];
+
 describe("налаштування Counter Trend", () => {
   it("стартові значення — правила користувача: 4 частини, плече 5, тейк 10%, добір на −20%", () => {
-    expect(cfg).toMatchObject({ parts: 4, pickN: 4, leverage: 5, takePct: 10, addLossPct: 20, addTakePct: 1, maxAdds: 1, maxHoldHours: 4, topN: 50 });
+    expect(cfg).toMatchObject({ parts: 4, pickN: 4, leverage: 5, takePct: 10, addLossPct: 20, addTakePct: 1, maxAdds: 1, topN: 50 });
     // Стоп додано пізніше: він стоїть за порогом добору, щоб добір устигав спрацювати.
     expect(cfg.stopPct).toBe(25);
     expect(cfg.stopPct).toBeGreaterThan(cfg.addLossPct);
+    // Два значення змінено за бектестом: лише лонги й горизонт 24 год замість 4 (COUNTER_DEFAULTS пояснює, чому).
+    expect(cfg.sides).toBe("long");
+    expect(cfg.maxHoldHours).toBe(24);
+  });
+
+  it("sides бере лише відоме значення", () => {
+    expect(counterConfig({ [COUNTER_KEYS.sides]: "both" }).sides).toBe("both");
+    expect(counterConfig({ [COUNTER_KEYS.sides]: "short" }).sides).toBe("short");
+    expect(counterConfig({ [COUNTER_KEYS.sides]: "усі" }).sides).toBe(cfg.sides);
+    expect(counterConfig({}).sides).toBe(cfg.sides);
   });
 
   it("ліміток не більше, ніж частин капіталу, а доборів — ніж вільних частин", () => {
@@ -144,19 +166,38 @@ describe("бік і ціна лімітки", () => {
   });
 
   it("план години: pickN найрухливіших монет, по одній лімітці проти тренду", () => {
-    const features = [
-      feat({ symbol: "AUSDT", price: 104, ema20: 100, score: 5 }),
-      feat({ symbol: "BUSDT", price: 96, ema20: 100, score: 4 }),
-      feat({ symbol: "CUSDT", price: 102, ema20: 100, score: 3 }),
-      feat({ symbol: "DUSDT", price: 98, ema20: 100, score: 2 }),
-      feat({ symbol: "EUSDT", price: 99, ema20: 100, score: 1 }),
-    ];
-    const plan = planCounterCycle(features, cfg);
+    const plan = planCounterCycle(mixed(), bothSides);
     expect(plan.chosen).toEqual(["AUSDT", "BUSDT", "CUSDT", "DUSDT"]);
     expect(plan.orders.map((o) => o.side)).toEqual(["short", "long", "short", "long"]);
     expect(plan.orders[0]!.entry).toBeGreaterThan(104);
     expect(plan.orders[1]!.entry).toBeLessThan(96);
     expect(plan.orders[0]!.target).toBeCloseTo(plan.orders[0]!.entry * 0.98, 6);
+  });
+
+  it("sides = long: монети вище EMA20 пропускаються, порядок за балом руху лишається", () => {
+    const plan = planCounterCycle(mixed(), cfg);
+    expect(cfg.sides).toBe("long");
+    expect(plan.orders.map((o) => o.side)).toEqual(["long", "long", "long"]);
+    // Беруться лонги в порядку сили руху, а не перші чотири монети списку.
+    expect(plan.chosen).toEqual(["BUSDT", "DUSDT", "EUSDT"]);
+    expect(plan.skipped).toEqual([
+      { symbol: "AUSDT", reason: "side" },
+      { symbol: "CUSDT", reason: "side" },
+    ]);
+  });
+
+  it("sides = short: лишаються лише монети вище EMA20", () => {
+    const plan = planCounterCycle(mixed(), { ...cfg, sides: "short" });
+    expect(plan.chosen).toEqual(["AUSDT", "CUSDT"]);
+    expect(plan.orders.map((o) => o.side)).toEqual(["short", "short"]);
+    expect(plan.skipped.map((x) => x.symbol)).toEqual(["BUSDT", "DUSDT", "EUSDT"]);
+  });
+
+  it("sideAllowed: both пускає обидва боки", () => {
+    expect(sideAllowed("long", { sides: "both" })).toBe(true);
+    expect(sideAllowed("short", { sides: "both" })).toBe(true);
+    expect(sideAllowed("short", { sides: "long" })).toBe(false);
+    expect(sideAllowed("long", { sides: "short" })).toBe(false);
   });
 });
 
@@ -229,12 +270,16 @@ describe("паперове виконання", () => {
 
   it("позиція в плюсі закривається за ринком через maxHoldHours, у мінусі — лишається", () => {
     const pos: CounterPosition = { symbol: "AUSDT", side: "long", share: 0.25, leverage: 5, entry: 100, target: 102, stop: 95, liq: 80.5, adds: 0, filledAt: T0 };
+    // Горизонт задано явно: стартові 24 год перевіряються в налаштуваннях, а тут — сам механізм виходу.
+    const short4: CounterConfig = { ...cfg, maxHoldHours: 4 };
     // Остання свічка п'ятої години (позиція живе 4 год), закриття вище входу.
     const win = new Map<string, Candle[]>([["AUSDT", [m15(19, 100, 101, 100.5)]]]);
-    const r = replayCounter({ orders: [], position: pos, candles: win, now: T0 + 5 * HOUR, cfg });
+    const r = replayCounter({ orders: [], position: pos, candles: win, now: T0 + 5 * HOUR, cfg: short4 });
     expect(r.events[0]).toMatchObject({ type: "close", reason: "timeout", price: 100.5 });
     const lose = new Map<string, Candle[]>([["AUSDT", [m15(19, 98, 99, 98.5)]]]);
-    expect(replayCounter({ orders: [], position: pos, candles: lose, now: T0 + 5 * HOUR, cfg }).position).not.toBeNull();
+    expect(replayCounter({ orders: [], position: pos, candles: lose, now: T0 + 5 * HOUR, cfg: short4 }).position).not.toBeNull();
+    // З горизонтом 24 год та сама позиція у плюсі ще живе.
+    expect(replayCounter({ orders: [], position: pos, candles: win, now: T0 + 5 * HOUR, cfg }).position).not.toBeNull();
   });
 
   it("пораховані свічки другий раз не рахуються", () => {

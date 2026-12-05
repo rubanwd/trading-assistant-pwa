@@ -409,7 +409,7 @@ export interface CounterOrderBody {
   basis: CounterBasis;
   offsetAtr: number;
   volumeShare: number | null;
-  cfg: Pick<CounterConfig, "parts" | "leverage" | "takePct" | "stopPct" | "addLossPct" | "addTakePct" | "maxAdds" | "maxHoldHours" | "profileHours" | "bins" | "minEntryAtr" | "maxEntryAtr" | "trendFactor">;
+  cfg: Pick<CounterConfig, "parts" | "leverage" | "takePct" | "stopPct" | "addLossPct" | "addTakePct" | "maxAdds" | "maxHoldHours" | "profileHours" | "bins" | "minEntryAtr" | "maxEntryAtr" | "trendFactor" | "sides">;
 }
 
 /** Рядок відкритої позиції Counter Trend. */
@@ -2350,6 +2350,7 @@ export class Engine extends DurableObject<Env> {
         cfg: {
           parts: cfg.parts, leverage: cfg.leverage, takePct: cfg.takePct, stopPct: cfg.stopPct, addLossPct: cfg.addLossPct, addTakePct: cfg.addTakePct, maxAdds: cfg.maxAdds,
           maxHoldHours: cfg.maxHoldHours, profileHours: cfg.profileHours, bins: cfg.bins, minEntryAtr: cfg.minEntryAtr, maxEntryAtr: cfg.maxEntryAtr, trendFactor: cfg.trendFactor,
+          sides: cfg.sides,
         },
       };
     };
