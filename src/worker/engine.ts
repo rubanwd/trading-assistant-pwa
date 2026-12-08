@@ -291,6 +291,10 @@ const PROFILE_MODE_KEY = "vp-mode";
 const EVENT_QUEUE_KEY = "evt-queue";
 /** Час найновішого оголошення Bybit, яке бот подій уже бачив. */
 const EVENT_SEEN_KEY = "evt-ann-at";
+/** Коли швидкий шлях останнього разу записав відмову: щоб не писати рядок кожні 2 хвилини. */
+const EVENT_PULSE_ERR_KEY = "evt-pulse-err";
+/** Як часто записувати ту саму відмову швидкого шляху. */
+const EVENT_PULSE_ERR_EVERY = 60 * 60_000;
 /** Скільки свічок 5m просить бот подій: 400 ≈ 33 години — вистачає і на вікно порівняння, і на супровід. */
 const EVENT_M5_LIMIT = 400;
 /** Скільком подіям крок дає раду за один запуск: кожна коштує два запити свічок і один виклик моделі. */
@@ -2612,6 +2616,7 @@ export class Engine extends DurableObject<Env> {
    * 30-хвилинному циклі (крок news). Оголошенню біржі модель для напряму не потрібна: тип події — перелік.
    */
   async pulse(): Promise<{ checked: boolean; fresh: number; queued: number; error?: string }> {
+    const started = Date.now();
     const values = Object.fromEntries(await this.settingsMap());
     // Вимкнений бот або вимкнений швидкий шлях не витрачають ні запитів, ні звернень до бази.
     if (values[botEnabledKey("evt")] === "off" || values.evt_fast_pulse === "off") return { checked: false, fresh: 0, queued: 0 };
@@ -2632,21 +2637,42 @@ export class Engine extends DurableObject<Env> {
       }),
     );
     const error = errors.length ? errors.join("; ") : undefined;
+    let fresh = 0;
+    let queued = 0;
     // Позначку рухаємо лише тоді, коли щось таки прийшло: інакше невдалий запит «проглитнув» би подію.
-    if (!items.length) return { checked: true, fresh: 0, queued: 0, ...(error ? { error } : {}) };
-    await this.ctx.storage.put(EVENT_SEEN_KEY, Math.max(since, ...items.map((i) => i.at)));
+    if (items.length) {
+      await this.ctx.storage.put(EVENT_SEEN_KEY, Math.max(since, ...items.map((i) => i.at)));
+      const news = items.filter((i) => i.at > since && now - i.at <= cfg.maxAgeMin * 60_000);
+      fresh = news.length;
+      const candidates = announcementCandidates(news, symbols);
+      if (candidates.length) {
+        const queue = (await this.ctx.storage.get<EventCandidate[]>(EVENT_QUEUE_KEY)) ?? [];
+        const key = (q: EventCandidate) => `${q.source}|${q.url}|${q.symbol}`;
+        const seen = new Set(queue.map(key));
+        const added = candidates.filter((q) => !seen.has(key(q)));
+        if (added.length) {
+          await this.ctx.storage.put(EVENT_QUEUE_KEY, [...queue, ...added].slice(-20));
+          await this.enqueueUrgent("bot:evt:run");
+          queued = added.length;
+        }
+      }
+    }
+    await this.logPulse(started, { types: ANNOUNCE_TYPES.length, items: items.length, fresh, queued, symbols: symbols.length }, error);
+    return { checked: true, fresh, queued, ...(error ? { error } : {}) };
+  }
 
-    const fresh = items.filter((i) => i.at > since && now - i.at <= cfg.maxAgeMin * 60_000);
-    const candidates = announcementCandidates(fresh, symbols);
-    if (!candidates.length) return { checked: true, fresh: fresh.length, queued: 0, ...(error ? { error } : {}) };
-    const queue = (await this.ctx.storage.get<EventCandidate[]>(EVENT_QUEUE_KEY)) ?? [];
-    const key = (q: EventCandidate) => `${q.source}|${q.url}|${q.symbol}`;
-    const seen = new Set(queue.map(key));
-    const added = candidates.filter((q) => !seen.has(key(q)));
-    if (!added.length) return { checked: true, fresh: fresh.length, queued: 0, ...(error ? { error } : {}) };
-    await this.ctx.storage.put(EVENT_QUEUE_KEY, [...queue, ...added].slice(-20));
-    await this.enqueueUrgent("bot:evt:run");
-    return { checked: true, fresh: fresh.length, queued: added.length, ...(error ? { error } : {}) };
+  /**
+   * Запис про швидкий шлях у `runs` (kind `pulse`) — лише коли є про що: поставлена в чергу подія
+   * або відмова джерела. Відмова пишеться не частіше ніж раз на годину: Cron ходить кожні 2 хвилини,
+   * і зламане джерело інакше залило б журнал. Успішне пусте опитування не пишеться взагалі.
+   */
+  private async logPulse(started: number, detail: Record<string, number>, error?: string): Promise<void> {
+    if (error) {
+      const last = (await this.ctx.storage.get<number>(EVENT_PULSE_ERR_KEY)) ?? 0;
+      if (Date.now() - last < EVENT_PULSE_ERR_EVERY) return;
+      await this.ctx.storage.put(EVENT_PULSE_ERR_KEY, Date.now());
+    } else if (!detail.queued) return;
+    await this.logRun("pulse", started, { bot: "evt", ...detail }, error ?? null, "crypto");
   }
 
   /**

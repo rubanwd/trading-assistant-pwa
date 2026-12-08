@@ -131,6 +131,8 @@ interface Page {
   depositUsd: number | null;
   from: string | null;
   last: { at: string; status: string; error: string | null; detail: Detail } | null;
+  /** Останній запис швидкого шляху: він пише лише коли щось поставив у чергу або коли джерело відмовило. */
+  pulse: { at: string; status: string; error: string | null; detail: Record<string, number> } | null;
   cycles: { at: string; status: string; error: string | null; detail: Detail }[];
   period: { days: number; resultR: number; feeR: number; netR: number; avgR: number | null; trades: number; events: number; traded: number; perDay: number | null };
   curve: { day: string; net: number }[];
@@ -188,6 +190,12 @@ function Header({ d }: { d: Page }) {
           <>Швидкий шлях вимкнено (evt_fast_pulse = off): події бот бачить тільки в загальному циклі, тобто із запізненням до півгодини.</>
         )}
       </p>
+      {d.pulse && (
+        <span style={{ fontSize: 12, color: d.pulse.error ? c.orange : c.dim }}>
+          Швидкий шлях, {day(d.pulse.at)} {time(d.pulse.at)}:{" "}
+          {d.pulse.error ? `оголошення не прийшли — ${d.pulse.error}` : `оголошень у черзі ${d.pulse.detail.queued ?? 0} з ${d.pulse.detail.items ?? 0} переглянутих`}
+        </span>
+      )}
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Останній крок: {day(d.last.at)}, {time(d.last.at)} · подій {d.last.detail.events.length} · у черзі {d.last.detail.queue} · викликів моделі {d.last.detail.aiCalls}

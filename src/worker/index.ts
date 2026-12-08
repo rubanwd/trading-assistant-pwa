@@ -898,9 +898,14 @@ async function eventCurve(db: D1Database, since: string) {
 async function eventPage(db: D1Database, days: number | null) {
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
   const keys = [...Object.values(EVENT_KEYS), botEnabledKey("evt"), "evt_fast_pulse", "fee_maker_pct", "fee_taker_pct", "deposit_usd"];
-  const [values, cycles, period, curve, positions, events] = await Promise.all([
+  const [values, cycles, pulse, period, curve, positions, events] = await Promise.all([
     settingValues(db, keys),
     botCycles<EventCycleDetail>(db, "evt", 24),
+    // Швидкий шлях пише рядок лише коли щось поставив у чергу або коли джерело відмовило:
+    // без цього відмова оголошень Bybit із рушія була б невидимою.
+    db
+      .prepare("SELECT started_at, status, error, detail FROM runs WHERE kind = 'pulse' ORDER BY id DESC LIMIT 1")
+      .first<{ started_at: string; status: string; error: string | null; detail: string }>(),
     eventPeriod(db, since.slice(0, 10)),
     eventCurve(db, since.slice(0, 10)),
     db.prepare("SELECT * FROM evt_positions WHERE status = 'open' OR closed_at >= ? ORDER BY id DESC LIMIT 300").bind(since).all<EventPositionRecord>(),
@@ -924,6 +929,7 @@ async function eventPage(db: D1Database, days: number | null) {
     depositUsd: typeof values.deposit_usd === "number" ? values.deposit_usd : null,
     from: since || null,
     last: cycles[0] ?? null,
+    pulse: pulse ? { at: pulse.started_at, status: pulse.status, error: pulse.error, detail: JSON.parse(pulse.detail) as Record<string, number> } : null,
     cycles: cycles.map((x) => ({ at: x.at, status: x.status, error: x.error, detail: x.detail })),
     period,
     curve,
