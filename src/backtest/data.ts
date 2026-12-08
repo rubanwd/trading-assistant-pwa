@@ -8,7 +8,10 @@ import type { Candle, Timeframe } from "../worker/market/types";
 
 export const ARCHIVE = "https://data.binance.vision/data/futures/um/monthly/klines";
 
-export const archiveUrl = (symbol: string, tf: Timeframe, month: string) => `${ARCHIVE}/${symbol}/${tf}/${symbol}-${tf}-${month}.zip`;
+/** Таймфрейм в архіві. Рушій працює лише з Timeframe, але бектест бере й дрібніші свічки (5m для подій). */
+export type ArchiveTimeframe = Timeframe | "1m" | "5m";
+
+export const archiveUrl = (symbol: string, tf: ArchiveTimeframe, month: string) => `${ARCHIVE}/${symbol}/${tf}/${symbol}-${tf}-${month}.zip`;
 
 /** Місяці у форматі YYYY-MM від `from` до `to` включно. */
 export function months(from: string, to: string): string[] {

@@ -25,6 +25,8 @@ import {
   carryConfig,
   channelConfig,
   counterConfig,
+  EVENT_IMPACTS,
+  eventConfig,
   isTubeBot,
   profileConfig,
   SPOT_TAKER_PCT,
@@ -36,6 +38,7 @@ import {
   type BotMode,
   type ChannelConfig,
   type CounterConfig,
+  type EventConfig,
   type ProfileConfig,
   type ProfileEntryMode,
   type TubeBotId,
@@ -90,7 +93,31 @@ import {
   type CounterPosition,
 } from "./bots/counter";
 import { marketCaps, topUniverse } from "./bots/universe";
-import { atr } from "./indicators";
+import { atr, ema, last as lastOf, percentileOfLast } from "./indicators";
+import {
+  atr1hAt,
+  baseline,
+  confirms,
+  eventFeeR,
+  eventOrder,
+  resolveEvent,
+  windowMove,
+  type Move,
+} from "./bots/event";
+import {
+  announcementCandidates,
+  ANNOUNCE_TYPES,
+  fetchAnnouncements,
+  type EventCandidate,
+  type RawAnnouncement,
+} from "./events/sources";
+import {
+  EVENT_SCHEMA,
+  EVENT_SYSTEM,
+  eventReviewInput,
+  sanitizeEventVerdict,
+  type EventVerdict,
+} from "./events/review";
 import { choosePick, PICK_MIN_RSI_1H, PICK_RULES_VERSION, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
 import { loadStats } from "./stats";
 import { sanitizeWeekly, WEEKLY_SCHEMA, WEEKLY_SYSTEM, weeklyBody, weeklyInput, type WeeklyReview } from "./weekly";
@@ -259,6 +286,123 @@ const UNIVERSE_KEY = "bot-universe";
 const ORDER_TTL_MS = HOUR;
 /** Режим входу Volume Profile на момент попередньої години: за ним доводяться вже поставлені ордери. */
 const PROFILE_MODE_KEY = "vp-mode";
+
+/** Черга подій, які побачив швидкий шлях бота подій; крок bot:evt:run її вичитує й очищає. */
+const EVENT_QUEUE_KEY = "evt-queue";
+/** Час найновішого оголошення Bybit, яке бот подій уже бачив. */
+const EVENT_SEEN_KEY = "evt-ann-at";
+/** Скільки свічок 5m просить бот подій: 400 ≈ 33 години — вистачає і на вікно порівняння, і на супровід. */
+const EVENT_M5_LIMIT = 400;
+/** Скільком подіям крок дає раду за один запуск: кожна коштує два запити свічок і один виклик моделі. */
+const EVENT_PER_STEP = 2;
+/** Вікно для atr_rank бота подій, свічок 1h. */
+const EVENT_ATR_RANK_WINDOW = 480;
+
+/** Що бот подій зробив із подією. Пишеться в evt_events.decision і йде в статистику. */
+export type EventDecision =
+  | "traded"
+  | "no_confirm"
+  | "stale"
+  | "no_direction"
+  | "no_slot"
+  | "cooldown"
+  | "no_candles"
+  | "ai_skip"
+  | "ai_low_prob"
+  | "ai_budget"
+  | "disabled"
+  | "error";
+
+interface EventPositionRow {
+  id: number;
+  event_id: number;
+  opened_at: string;
+  symbol: string;
+  side: "long" | "short";
+  entry: number;
+  stop: number;
+  target: number;
+  atr_1h: number;
+  max_hold_hours: number;
+}
+
+/** Рядок новини, що вже пройшла сортувальник: лише поля, а не заголовок. */
+interface EventNewsRow {
+  id: number;
+  ts: string;
+  source: string;
+  url: string;
+  relevance: number | null;
+  impact: string | null;
+  sentiment: string | null;
+  symbols: string | null;
+  category: string | null;
+}
+
+/** Тіло позиції бота подій: подія, реакція ціни й відповідь моделі на момент входу. */
+interface EventPositionBody {
+  v: 1;
+  event: {
+    kind: "announce" | "news";
+    source: string;
+    announceType: string | null;
+    at: string;
+    url: string;
+    news: { category: string; impact: string; sentiment: string; relevance: number } | null;
+  };
+  reaction: { movePct: number; moveSigma: number; volMult: number; ageMin: number };
+  ai: EventVerdict | null;
+}
+
+/** Підсумок кроку бота подій для runs.detail. */
+export interface EventCycleDetail {
+  bot: "evt";
+  /** Що бот зробив із кожною подією цього кроку. */
+  events: {
+    symbol: string;
+    kind: "announce" | "news";
+    source: string;
+    at: string;
+    ageMin: number;
+    decision: EventDecision;
+    side: "long" | "short" | null;
+    movePct: number | null;
+    moveSigma: number | null;
+    volMult: number | null;
+    aiVerdict: string | null;
+    aiProbability: number | null;
+    aiReason: string | null;
+    aiNote: string | null;
+  }[];
+  /** Скільки оголошень лежало в черзі швидкого шляху. */
+  queue: number;
+  resolved: Record<"target" | "stop" | "timeout", number>;
+  opened: number;
+  open: number;
+  resultR: number;
+  feeR: number;
+  aiCalls: number;
+  note: string | null;
+  errors: string[];
+}
+
+/** Ключ дедуплікації події: вид, джерело, адреса й монета. Та сама подія не розглядається двічі. */
+async function eventHash(c: EventCandidate): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${c.kind}|${c.source}|${c.url}|${c.symbol}`));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** Тренд монети на 1h для входу моделі: ціна проти EMA20 і EMA50. */
+function eventTrend1h(h1: Candle[]): "up" | "down" | "range" | null {
+  const closes = h1.map((c) => c.close);
+  const price = lastOf(closes);
+  const e20 = lastOf(ema(closes, 20));
+  const e50 = lastOf(ema(closes, 50));
+  if (price === null || e20 === null || e50 === null) return null;
+  if (price > e20 && e20 > e50) return "up";
+  if (price < e20 && e20 < e50) return "down";
+  return "range";
+}
 
 const feeNum = (v: unknown, fallback: number) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : fallback);
 /** Комісії ботів із налаштувань. */
@@ -1837,7 +1981,9 @@ export class Engine extends DurableObject<Env> {
     const carry = values[botEnabledKey("carry")] !== "off" ? carryConfig(values).topN : 0;
     // Trend Basket тримає позицію, поки монета у вдвічі ширшому списку.
     const trend = values[botEnabledKey("trend")] !== "off" ? trendConfig(values).topN * 2 : 0;
-    return Math.max(await this.botUniverseSize(), carry, trend);
+    // Бот подій бере свічки сам (лише для монет своїх подій), але список монет йому потрібен: подію поза ним він не торгує.
+    const event = values[botEnabledKey("evt")] !== "off" ? eventConfig(values).topN : 0;
+    return Math.max(await this.botUniverseSize(), carry, trend, event);
   }
 
   /**
@@ -1867,6 +2013,7 @@ export class Engine extends DurableObject<Env> {
     if (a === "trend" && b === "run") return this.trendRun(now);
     if (a === "vp" && b === "run") return this.profileRun(now);
     if (a === "ctr" && b === "run") return this.counterRun(now);
+    if (a === "evt" && b === "run") return this.eventRun(now);
     if (isTubeBot(a) && b === "run") return this.botRun(a, now);
   }
 
@@ -2451,6 +2598,415 @@ export class Engine extends DurableObject<Env> {
       errors: errors.slice(0, 20),
     };
     await this.logRun("bot", started, detail, null, "crypto");
+  }
+
+  // ── Бот подій ────────────────────────────────────────────────────────────
+
+  /**
+   * Швидкий шлях бота подій: окремий Cron раз на 2 хвилини. Нічого не рахує, моделі не викликає
+   * і в базу не пише, поки нічого не сталося — лише опитує оголошення Bybit (два запити) і,
+   * якщо серед них є нове по монеті зі списку бота, ставить крок bot:evt:run у чергу.
+   * Уся робота — у самому кроці: він має власні ліміти запитів і процесора.
+   *
+   * Новини цим шляхом не йдуть: заголовок має спершу пройти сортувальник, а той працює у звичайному
+   * 30-хвилинному циклі (крок news). Оголошенню біржі модель для напряму не потрібна: тип події — перелік.
+   */
+  async pulse(): Promise<{ checked: boolean; fresh: number; queued: number; error?: string }> {
+    const values = Object.fromEntries(await this.settingsMap());
+    // Вимкнений бот або вимкнений швидкий шлях не витрачають ні запитів, ні звернень до бази.
+    if (values[botEnabledKey("evt")] === "off" || values.evt_fast_pulse === "off") return { checked: false, fresh: 0, queued: 0 };
+    const cfg = eventConfig(values);
+    const now = Date.now();
+    const symbols = ((await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY))?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN);
+    const since = (await this.ctx.storage.get<number>(EVENT_SEEN_KEY)) ?? now - HOUR;
+
+    const items: RawAnnouncement[] = [];
+    const errors: string[] = [];
+    await Promise.all(
+      ANNOUNCE_TYPES.map(async (type) => {
+        try {
+          items.push(...(await fetchAnnouncements(this.http, type, 20)));
+        } catch (e) {
+          errors.push(String(e).slice(0, 200));
+        }
+      }),
+    );
+    const error = errors.length ? errors.join("; ") : undefined;
+    // Позначку рухаємо лише тоді, коли щось таки прийшло: інакше невдалий запит «проглитнув» би подію.
+    if (!items.length) return { checked: true, fresh: 0, queued: 0, ...(error ? { error } : {}) };
+    await this.ctx.storage.put(EVENT_SEEN_KEY, Math.max(since, ...items.map((i) => i.at)));
+
+    const fresh = items.filter((i) => i.at > since && now - i.at <= cfg.maxAgeMin * 60_000);
+    const candidates = announcementCandidates(fresh, symbols);
+    if (!candidates.length) return { checked: true, fresh: fresh.length, queued: 0, ...(error ? { error } : {}) };
+    const queue = (await this.ctx.storage.get<EventCandidate[]>(EVENT_QUEUE_KEY)) ?? [];
+    const key = (q: EventCandidate) => `${q.source}|${q.url}|${q.symbol}`;
+    const seen = new Set(queue.map(key));
+    const added = candidates.filter((q) => !seen.has(key(q)));
+    if (!added.length) return { checked: true, fresh: fresh.length, queued: 0, ...(error ? { error } : {}) };
+    await this.ctx.storage.put(EVENT_QUEUE_KEY, [...queue, ...added].slice(-20));
+    await this.enqueueUrgent("bot:evt:run");
+    return { checked: true, fresh: fresh.length, queued: added.length, ...(error ? { error } : {}) };
+  }
+
+  /**
+   * Ставить крок у чергу поза розкладом: у поточний цикл наступним, а якщо циклу немає —
+   * у власний цикл з одного кроку. Так подія не чекає наступного Cron.
+   */
+  private async enqueueUrgent(step: string): Promise<void> {
+    const state = await this.pipelineState();
+    if (state) {
+      if (!state.steps.includes(step)) state.steps.unshift(step);
+      await this.ctx.storage.put(PIPELINE_KEY, state);
+      return;
+    }
+    await this.ctx.storage.put<PipelineState>(PIPELINE_KEY, { startedAt: Date.now(), desks: {}, steps: [step], log: [] });
+    await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /** Скільком подіям модель уже дала оцінку за добу: власний ліміт бота, окремо від місячної стелі витрат. */
+  private async eventAiToday(now: number): Promise<number> {
+    const row = await this.env.DB.prepare("SELECT COUNT(*) AS n FROM evt_events WHERE ai_verdict IS NOT NULL AND seen_at >= ?")
+      .bind(new Date(now - 24 * HOUR).toISOString())
+      .first<{ n: number }>();
+    return row?.n ?? 0;
+  }
+
+  /** Новини, що вже пройшли сортувальник і ще не розглядались, — кандидати для бота подій. */
+  private async eventNewsCandidates(now: number, cfg: EventConfig, inUniverse: Set<string>): Promise<EventCandidate[]> {
+    // minImpact — найслабший рівень, який бот бере: перелік упорядкований від найсильнішого.
+    const impacts = EVENT_IMPACTS.slice(0, EVENT_IMPACTS.indexOf(cfg.minImpact) + 1);
+    const rows = await this.env.DB.prepare(
+      `SELECT n.id, n.ts, n.source, n.url, n.relevance, n.impact, n.sentiment, n.symbols, n.category
+       FROM news n
+       WHERE n.desk = 'crypto' AND n.relevance IS NOT NULL AND n.ts >= ?1 AND n.relevance >= ?2
+         AND n.impact IN (${impacts.map(() => "?").join(", ")})
+         AND NOT EXISTS (SELECT 1 FROM evt_events e WHERE e.news_id = n.id)
+       ORDER BY n.ts DESC LIMIT 10`,
+    )
+      .bind(new Date(now - cfg.maxAgeMin * 60_000).toISOString(), cfg.minRelevance, ...impacts)
+      .all<EventNewsRow>();
+
+    const out: EventCandidate[] = [];
+    for (const n of rows.results) {
+      let list: unknown;
+      try {
+        list = JSON.parse(n.symbols ?? "[]");
+      } catch {
+        // Зіпсоване поле: новина просто не стає подією.
+        continue;
+      }
+      // Одна новина — одна монета: кілька позицій на один заголовок були б однією ставкою, записаною кілька разів.
+      const symbol = (Array.isArray(list) ? list : []).find((v): v is string => typeof v === "string" && inUniverse.has(v));
+      if (!symbol) continue;
+      out.push({
+        kind: "news",
+        source: n.source,
+        announceType: null,
+        symbol,
+        at: Date.parse(n.ts),
+        title: "",
+        url: n.url,
+        side: n.sentiment === "bullish" ? "long" : n.sentiment === "bearish" ? "short" : null,
+        newsId: n.id,
+        news: {
+          category: n.category ?? "other",
+          impact: n.impact ?? "low",
+          sentiment: n.sentiment ?? "neutral",
+          relevance: n.relevance ?? 0,
+        },
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Крок бота подій. Його кличе і швидкий шлях (щойно з'явилось оголошення), і звичайний цикл раз на годину —
+   * тоді він доводить відкриті позиції й розглядає новини, які вже пройшли сортувальник.
+   *
+   * Спершу код рахує, що сталося з відкритими позиціями (свічки 5m), потім розглядає події. Кожна подія
+   * проходить три сита, і всі три обов'язкові: монета зі списку й свіжість; цінове підтвердження (ринок уже
+   * рухається в бік події на підвищеному обсязі, і рух ще не відпрацьований); згода агента.
+   * Запитів: до maxPositions на супровід, по два на подію, не більше EVENT_PER_STEP подій за крок.
+   * Паперова торгівля: на біржу нічого не йде.
+   */
+  private async eventRun(now: number): Promise<void> {
+    const id = "evt" as const;
+    const started = Date.now();
+    const db = this.env.DB;
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = eventConfig(values);
+    const enabled = values[botEnabledKey(id)] !== "off";
+    const fees = botFees(values);
+    await this.ctx.storage.put(`bot-last:${id}`, now);
+    const iso = (t: number) => new Date(t).toISOString();
+    const r3 = (v: number) => Number(v.toFixed(3));
+    const market = this.botMarket();
+    const errors: string[] = [];
+    const statements: D1PreparedStatement[] = [];
+    const resolved = { target: 0, stop: 0, timeout: 0 };
+    const seen: EventCycleDetail["events"] = [];
+    let cycleR = 0;
+    let cycleFee = 0;
+    let closedTrades = 0;
+    let note: string | null = null;
+
+    // Свічки монети потрібні і супроводу, і перевірці нової події: беремо їх раз на крок.
+    const m5by = new Map<string, Candle[]>();
+    const candles5m = async (symbol: string): Promise<Candle[]> => {
+      const have = m5by.get(symbol);
+      if (have) return have;
+      const got = await market.candles(symbol, "5m", EVENT_M5_LIMIT);
+      m5by.set(symbol, got);
+      return got;
+    };
+
+    // 1. Супровід відкритих позицій.
+    const openRows = await db
+      .prepare("SELECT id, event_id, opened_at, symbol, side, entry, stop, target, atr_1h, max_hold_hours FROM evt_positions WHERE status = 'open' ORDER BY id")
+      .all<EventPositionRow>();
+    let open = 0;
+    for (const r of openRows.results) {
+      const order = { side: r.side, entry: r.entry, stop: r.stop, target: r.target };
+      try {
+        const m5 = await candles5m(r.symbol);
+        const res = resolveEvent({ ...order, entryAt: Date.parse(r.opened_at), maxHoldMs: r.max_hold_hours * HOUR }, m5, now);
+        if (res.status === "open" || res.exitPrice === null || res.resultR === null) {
+          open++;
+          continue;
+        }
+        const fee = eventFeeR(order, res.status, res.exitPrice, fees);
+        resolved[res.status]++;
+        closedTrades++;
+        cycleR += res.resultR;
+        cycleFee += fee;
+        statements.push(
+          db
+            .prepare("UPDATE evt_positions SET status = ?, closed_at = ?, exit_price = ?, result_r = ?, fee_r = ? WHERE id = ?")
+            .bind(res.status, iso(res.resolvedAt ?? now), res.exitPrice, r3(res.resultR), fee, r.id),
+        );
+      } catch (e) {
+        // Без свічок позиція лишається відкритою й займає місце: наступний крок дорахує.
+        open++;
+        errors.push(`${r.symbol} 5m: ${String(e)}`.slice(0, 200));
+      }
+    }
+
+    // 2. Події на розгляд: оголошення з черги швидкого шляху плюс новини, що вже пройшли сортувальник.
+    const queue = (await this.ctx.storage.get<EventCandidate[]>(EVENT_QUEUE_KEY)) ?? [];
+    const symbols = ((await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY))?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN);
+    const inUniverse = new Set(symbols);
+    const fromNews = enabled ? await this.eventNewsCandidates(now, cfg, inUniverse).catch((e) => {
+      errors.push(`новини: ${String(e)}`.slice(0, 200));
+      return [] as EventCandidate[];
+    }) : [];
+    const pending = [...queue.filter((q) => inUniverse.has(q.symbol)), ...fromNews].sort((a, b) => b.at - a.at);
+    const take = pending.slice(0, EVENT_PER_STEP);
+    // Черга лишає собі оголошення, до яких крок не дійшов: інакше подія згубилась би зовсім (новини
+    // повернуться самі, бо їх шукає запит до таблиці news). Усе інше — розглянуте або не з нашого списку.
+    const requeued = pending.slice(EVENT_PER_STEP).filter((q) => q.kind === "announce");
+    if (queue.length) await this.ctx.storage.put(EVENT_QUEUE_KEY, requeued);
+    // Лишки чекати годину не мають: подія свіжа лише кілька хвилин. Крок самого себе не зациклить —
+    // кожна розглянута подія лишає рядок у evt_events, тож черга лише коротшає.
+    if (requeued.length) await this.enqueueUrgent("bot:evt:run");
+    if (!enabled && pending.length) note = "бот вимкнено: події лише записуються, відкриті позиції доводяться до закриття";
+
+    let aiCalls = 0;
+    let aiToday = cfg.requireAi && pending.length ? await this.eventAiToday(now) : 0;
+    let opened = 0;
+
+    for (const candidate of take) {
+      const ageMin = Number(((now - candidate.at) / 60_000).toFixed(1));
+      const hash = await eventHash(candidate);
+      // null — жодне сито події ще не відхилило; наприкінці це означає «взято».
+      let decision: EventDecision | null = null;
+      let move: Move | null = null;
+      let atr1h: number | null = null;
+      let ai: EventVerdict | null = null;
+      let positionId: number | null = null;
+
+      try {
+        if (await db.prepare("SELECT 1 AS x FROM evt_events WHERE hash = ?").bind(hash).first<{ x: number }>()) continue;
+
+        if (!enabled) decision = "disabled";
+        else if (ageMin > cfg.maxAgeMin) decision = "stale";
+        else if (!candidate.side) decision = "no_direction";
+        else if (open + opened >= cfg.maxPositions) decision = "no_slot";
+        else {
+          const last = await db
+            .prepare("SELECT seen_at FROM evt_events WHERE symbol = ? AND decision = 'traded' ORDER BY id DESC LIMIT 1")
+            .bind(candidate.symbol)
+            .first<{ seen_at: string }>();
+          if (last && now - Date.parse(last.seen_at) < cfg.cooldownHours * HOUR) decision = "cooldown";
+        }
+
+        if (decision === null) {
+          // Цінове підтвердження: той самий код, що в бектесті, лише на відрізку від події до зараз.
+          const [m5, h1] = await Promise.all([candles5m(candidate.symbol), market.candles(candidate.symbol, "1h", 300)]);
+          const from = m5.findIndex((c) => c.closeTime > candidate.at);
+          move = from < 0 ? null : windowMove(m5, from, m5.length - 1, baseline(m5, cfg.volWindow));
+          const atrSeries = atr(h1);
+          atr1h = atr1hAt(h1, atrSeries, now);
+          if (!move || atr1h === null) decision = "no_candles";
+          else if (!confirms(move, cfg)) decision = "no_confirm";
+          // Рух має бути в той самий бік, що й подія: інакше ринок прочитав її інакше, ніж код.
+          else if ((move.ret >= 0 ? "long" : "short") !== candidate.side) decision = "no_confirm";
+          else {
+            const order = eventOrder(candidate.side, move.price, atr1h, cfg);
+            if (!order) decision = "no_candles";
+            else if (cfg.requireAi && aiToday >= cfg.maxAiPerDay) decision = "ai_budget";
+            else {
+              if (cfg.requireAi) {
+                const res = await this.llm("event", {
+                  system: EVENT_SYSTEM,
+                  user: JSON.stringify(
+                    eventReviewInput({
+                      symbol: candidate.symbol,
+                      kind: candidate.kind,
+                      announceType: candidate.announceType,
+                      news: candidate.news ?? null,
+                      ageMin,
+                      reaction: { movePct: move.ret * 100, moveSigma: move.moveMult, volMult: move.volMult },
+                      trade: {
+                        side: order.side,
+                        stopPct: stopDistancePct(order.entry, order.stop),
+                        targetR: cfg.targetR,
+                        maxHoldHours: cfg.maxHoldHours,
+                      },
+                      market: { atrRank: percentileOfLast(atrSeries, EVENT_ATR_RANK_WINDOW), coinTrend1h: eventTrend1h(h1) },
+                    }),
+                  ),
+                  schema: EVENT_SCHEMA,
+                });
+                if (!res) decision = "ai_budget";
+                else {
+                  aiCalls++;
+                  aiToday++;
+                  ai = sanitizeEventVerdict(res.data);
+                  if (!ai) decision = "error";
+                  else if (ai.verdict !== "trade") decision = "ai_skip";
+                  else if (ai.probabilityPct < cfg.minProb) decision = "ai_low_prob";
+                }
+              }
+              if (decision === null) {
+                // Усі сита пройдено: паперова позиція за ринком.
+                const body: EventPositionBody = {
+                  v: 1,
+                  event: {
+                    kind: candidate.kind,
+                    source: candidate.source,
+                    announceType: candidate.announceType,
+                    at: iso(candidate.at),
+                    url: candidate.url,
+                    news: candidate.news ?? null,
+                  },
+                  reaction: {
+                    movePct: Number((move.ret * 100).toFixed(2)),
+                    moveSigma: Number(move.moveMult.toFixed(2)),
+                    volMult: Number(move.volMult.toFixed(2)),
+                    ageMin,
+                  },
+                  ai,
+                };
+                const inserted = await db
+                  .prepare(
+                    `INSERT INTO evt_positions (event_id, opened_at, symbol, side, entry, stop, target, atr_1h, max_hold_hours, body)
+                     VALUES (0, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+                  )
+                  .bind(iso(now), candidate.symbol, order.side, order.entry, order.stop, order.target, atr1h, cfg.maxHoldHours, JSON.stringify(body))
+                  .first<{ id: number }>();
+                positionId = inserted?.id ?? null;
+                decision = "traded";
+                opened++;
+              }
+            }
+          }
+        }
+      } catch (e) {
+        decision = "error";
+        errors.push(`${candidate.symbol}: ${String(e)}`.slice(0, 200));
+      }
+
+      const eventRow = await db
+        .prepare(
+          `INSERT OR IGNORE INTO evt_events (seen_at, event_at, kind, source, announce_type, news_id, symbol, url, hash, side,
+             age_min, move_pct, move_sigma, vol_mult, atr_1h, decision, ai_verdict, ai_probability, ai_reason, ai_note, position_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+        )
+        .bind(
+          iso(now),
+          iso(candidate.at),
+          candidate.kind,
+          candidate.source.slice(0, 40),
+          candidate.announceType,
+          candidate.newsId ?? null,
+          candidate.symbol,
+          candidate.url.slice(0, 500),
+          hash,
+          candidate.side,
+          ageMin,
+          move ? Number((move.ret * 100).toFixed(3)) : null,
+          move ? Number(move.moveMult.toFixed(2)) : null,
+          move ? Number(move.volMult.toFixed(2)) : null,
+          atr1h,
+          decision ?? "traded",
+          ai?.verdict ?? null,
+          ai?.probabilityPct ?? null,
+          ai?.reason ?? null,
+          ai?.note ?? null,
+          positionId,
+        )
+        .first<{ id: number }>();
+      if (positionId !== null && eventRow?.id) {
+        statements.push(db.prepare("UPDATE evt_positions SET event_id = ? WHERE id = ?").bind(eventRow.id, positionId));
+      }
+      seen.push({
+        symbol: candidate.symbol,
+        kind: candidate.kind,
+        source: candidate.source,
+        at: iso(candidate.at),
+        ageMin,
+        decision: decision ?? "traded",
+        side: candidate.side,
+        movePct: move ? Number((move.ret * 100).toFixed(2)) : null,
+        moveSigma: move ? Number(move.moveMult.toFixed(2)) : null,
+        volMult: move ? Number(move.volMult.toFixed(2)) : null,
+        aiVerdict: ai?.verdict ?? null,
+        aiProbability: ai?.probabilityPct ?? null,
+        aiReason: ai?.reason ?? null,
+        aiNote: ai?.note ?? null,
+      });
+    }
+
+    const left = pending.length - take.length;
+    if (left > 0 && !note) note = `${left} подій лишилось на наступний крок: за один запуск бот розглядає ${EVENT_PER_STEP}`;
+
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO evt_days (day, result_r, fee_r, trades, events, traded, open) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (day) DO UPDATE SET result_r = result_r + excluded.result_r, fee_r = fee_r + excluded.fee_r,
+             trades = trades + excluded.trades, events = events + excluded.events, traded = traded + excluded.traded,
+             open = excluded.open`,
+        )
+        .bind(iso(now).slice(0, 10), r3(cycleR), r3(cycleFee), closedTrades, seen.length, opened, open + opened),
+    );
+    if (statements.length) await db.batch(statements);
+
+    const detail: EventCycleDetail = {
+      bot: id,
+      events: seen,
+      queue: queue.length,
+      resolved,
+      opened,
+      open: open + opened,
+      resultR: r3(cycleR),
+      feeR: r3(cycleFee),
+      aiCalls,
+      note,
+      errors: errors.slice(0, 20),
+    };
+    await this.logRun("bot", started, detail, errors.length && !seen.length && !closedTrades ? errors.join("; ") : null, "crypto");
   }
 
   /**

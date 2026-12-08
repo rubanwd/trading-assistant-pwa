@@ -1,7 +1,12 @@
 import { Hono } from "hono";
-import type { ChannelCycleDetail, CounterCycleDetail, ReportBody, TubeCycleDetail } from "./engine";
+import type { ChannelCycleDetail, CounterCycleDetail, EventCycleDetail, ReportBody, TubeCycleDetail } from "./engine";
 import { checkAccess } from "./access";
 import { engineStub, type Env } from "./env";
+/**
+ * Розклад швидкого шляху бота подій. Має збігатися з wrangler.jsonc: за ним обробник scheduled
+ * відрізняє хвилинний Cron (лише pulse) від 30-хвилинного (повний цикл).
+ */
+const FAST_CRON = "*/2 * * * *";
 import { parseSubscription } from "./push";
 import { SETTINGS, validatePlaybook, validateSettings } from "../shared/settings";
 import { AGENTS, AI_KEYS, aiFromSettings, DEFAULT_AI, validateAi, type AgentConfig, type AiConfig, type ModelInfo } from "../shared/ai";
@@ -21,6 +26,8 @@ import {
   channelConfig,
   COUNTER_KEYS,
   counterConfig,
+  EVENT_KEYS,
+  eventConfig,
   isBotId,
   PROFILE_KEYS,
   profileConfig,
@@ -804,6 +811,141 @@ async function counterPage(db: D1Database, days: number | null) {
   };
 }
 
+// ── Event Driven ─────────────────────────────────────────────────────────────
+
+interface EventPositionRecord {
+  id: number;
+  event_id: number;
+  opened_at: string;
+  symbol: string;
+  side: "long" | "short";
+  entry: number;
+  stop: number;
+  target: number;
+  atr_1h: number;
+  max_hold_hours: number;
+  status: "open" | "target" | "stop" | "timeout";
+  closed_at: string | null;
+  exit_price: number | null;
+  result_r: number | null;
+  fee_r: number | null;
+  body: string;
+}
+
+interface EventRecord {
+  id: number;
+  seen_at: string;
+  event_at: string;
+  kind: "announce" | "news";
+  source: string;
+  announce_type: string | null;
+  news_id: number | null;
+  symbol: string;
+  url: string;
+  side: "long" | "short" | null;
+  age_min: number | null;
+  move_pct: number | null;
+  move_sigma: number | null;
+  vol_mult: number | null;
+  decision: string;
+  ai_verdict: string | null;
+  ai_probability: number | null;
+  ai_reason: string | null;
+  ai_note: string | null;
+  position_id: number | null;
+}
+
+/** Результат угоди бота подій після комісій, R. */
+const eventNetR = (r: Pick<EventPositionRecord, "result_r" | "fee_r">) =>
+  r.result_r === null ? null : Number((r.result_r - (r.fee_r ?? 0)).toFixed(3));
+
+/** Підсумок за період: R після комісій і скільки подій дійшло до угоди. */
+async function eventPeriod(db: D1Database, since: string) {
+  const r = await db
+    .prepare(
+      "SELECT COUNT(*) AS days, COALESCE(SUM(result_r), 0) AS result, COALESCE(SUM(fee_r), 0) AS fee, COALESCE(SUM(trades), 0) AS trades, COALESCE(SUM(events), 0) AS events, COALESCE(SUM(traded), 0) AS traded FROM evt_days WHERE day >= ?",
+    )
+    .bind(since)
+    .first<{ days: number; result: number; fee: number; trades: number; events: number; traded: number }>();
+  const days = r?.days ?? 0;
+  const trades = r?.trades ?? 0;
+  const net = (r?.result ?? 0) - (r?.fee ?? 0);
+  const r3 = (v: number) => Number(v.toFixed(3));
+  return {
+    days,
+    resultR: r3(r?.result ?? 0),
+    feeR: r3(r?.fee ?? 0),
+    netR: r3(net),
+    avgR: trades ? r3(net / trades) : null,
+    trades,
+    events: r?.events ?? 0,
+    traded: r?.traded ?? 0,
+    perDay: days ? Number((trades / days).toFixed(2)) : null,
+  };
+}
+
+/** Крива накопиченого R по днях. */
+async function eventCurve(db: D1Database, since: string) {
+  const rows = await db.prepare("SELECT day, result_r - fee_r AS net FROM evt_days WHERE day >= ? ORDER BY day").bind(since).all<{ day: string; net: number }>();
+  let sum = 0;
+  return rows.results.map((r) => ({ day: r.day, net: Number((sum += r.net).toFixed(3)) }));
+}
+
+/**
+ * Сторінка Event Driven: налаштування, останні кроки, події (зокрема відхилені — саме з них видно,
+ * чи працюють сита), позиції й підсумки за період.
+ */
+async function eventPage(db: D1Database, days: number | null) {
+  const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
+  const keys = [...Object.values(EVENT_KEYS), botEnabledKey("evt"), "evt_fast_pulse", "fee_maker_pct", "fee_taker_pct", "deposit_usd"];
+  const [values, cycles, period, curve, positions, events] = await Promise.all([
+    settingValues(db, keys),
+    botCycles<EventCycleDetail>(db, "evt", 24),
+    eventPeriod(db, since.slice(0, 10)),
+    eventCurve(db, since.slice(0, 10)),
+    db.prepare("SELECT * FROM evt_positions WHERE status = 'open' OR closed_at >= ? ORDER BY id DESC LIMIT 300").bind(since).all<EventPositionRecord>(),
+    db.prepare("SELECT * FROM evt_events WHERE seen_at >= ? ORDER BY id DESC LIMIT 300").bind(since).all<EventRecord>(),
+  ]);
+  const withNet = positions.results.map((r) => ({ ...r, body: JSON.parse(r.body) as unknown, net_r: eventNetR(r) }));
+  const open = withNet.filter((r) => r.status === "open");
+  const closed = withNet.filter((r) => r.status !== "open");
+  const rs = closed.map((r) => r.net_r ?? 0);
+  const byDecision = new Map<string, number>();
+  for (const e of events.results) byDecision.set(e.decision, (byDecision.get(e.decision) ?? 0) + 1);
+  return {
+    bot: BOTS.find((b) => b.id === "evt"),
+    enabled: values[botEnabledKey("evt")] !== "off",
+    fastPulse: values.evt_fast_pulse !== "off",
+    config: eventConfig(values),
+    fees: {
+      makerPct: typeof values.fee_maker_pct === "number" ? values.fee_maker_pct : 0.02,
+      takerPct: typeof values.fee_taker_pct === "number" ? values.fee_taker_pct : 0.05,
+    },
+    depositUsd: typeof values.deposit_usd === "number" ? values.deposit_usd : null,
+    from: since || null,
+    last: cycles[0] ?? null,
+    cycles: cycles.map((x) => ({ at: x.at, status: x.status, error: x.error, detail: x.detail })),
+    period,
+    curve,
+    open,
+    closed,
+    closedSummary: {
+      count: closed.length,
+      wins: rs.filter((r) => r > 0).length,
+      netR: Number(rs.reduce((sum, r) => sum + r, 0).toFixed(3)),
+      avgR: rs.length ? Number((rs.reduce((sum, r) => sum + r, 0) / rs.length).toFixed(3)) : null,
+      byStatus: (["target", "stop", "timeout"] as const).map((status) => ({
+        status,
+        count: closed.filter((r) => r.status === status).length,
+        netR: Number(closed.filter((r) => r.status === status).reduce((sum, r) => sum + (r.net_r ?? 0), 0).toFixed(3)),
+      })),
+    },
+    events: events.results,
+    /** Скільки подій зупинилось на кожному ситі: головна діагностика бота. */
+    byDecision: [...byDecision.entries()].map(([decision, count]) => ({ decision, count })).sort((a, b) => b.count - a.count),
+  };
+}
+
 /** Список ботів: назва, стан і підсумок за 30 днів. */
 app.get("/api/bots", async (c) => {
   const db = c.env.DB;
@@ -841,6 +983,22 @@ app.get("/api/bots", async (c) => {
             open: open ? { symbol: open.symbol, side: open.side, adds: open.adds, share: open.share, roiPct: price === null ? null : Number(counterRoiPct({ side: open.side, entry: open.entry, leverage: open.leverage }, price).toFixed(2)) } : null,
           },
           lastCycle: last ? { at: last.at, bias: null, chosen: last.detail.chosen, placed: last.detail.placed, open: last.detail.open, note: last.detail.note } : null,
+        };
+      }
+      if (b.id === "evt") {
+        const [period, open, cycles] = await Promise.all([
+          eventPeriod(db, since.slice(0, 10)),
+          db.prepare("SELECT symbol, side FROM evt_positions WHERE status = 'open' ORDER BY id").all<{ symbol: string; side: "long" | "short" }>(),
+          botCycles<EventCycleDetail>(db, b.id, 1),
+        ]);
+        const last = cycles[0] ?? null;
+        return {
+          ...b,
+          enabled: opts[botEnabledKey(b.id)] !== "off",
+          event: { ...period, open: open.results },
+          lastCycle: last
+            ? { at: last.at, bias: null, chosen: [...new Set(last.detail.events.map((e) => e.symbol))], placed: last.detail.opened, open: last.detail.open, note: last.detail.note }
+            : null,
         };
       }
       if (b.id === "carry") {
@@ -883,6 +1041,7 @@ app.get("/api/bots/:id", async (c) => {
   const db = c.env.DB;
   if (id === "carry") return c.json(await carryPage(db, days));
   if (id === "ctr") return c.json(await counterPage(db, days));
+  if (id === "evt") return c.json(await eventPage(db, days));
   if (id === "trend") return c.json(await trendPage(db, days));
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
   const channel = id === "c2010";
@@ -984,8 +1143,12 @@ app.notFound((c) => c.json({ error: "not found" }, 404));
 
 export default {
   fetch: app.fetch,
-  // Cron лише будить рушій; сам назовні не ходить.
-  async scheduled(_event, env, ctx) {
-    ctx.waitUntil(engineStub(env).tick());
+  /**
+   * Cron лише будить рушій; сам назовні не ходить. Розкладів два: хвилинний будить швидкий шлях
+   * бота подій (pulse: лише опитати оголошення й поставити крок у чергу), решта планує звичайний цикл.
+   */
+  async scheduled(event, env, ctx) {
+    const engine = engineStub(env);
+    ctx.waitUntil(event.cron === FAST_CRON ? engine.pulse() : engine.tick());
   },
 } satisfies ExportedHandler<Env>;

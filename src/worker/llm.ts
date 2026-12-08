@@ -7,7 +7,7 @@ import { callCost, type AgentConfig, type AgentId, type AiConfig, type Effort, t
 
 export const OPENROUTER = "https://openrouter.ai/api/v1";
 
-export type Pipeline = "news" | "morning_report" | "evening_report" | "analyst" | "skeptic" | "pick" | "weekly_review" | "test";
+export type Pipeline = "news" | "morning_report" | "evening_report" | "analyst" | "skeptic" | "pick" | "weekly_review" | "event" | "test";
 
 /** Який агент обслуговує конвеєр. */
 export const PIPELINE_AGENT: Record<Exclude<Pipeline, "test">, AgentId> = {
@@ -18,6 +18,7 @@ export const PIPELINE_AGENT: Record<Exclude<Pipeline, "test">, AgentId> = {
   skeptic: "skeptic",
   pick: "pick",
   weekly_review: "weekly",
+  event: "event",
 };
 
 export interface Usage {

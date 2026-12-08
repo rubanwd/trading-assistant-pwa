@@ -12,6 +12,7 @@ export type Outcome = "win" | "loss" | "open" | "pending" | "cancelled";
 /**
  * Слова для ордерів бота: лімітки в High Value Tube, стоп-ордери в High Value Breakout, ринкові входи в Channel 20/10.
  * У Volume Profile вид ордера залежить від налаштування (лімітки або стоп-ордери), тож там слова нейтральні.
+ * Бот подій входить за ринком одразу, ордерів у нього немає — лише позиції.
  */
 export const WORD: Record<BotMode, { one: string; many: string; gen: string; near: string; far: string; Many: string }> = {
   fade: { one: "лімітка", many: "лімітки", gen: "ліміток", near: "ближча лімітка", far: "дальня лімітка", Many: "Лімітки" },
@@ -21,6 +22,7 @@ export const WORD: Record<BotMode, { one: string; many: string; gen: string; nea
   carry: { one: "позиція", many: "позиції", gen: "позицій", near: "позиція", far: "позиція", Many: "Позиції" },
   profile: { one: "ордер", many: "ордери", gen: "ордерів", near: "ордер", far: "ордер", Many: "Ордери" },
   counter: { one: "лімітка", many: "лімітки", gen: "ліміток", near: "лімітка", far: "лімітка", Many: "Лімітки" },
+  event: { one: "позиція", many: "позиції", gen: "позицій", near: "позиція", far: "позиція", Many: "Позиції" },
 };
 
 /** Підсумок групи ордерів бота (як TubeGroup у рушії): R після комісій. */

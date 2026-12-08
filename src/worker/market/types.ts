@@ -1,8 +1,16 @@
-/** Таймфрейми, з якими працює рушій. */
-export const TIMEFRAMES = ["15m", "1h", "4h", "1d"] as const;
+/** Таймфрейми, які скан бере для кожної монети: з них складається знімок ознак. */
+export const SCAN_TIMEFRAMES = ["15m", "1h", "4h", "1d"] as const;
+export type ScanTimeframe = (typeof SCAN_TIMEFRAMES)[number];
+
+/**
+ * Усі таймфрейми, які вміє адаптер. 5m просить лише бот подій: на 15m реакцію на подію видно
+ * із запізненням до чверті години, а він має відповісти за хвилини. Скан 5m не бере.
+ */
+export const TIMEFRAMES = ["5m", ...SCAN_TIMEFRAMES] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
 
 export const TIMEFRAME_MS: Record<Timeframe, number> = {
+  "5m": 5 * 60_000,
   "15m": 15 * 60_000,
   "1h": 60 * 60_000,
   "4h": 4 * 60 * 60_000,

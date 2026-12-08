@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Candle, Timeframe } from "../worker/market/types";
-import { archiveUrl, mergeCandles, months, parseKlines, shiftMonth, unzipFirst } from "./data";
+import { archiveUrl, mergeCandles, months, parseKlines, shiftMonth, unzipFirst, type ArchiveTimeframe } from "./data";
 import type { SymbolCandles } from "./simulate";
 
 /** Стартовий список монет, як у міграції 0001. */
@@ -16,11 +16,11 @@ export const WATCHLIST = [
 ];
 
 /** Скільки місяців історії до початку потрібно, щоб набрати 498 свічок для індикаторів. */
-export const WARMUP: Record<Timeframe, number> = { "15m": 0, "1h": 1, "4h": 3, "1d": 17 };
+export const WARMUP: Record<Timeframe, number> = { "5m": 0, "15m": 0, "1h": 1, "4h": 3, "1d": 17 };
 
 export const ROOT = ".backtest";
 
-async function fetchMonth(symbol: string, tf: Timeframe, month: string, latest: string): Promise<Candle[]> {
+async function fetchMonth(symbol: string, tf: ArchiveTimeframe, month: string, latest: string): Promise<Candle[]> {
   const dir = join(ROOT, "cache", symbol, tf);
   const file = join(dir, `${month}.csv`);
   const missing = `${file}.missing`;
@@ -100,4 +100,40 @@ export async function loadSymbols(
     data.push({ symbol, ...series });
   }
   return data;
+}
+
+/**
+ * Свічки дрібного таймфрейму, якого немає в рушії (5m для бота подій): окремо від loadSymbols,
+ * бо Timeframe рушія їх не містить. Монети без даних за період у результат не потрапляють.
+ */
+export async function loadFine(
+  symbols: string[],
+  tf: ArchiveTimeframe,
+  from: string,
+  to: string,
+  log: (line: string) => void = () => {},
+  opts: { warmupMonths?: number; concurrency?: number } = {},
+): Promise<Map<string, Candle[]>> {
+  const monthList = months(shiftMonth(from, -(opts.warmupMonths ?? 1)), to);
+  const jobs = symbols.flatMap((symbol) => monthList.map((month) => ({ symbol, month })));
+  let done = 0;
+  log(`Завантаження свічок ${tf}: ${jobs.length} місячних файлів (кеш у ${ROOT}/cache)`);
+  const parts = await pool(
+    jobs.map((j) => async () => {
+      const candles = await fetchMonth(j.symbol, tf, j.month, to);
+      if (++done % 25 === 0 || done === jobs.length) log(`  ${done}/${jobs.length}`);
+      return { ...j, candles };
+    }),
+    opts.concurrency ?? 12,
+  );
+  const out = new Map<string, Candle[]>();
+  for (const symbol of symbols) {
+    const merged = mergeCandles(parts.filter((p) => p.symbol === symbol).map((p) => p.candles));
+    if (!merged.length) {
+      log(`  ${symbol}: немає свічок ${tf} за період, пропускаю`);
+      continue;
+    }
+    out.set(symbol, merged);
+  }
+  return out;
 }

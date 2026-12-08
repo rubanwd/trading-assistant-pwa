@@ -4,7 +4,7 @@
  * Спільне для рушія (виклики), API (перевірка) і застосунку (форма).
  */
 
-export const AGENT_IDS = ["news", "report", "analyst", "skeptic", "pick", "weekly"] as const;
+export const AGENT_IDS = ["news", "report", "analyst", "skeptic", "pick", "weekly", "event"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
 
 /** Рівні міркування OpenRouter. "default" означає не передавати параметр: модель вирішує сама. */
@@ -74,6 +74,18 @@ export const AGENTS: AgentSpec[] = [
     defaultMaxTokens: 4000,
     typicalTokens: { input: 5000, output: 600 },
     callsPerMonth: 1440,
+  },
+  {
+    id: "event",
+    name: "Підтвердження події",
+    role:
+      "Останнє слово бота подій: чи брати угоду на події, яку код уже визнав придатною, і яка ймовірність дійти до цілі. " +
+      "Заголовка не бачить — лише поля сортувальника, тип оголошення й числа реакції ціни. Викликається лише коли подія пройшла цінове підтвердження, тож рідко.",
+    defaultModel: "anthropic/claude-sonnet-5.5",
+    defaultEffort: "medium",
+    defaultMaxTokens: 4000,
+    typicalTokens: { input: 1200, output: 300 },
+    callsPerMonth: 60,
   },
   {
     id: "weekly",

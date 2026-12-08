@@ -4,6 +4,7 @@ import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
 import { CounterView } from "./CounterBot";
+import { EventView } from "./EventBot";
 import { ChannelView } from "./ChannelBot";
 import { ProfileView } from "./ProfileBot";
 import { TrendView } from "./TrendBot";
@@ -74,6 +75,8 @@ interface BotListItem extends BotInfo {
     open: { symbol: string; side: Side; adds: number; share: number; roiPct: number | null } | null;
   };
   trend?: { days: number; netPct: number; aprPct: number | null; exposure: number; weight: number; open: string[] };
+  /** Event Driven: облік у R, але з лічильником подій — угод у нього мало, а подій багато. */
+  event?: { days: number; netR: number; avgR: number | null; trades: number; events: number; traded: number; perDay: number | null; open: { symbol: string; side: Side }[] };
   lastCycle: { at: string; bias: Bias | null; chosen: string[]; placed: number; open: number; note: string | null } | null;
 }
 
@@ -196,7 +199,42 @@ function CounterCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
   );
 }
 
+/** Картка Event Driven: подій багато, угод мало, тож на картці видно обидва числа. */
+function EventCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+  const s = b.event!;
+  const last = b.lastCycle;
+  return (
+    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
+        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
+          {b.enabled ? "працює" : "вимкнено"}
+        </Pill>
+      </div>
+      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
+        <Stat
+          label="Позицій"
+          value={String(s.open.length)}
+          sub={s.open.map((o) => `${coin(o.symbol)} ${SIDE[o.side].icon}`).join(", ") || "капітал вільний"}
+        />
+        <Stat label="Подій · 30 дн" value={String(s.events)} sub={`в угоду ${s.traded}`} />
+        <Stat label="Результат" value={s.trades ? `${signed(s.netR)}R` : "—"} color={s.trades ? tone(s.netR) : undefined} sub={s.trades ? `${s.trades} угод, після комісій` : "угод ще немає"} />
+      </div>
+      {last && (
+        <span style={{ fontSize: 12, color: c.dim }}>
+          Останній крок {time(last.at)}: {last.chosen.map(coin).join(", ") || "без подій"}
+          {last.placed ? ` · відкрито ${last.placed}` : ""}
+          {last.note ? ` · ${last.note}` : ""}
+        </span>
+      )}
+      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
+    </button>
+  );
+}
+
 function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+  if (b.event) return <EventCard b={b} onOpen={onOpen} />;
   if (b.counter) return <CounterCard b={b} onOpen={onOpen} />;
   if (b.carry) return <CarryCard b={b} onOpen={onOpen} />;
   if (b.trend) return <TrendCard b={b} onOpen={onOpen} />;
@@ -233,7 +271,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
 }
 
 /** Розділ «Боти»: список ботів, а вибраний бот відкривається окремою сторінкою. Поки боти працюють лише з крипто. */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr"];
+const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "evt"];
 
 export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: string | null) => void }) {
   const desk = useDesk();
@@ -257,6 +295,7 @@ export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: s
   if (bot === "trend") return <TrendView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "vp") return <ProfileView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "ctr") return <CounterView key={bot} onBack={() => onOpen(null)} />;
+  if (bot === "evt") return <EventView key={bot} onBack={() => onOpen(null)} />;
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
   return (
     <>

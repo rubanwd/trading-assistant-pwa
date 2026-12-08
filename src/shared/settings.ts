@@ -9,6 +9,11 @@ import {
   COUNTER_KEYS,
   COUNTER_LIMITS,
   COUNTER_SIDES,
+  EVENT_DIRECTIONS,
+  EVENT_IMPACTS,
+  EVENT_KEYS,
+  EVENT_LIMITS,
+  EVENT_SIDES,
   PROFILE_ENTRY_MODES,
   PROFILE_KEYS,
   PROFILE_LIMITS,
@@ -233,6 +238,93 @@ function counterSettings(): SettingSpec[] {
   ];
 }
 
+/** Налаштування Event Driven. */
+function eventSettings(): SettingSpec[] {
+  const g = "Боти" as const;
+  const name = botInfo("evt").name;
+  const n = (field: keyof typeof EVENT_LIMITS) => num(EVENT_LIMITS[field].min, EVENT_LIMITS[field].max, EVENT_LIMITS[field].integer);
+  const oneOfList = (list: readonly string[]): Check => (v) => (list.includes(v as string) ? ok(v) : fail(list.join(", ")));
+  return [
+    {
+      key: botEnabledKey("evt"),
+      group: g,
+      label: name,
+      help:
+        "Паперова торгівля подіями: лістинги й делістинги з оголошень Bybit і новини високого впливу зі стрічок. " +
+        "Подія стає угодою лише тоді, коли ціна вже рухається в її бік на підвищеному обсязі і з цим згоден агент «Підтвердження події». " +
+        "Ордери на біржу не йдуть. Вимкнений бот нових позицій не відкриває, але відкриті веде до закриття. " +
+        "Стартово вимкнений: цінову частину перевірено бектестом, новинну й модельну — ні.",
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    {
+      key: "evt_fast_pulse",
+      group: g,
+      label: `${name}: швидкий Cron оголошень`,
+      help:
+        "Окремий Cron раз на 2 хвилини опитує оголошення Bybit (два запити) і, якщо є нове по монеті списку, одразу ставить крок бота. " +
+        "Вимкнути можна: бектест виграшу від швидкості не показав (вхід через 0 і через 60 хвилин дає майже те саме), " +
+        "і тоді оголошення розглядаються раз на годину разом із новинами.",
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    {
+      key: EVENT_KEYS.direction,
+      group: g,
+      label: `${name}: напрям угоди`,
+      help: "momentum — у бік руху, яким ринок відповів на подію. fade — проти нього; у бектесті це найгірші комбінації сітки, тож значення лишене лише як налаштування.",
+      kind: "enum",
+      options: [...EVENT_DIRECTIONS],
+      check: oneOfList(EVENT_DIRECTIONS),
+    },
+    {
+      key: EVENT_KEYS.sides,
+      group: g,
+      label: `${name}: сторони`,
+      help: "both — обидві. У бектесті лонги кращі (+0.103R проти +0.050R на угоду), але ділити боки на такому довірчому інтервалі було б підбором.",
+      kind: "enum",
+      options: [...EVENT_SIDES],
+      check: oneOfList(EVENT_SIDES),
+    },
+    {
+      key: EVENT_KEYS.minImpact,
+      group: g,
+      label: `${name}: найслабший вплив новини`,
+      help: "Рівень від сортувальника, з якого новина взагалі розглядається. Оголошення біржі цього порога не проходять: вони з першоджерела.",
+      kind: "enum",
+      options: [...EVENT_IMPACTS],
+      check: oneOfList(EVENT_IMPACTS),
+    },
+    {
+      key: EVENT_KEYS.requireAi,
+      group: g,
+      label: `${name}: потрібна згода моделі`,
+      help: "off робить бота суто кодовим: подію беруть пороги підтвердження без агента. on витрачає один виклик моделі на кожну подію, що дійшла до цього сита.",
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    { key: EVENT_KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за капіталізацією (CoinGecko) з контрактом на Bybit. Подію по монеті поза списком бот не торгує.", kind: "number", check: n("topN") },
+    { key: EVENT_KEYS.maxPositions, group: g, label: `${name}: позицій разом`, kind: "number", check: n("maxPositions") },
+    { key: EVENT_KEYS.minVolMult, group: g, label: `${name}: обсяг після події, разів до звичайного`, help: "Головне сито. У бектесті залежність монотонна й без вершини: 10× дає −0.014R на угоду, 20× +0.025R, 30× +0.037R, 50× +0.087R, але подій стає відповідно менше (2.8 / 1.2 / 0.6 / 0.19 на добу).", kind: "number", check: n("minVolMult") },
+    { key: EVENT_KEYS.minMoveMult, group: g, label: `${name}: рух після події, не менше типових`, help: "Рух від моменту події в типових рухах свічки для цієї монети, з поправкою на довжину відрізка.", kind: "number", check: n("minMoveMult") },
+    { key: EVENT_KEYS.maxMoveMult, group: g, label: `${name}: рух після події, не більше типових`, help: "Верхня межа дає більшу частину переваги: без неї бектест показує +0.025R і просадку 52R, з нею (10) +0.072R і просадку 20R. Найсильніші рухи частіше відкочуються. 0 знімає межу.", kind: "number", check: n("maxMoveMult") },
+    { key: EVENT_KEYS.minMovePct, group: g, label: `${name}: рух після події не менше, %`, help: "Нижня межа в абсолютних відсотках: відсікає шум на спокійних монетах, де типовий рух свічки дрібний.", kind: "number", check: n("minMovePct") },
+    { key: EVENT_KEYS.volWindow, group: g, label: `${name}: вікно порівняння, свічок 5m`, help: "З чим порівнюються обсяг і рух: 288 свічок — доба.", kind: "number", check: n("volWindow") },
+    { key: EVENT_KEYS.maxAgeMin, group: g, label: `${name}: подія не старша, хв`, help: "Подію, старшу за це, бот не торгує: пізній вхід купує вже відпрацьований рух.", kind: "number", check: n("maxAgeMin") },
+    { key: EVENT_KEYS.minRelevance, group: g, label: `${name}: релевантність новини не нижче`, help: "Оцінка сортувальника від 0 до 1. Оголошень біржі не стосується.", kind: "number", check: n("minRelevance") },
+    { key: EVENT_KEYS.minProb, group: g, label: `${name}: поріг імовірності моделі, %`, help: "Агент дає ймовірність, що позиція закриється в плюсі. Базова частота в бектесті — 50%, тож поріг вище 50% відхилятиме більшість подій.", kind: "number", check: n("minProb") },
+    { key: EVENT_KEYS.maxAiPerDay, group: g, label: `${name}: викликів моделі за добу не більше`, help: "Власний ліміт бота, окремо від місячної стелі витрат. 0 зупиняє виклики: події записуються з рішенням ai_budget.", kind: "number", check: n("maxAiPerDay") },
+    { key: EVENT_KEYS.stopAtr, group: g, label: `${name}: стоп за входом, ATR 1h`, help: "Подія сама собою розгойдує ціну, тож вузький стоп у бектесті виразно гірший за 3 ATR.", kind: "number", check: n("stopAtr") },
+    { key: EVENT_KEYS.minStopPct, group: g, label: `${name}: стоп не ближче, %`, kind: "number", check: n("minStopPct") },
+    { key: EVENT_KEYS.targetR, group: g, label: `${name}: тейк, R`, help: "Тейк беруть близько 11% угод: більшість закриває час, а не ціль.", kind: "number", check: n("targetR") },
+    { key: EVENT_KEYS.maxHoldHours, group: g, label: `${name}: найдовше тримати, год`, help: "Після цього позиція закривається за ринком. Медіана тримання в бектесті дорівнює цьому значенню: саме час і закриває більшість позицій.", kind: "number", check: n("maxHoldHours") },
+    { key: EVENT_KEYS.cooldownHours, group: g, label: `${name}: пауза для монети після угоди, год`, help: "Скільки бот не бере нових подій по тій самій монеті, щоб одна історія не стала кількома однаковими ставками.", kind: "number", check: n("cooldownHours") },
+  ];
+}
+
 /** Налаштування Funding Carry. */
 function carrySettings(): SettingSpec[] {
   const g = "Боти" as const;
@@ -359,6 +451,7 @@ export const SETTINGS: SettingSpec[] = [
   ...trendSettings(),
   ...profileSettings(),
   ...counterSettings(),
+  ...eventSettings(),
   { key: "signal_cooldown_hours", group: "Сигнали", label: "Пауза для того самого сетапу по монеті, год", kind: "number", check: num(0, 72) },
   { key: "macro_blackout_hours", group: "Сигнали", label: "Без нових сигналів до макроподії, год", kind: "number", check: num(0, 24) },
   {

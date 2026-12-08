@@ -1,5 +1,5 @@
 import { CRYPTO_LEADER } from "../shared/desk";
-import { TIMEFRAMES, type Candle, type Funding, type MarketData, type Timeframe } from "./market/types";
+import { SCAN_TIMEFRAMES, type Candle, type Funding, type MarketData, type ScanTimeframe } from "./market/types";
 import { marketRegime, type MarketRegime } from "./regime";
 import { buildSnapshot, type Snapshot } from "./snapshot";
 
@@ -60,13 +60,13 @@ export async function scanChunk(market: MarketData, symbols: string[], now: numb
     let oiError: string | null = null;
     try {
       const [series, openInterest] = await Promise.all([
-        Promise.all(TIMEFRAMES.map((tf) => market.candles(symbol, tf, CANDLE_LIMIT))),
+        Promise.all(SCAN_TIMEFRAMES.map((tf) => market.candles(symbol, tf, CANDLE_LIMIT))),
         market.openInterest(symbol, OI_POINTS).catch((e) => {
           oiError = `відкритий інтерес: ${String(e)}`;
           return null;
         }),
       ]);
-      const candles = Object.fromEntries(TIMEFRAMES.map((tf, i) => [tf, series[i]!])) as Record<Timeframe, Candle[]>;
+      const candles = Object.fromEntries(SCAN_TIMEFRAMES.map((tf, i) => [tf, series[i]!])) as Record<ScanTimeframe, Candle[]>;
       const snapshot = buildSnapshot({ symbol, now, candles, funding: funding.get(symbol) ?? null, openInterest });
       if (oiError) errors.push({ symbol, message: oiError });
       return snapshot;

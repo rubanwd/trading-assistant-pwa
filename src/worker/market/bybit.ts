@@ -11,7 +11,7 @@ import {
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-const INTERVAL: Record<Timeframe, string> = { "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
+const INTERVAL: Record<Timeframe, string> = { "5m": "5", "15m": "15", "1h": "60", "4h": "240", "1d": "D" };
 
 /** Bybit: «Too many visits. Exceeded the API Rate Limit.» */
 const RATE_LIMITED = 10006;

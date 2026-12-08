@@ -1,5 +1,5 @@
 import { atr, ema, last, levels, percentileOfLast, rsi, sma, type Levels } from "./indicators";
-import type { Candle, Funding, OpenInterestPoint, Timeframe } from "./market/types";
+import type { Candle, Funding, OpenInterestPoint, ScanTimeframe } from "./market/types";
 import { trend, volatility, type SymbolRegime } from "./regime";
 
 export const SNAPSHOT_VERSION = 1;
@@ -29,7 +29,7 @@ export interface Snapshot {
   /** Час розрахунку, ISO UTC. */
   ts: string;
   price: number;
-  tf: Record<Timeframe, TimeframeFeatures>;
+  tf: Record<ScanTimeframe, TimeframeFeatures>;
   /** Рівні за розворотними точками 1h і 4h. */
   levels: { "1h": SnapshotLevels; "4h": SnapshotLevels };
   funding: { rate: number; markPrice: number; nextFundingAt: string } | null;
@@ -55,7 +55,7 @@ export interface SnapshotLevels {
 export interface SnapshotInput {
   symbol: string;
   now: number;
-  candles: Record<Timeframe, Candle[]>;
+  candles: Record<ScanTimeframe, Candle[]>;
   funding: Funding | null;
   openInterest: OpenInterestPoint[] | null;
 }

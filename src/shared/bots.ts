@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "evt"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -21,9 +21,10 @@ export const isTubeBot = (v: unknown): v is TubeBotId => typeof v === "string" &
  * carry — спот у лонг і шорт контракту на той самий обсяг, дохід — фандинг (Funding Carry);
  * trend — лонг монет вище денної середньої з частками за волатильністю (Trend Basket);
  * profile — рівні з горизонтального профілю обсягу: краї зони вартості й POC (Volume Profile);
- * counter — лімітки проти тренду на рівнях обсягу, одна позиція з плечем, добір на просадці (Counter Trend).
+ * counter — лімітки проти тренду на рівнях обсягу, одна позиція з плечем, добір на просадці (Counter Trend);
+ * event — подія з надійного джерела плюс цінове підтвердження плюс згода моделі (Event Driven).
  */
-export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile" | "counter";
+export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile" | "counter" | "event";
 
 export interface BotInfo {
   id: BotId;
@@ -84,6 +85,14 @@ export const BOTS: BotInfo[] = [
     mode: "counter",
     summary:
       "Капітал ділиться на 4 частини. Щогодини 4 найрухливіші монети з топ-50 отримують по лімітці проти тренду — на рівні, де наторгували найбільше обсягу. Стартово бот бере лише лонги: купує падіння, а ривки вгору не продає. Перша лімітка, що виконалась, скасовує решту: позиція одна, з плечем, тейк 10% і стоп 25% від суми позиції. На просадці бот один раз добирає, щоб вийти майже в нуль; у плюсі виходить за ринком через добу.",
+  },
+  {
+    id: "evt",
+    name: "Event Driven",
+    desk: "crypto",
+    mode: "event",
+    summary:
+      "Торгує подіями: лістинги й делістинги з оголошень самої Bybit (окремий Cron опитує їх раз на 2 хвилини) і новини високого впливу зі стрічок. Напрям лістингу й делістингу задає тип оголошення, напрям новини — її тон від сортувальника. Жодна подія не стає угодою без цінового підтвердження: ринок має вже рухатись у той самий бік на підвищеному обсязі. Останнє слово — за агентом «Підтвердження події». Вхід за ринком, стоп від ATR 1h, тейк у R.",
   },
 ];
 
@@ -184,7 +193,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", evt: "evt" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -675,5 +684,173 @@ export function counterConfig(values: Record<string, unknown>): CounterConfig {
   out.pickN = Math.min(out.pickN, out.parts);
   out.maxAdds = Math.min(out.maxAdds, out.parts - 1);
   out.maxEntryAtr = Math.max(out.maxEntryAtr, out.minEntryAtr);
+  return out;
+}
+
+// ── Event Driven ────────────────────────────────────────────────────────────
+
+/** Боки, які бот подій може брати: ті самі значення, що й у Counter Trend. */
+export const EVENT_SIDES = COUNTER_SIDES;
+export type EventSides = CounterSides;
+
+/** Напрям угоди щодо руху, яким ринок відповів на подію. */
+export const EVENT_DIRECTIONS = ["momentum", "fade"] as const;
+export type EventDirection = (typeof EVENT_DIRECTIONS)[number];
+
+/** Найменший рівень впливу новини (поле сортувальника), з якого бот її розглядає. */
+export const EVENT_IMPACTS = ["high", "medium", "low"] as const;
+export type EventImpact = (typeof EVENT_IMPACTS)[number];
+
+/**
+ * Event Driven: подія з надійного джерела плюс цінове підтвердження плюс згода моделі.
+ * Поля до `sides` включно потрібні й чистим функціям (EventRules у src/worker/bots/event.ts),
+ * решта стосується лише живого бота: свіжість події, пороги сортувальника й моделі.
+ */
+export interface EventConfig {
+  /** Скільки монет з найбільшою капіталізацією бот стежить (подія поза списком ігнорується). */
+  topN: number;
+  /** Скільки позицій бот тримає разом. */
+  maxPositions: number;
+  /** Скільки свічок 5m іде в основу порівняння обсягу й руху (288 = доба). */
+  volWindow: number;
+  /** Обсяг після події, разів до середнього у вікні. */
+  minVolMult: number;
+  /** Рух після події, разів до типового руху у вікні (з поправкою на довжину відрізка). */
+  minMoveMult: number;
+  /** Верхня межа того самого руху; 0 — без межі. Рух понад неї бот пропускає як уже відпрацьований. */
+  maxMoveMult: number;
+  /** Нижня межа руху в абсолютних відсотках: відсікає шум на спокійних монетах. */
+  minMovePct: number;
+  /** Стоп за входом, ATR(14) 1h. */
+  stopAtr: number;
+  /** Стоп не ближче, % від входу. */
+  minStopPct: number;
+  /** Тейк, R. */
+  targetR: number;
+  /** Найдовше тримати позицію, год. */
+  maxHoldHours: number;
+  /** Пауза для тієї самої монети після події, год. */
+  cooldownHours: number;
+  /** momentum — у бік руху на подію, fade — проти нього. */
+  direction: EventDirection;
+  /** Які боки бот бере. */
+  sides: EventSides;
+  /** Подія старша за це в угоду не йде, хв: пізній вхід купує вже відпрацьований рух. */
+  maxAgeMin: number;
+  /** Найменша релевантність новини від сортувальника, 0..1. Оголошення біржі порога не проходять — вони з першоджерела. */
+  minRelevance: number;
+  /** Найменший рівень впливу новини. */
+  minImpact: EventImpact;
+  /** Чи потрібна згода агента `event`. off робить бота суто кодовим. */
+  requireAi: boolean;
+  /** Поріг імовірності від агента, %. */
+  minProb: number;
+  /** Скільки викликів моделі бот може зробити за добу: стеля витрат спільна з усім конвеєром. */
+  maxAiPerDay: number;
+}
+
+/**
+ * Стартові значення — з бектесту цінового відпечатка події (npm run backtest:event, 2023-11 — 2026-10,
+ * 30 монет, 990 угод): +0.072R на угоду після комісій, 95% ДІ 0.010…0.130, просадка 20R, 0.9 події на добу;
+ * навчання +0.066R, тест +0.082R. Самої новини бектест не міряє — історичного архіву заголовків немає, —
+ * тож це межа можливого для геометрії входу, а новина й модель можуть лише відсіяти частину подій.
+ *
+ * Звідки саме ці числа:
+ *   minVolMult 20 — обсяг після події проти звичайного. Залежність монотонна й не має вершини на сітці:
+ *     10× дає −0.014R, 20× +0.025R, 30× +0.037R, 50× +0.087R. Узято 20×, бо далі подій стає надто мало
+ *     (0.6 і 0.19 на добу), а живий бот і без того обмежений самими подіями, не порогом.
+ *   maxMoveMult 10 — верхня межа руху, і саме вона дає більшу частину переваги: без неї +0.025R і просадка 52R,
+ *     з нею +0.072R і просадка 20R. Помірний рух продовжується, найсильніший частіше відкочується
+ *     (до 5σ +0.097R, понад 10σ ≈ 0). Значення — плато: 7σ дає +0.083R на 578 угодах, 15σ +0.038R.
+ *   stopAtr 3 і targetR 2 — із сітки; стоп вужчий за 3 ATR різко гірший, бо подія сама собою розгойдує ціну.
+ *   maxHoldHours 12 — медіана тримання теж 12 год: більшість позицій закриває саме час, а не тейк (643 з 990).
+ *   direction momentum — fade перевірено й відкинуто: усі найгірші комбінації сітки саме проти руху.
+ *   sides both — лонги кращі (+0.103R проти +0.050R), але ділити боки на такому ДІ було б підбором.
+ * Затримка входу в межах години майже нічого не змінює (0 хв +0.051R, 15 хв +0.072R, 60 хв +0.022R,
+ * без монотонності), тож швидкий шлях виправданий лише оголошеннями, яких бектест не бачить.
+ */
+export const EVENT_DEFAULTS: EventConfig = {
+  topN: 30,
+  maxPositions: 3,
+  volWindow: 288,
+  minVolMult: 20,
+  minMoveMult: 3,
+  maxMoveMult: 10,
+  minMovePct: 1,
+  stopAtr: 3,
+  minStopPct: 1,
+  targetR: 2,
+  maxHoldHours: 12,
+  cooldownHours: 12,
+  direction: "momentum",
+  sides: "both",
+  maxAgeMin: 30,
+  minRelevance: 0.7,
+  minImpact: "high",
+  requireAi: true,
+  minProb: 45,
+  maxAiPerDay: 20,
+};
+
+/** Числові поля: `direction`, `sides`, `minImpact` і `requireAi` перевіряються окремо. */
+type EventNumeric = Exclude<keyof EventConfig, "direction" | "sides" | "minImpact" | "requireAi">;
+
+export const EVENT_LIMITS: Record<EventNumeric, { min: number; max: number; integer?: boolean }> = {
+  topN: { min: 5, max: 100, integer: true },
+  maxPositions: { min: 1, max: 10, integer: true },
+  volWindow: { min: 24, max: 2016, integer: true },
+  minVolMult: { min: 1, max: 100 },
+  minMoveMult: { min: 1, max: 30 },
+  maxMoveMult: { min: 0, max: 60 },
+  minMovePct: { min: 0, max: 20 },
+  stopAtr: { min: 0.25, max: 8 },
+  minStopPct: { min: 0, max: 10 },
+  targetR: { min: 0.5, max: 10 },
+  maxHoldHours: { min: 1, max: 168 },
+  cooldownHours: { min: 0, max: 168 },
+  maxAgeMin: { min: 1, max: 1440, integer: true },
+  minRelevance: { min: 0, max: 1 },
+  minProb: { min: 0, max: 100 },
+  maxAiPerDay: { min: 0, max: 200, integer: true },
+};
+
+export const EVENT_KEYS: Record<keyof EventConfig, string> = {
+  topN: "evt_top_n",
+  maxPositions: "evt_max_positions",
+  volWindow: "evt_vol_window",
+  minVolMult: "evt_min_vol_mult",
+  minMoveMult: "evt_min_move_mult",
+  maxMoveMult: "evt_max_move_mult",
+  minMovePct: "evt_min_move_pct",
+  stopAtr: "evt_stop_atr",
+  minStopPct: "evt_min_stop_pct",
+  targetR: "evt_target_r",
+  maxHoldHours: "evt_max_hold_hours",
+  cooldownHours: "evt_cooldown_hours",
+  direction: "evt_direction",
+  sides: "evt_sides",
+  maxAgeMin: "evt_max_age_min",
+  minRelevance: "evt_min_relevance",
+  minImpact: "evt_min_impact",
+  requireAi: "evt_require_ai",
+  minProb: "evt_min_prob",
+  maxAiPerDay: "evt_max_ai_per_day",
+};
+
+/** Налаштування Event Driven з таблиці settings; непридатне значення замінюється стартовим. */
+export function eventConfig(values: Record<string, unknown>): EventConfig {
+  const out = { ...EVENT_DEFAULTS };
+  for (const [field, l] of Object.entries(EVENT_LIMITS) as [EventNumeric, (typeof EVENT_LIMITS)[EventNumeric]][]) {
+    const v = values[EVENT_KEYS[field]];
+    if (typeof v === "number" && Number.isFinite(v) && v >= l.min && v <= l.max && (!l.integer || Number.isInteger(v))) out[field] = v;
+  }
+  const direction = values[EVENT_KEYS.direction];
+  if (typeof direction === "string" && (EVENT_DIRECTIONS as readonly string[]).includes(direction)) out.direction = direction as EventDirection;
+  const sides = values[EVENT_KEYS.sides];
+  if (typeof sides === "string" && (EVENT_SIDES as readonly string[]).includes(sides)) out.sides = sides as EventSides;
+  const impact = values[EVENT_KEYS.minImpact];
+  if (typeof impact === "string" && (EVENT_IMPACTS as readonly string[]).includes(impact)) out.minImpact = impact as EventImpact;
+  const requireAi = values[EVENT_KEYS.requireAi];
+  if (requireAi === "on" || requireAi === "off") out.requireAi = requireAi === "on";
   return out;
 }
