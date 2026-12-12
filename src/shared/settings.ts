@@ -13,6 +13,8 @@ import {
   EVENT_IMPACTS,
   EVENT_KEYS,
   EVENT_LIMITS,
+  SPIKE_KEYS,
+  SPIKE_LIMITS,
   EVENT_SIDES,
   PROFILE_ENTRY_MODES,
   PROFILE_KEYS,
@@ -235,6 +237,73 @@ function counterSettings(): SettingSpec[] {
     { key: COUNTER_KEYS.minEntryAtr, group: g, label: `${name}: лімітка не ближче, ATR 1h`, help: "Ближча лімітка виконається одразу, як ринковий ордер, і корекції не дочекається.", kind: "number", check: n("minEntryAtr") },
     { key: COUNTER_KEYS.maxEntryAtr, group: g, label: `${name}: лімітка не далі, ATR 1h`, help: "Лімітка живе годину: далі ціна до неї не дійде.", kind: "number", check: n("maxEntryAtr") },
     { key: COUNTER_KEYS.trendFactor, group: g, label: `${name}: наскільки тренд відсуває лімітку`, help: "До мінімальної відстані додається (відхилення ціни від EMA20 1h в ATR) × це число: у сильному русі лімітка стоїть далі. 0 — відстань не залежить від тренду.", kind: "number", check: n("trendFactor") },
+  ];
+}
+
+/** Налаштування Volume Spike. */
+function spikeSettings(): SettingSpec[] {
+  const g = "Боти" as const;
+  const name = botInfo("spk").name;
+  const n = (field: keyof typeof SPIKE_LIMITS) => num(SPIKE_LIMITS[field].min, SPIKE_LIMITS[field].max, SPIKE_LIMITS[field].integer);
+  const oneOfList = (list: readonly string[]): Check => (v) => (list.includes(v as string) ? ok(v) : fail(list.join(", ")));
+  return [
+    {
+      key: botEnabledKey("spk"),
+      group: g,
+      label: name,
+      help:
+        "Паперова торгівля стрибками обсягу: бот щопівгодини перебирає весь свій список монет і шукає свічку 5m, де обсяг у 20 разів вище звичайного. " +
+        "Новин він не читає взагалі — такий стрибок сам собою означає, що хтось уже торгує подію. Моделі в ньому немає, рахує лише код. " +
+        "Ордери на біржу не йдуть. Вимкнений бот нових позицій не відкриває, але відкриті веде до закриття.",
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    {
+      key: SPIKE_KEYS.direction,
+      group: g,
+      label: `${name}: напрям угоди`,
+      help: "momentum — у бік стрибка. fade — проти нього; у бектесті це найгірші комбінації сітки.",
+      kind: "enum",
+      options: [...EVENT_DIRECTIONS],
+      check: oneOfList(EVENT_DIRECTIONS),
+    },
+    {
+      key: SPIKE_KEYS.sides,
+      group: g,
+      label: `${name}: сторони`,
+      help:
+        "both — обидві. Боки тут нестабільні: з порогом обігу лонги кращі (+0.052R проти +0.021R), без нього навпаки (шорти +0.029R проти −0.028R), " +
+        "тож ділити їх було б підбором.",
+      kind: "enum",
+      options: [...EVENT_SIDES],
+      check: oneOfList(EVENT_SIDES),
+    },
+    {
+      key: SPIKE_KEYS.minTurnoverM,
+      group: g,
+      label: `${name}: обіг монети за добу, не менше, млн USDT`,
+      help:
+        "Головне сито бота й єдине, що відділяє його перевагу від нуля. Бектест: без порога 2.65 угоди на добу й +0.001R на угоду (тест −0.014R), " +
+        "≥ 50 млн — 1.35 угоди й +0.034R (тест +0.011R), ≥ 100 млн — 0.94 і +0.033R, ≥ 250 млн — 0.45 і +0.086R (тест +0.031R). " +
+        "Тобто частоту тут можна купити лише перевагою. 0 знімає поріг.",
+      kind: "number",
+      check: n("minTurnoverM"),
+    },
+    { key: SPIKE_KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за капіталізацією (CoinGecko) з контрактом на Bybit. Весь список сканується щоцикла, тож це головна ціна бота в запитах.", kind: "number", check: n("topN") },
+    { key: SPIKE_KEYS.chunk, group: g, label: `${name}: монет на крок циклу`, help: "Кожен запуск будильника має власні ліміти (50 зовнішніх запитів, 10 мс процесора), тож список ділиться на порції. Більше — менше кроків, але більший ризик упертись у ліміт.", kind: "number", check: n("chunk") },
+    { key: SPIKE_KEYS.maxPositions, group: g, label: `${name}: позицій разом`, help: "Частоти майже не додає: з 4 до 8 місць бектест дає 2.65 → 3.18 угоди на добу, але просадка росте з 45R до 68R.", kind: "number", check: n("maxPositions") },
+    { key: SPIKE_KEYS.minVolMult, group: g, label: `${name}: обсяг свічки, разів до звичайного`, help: "Поріг, на якому бот перевірявся. Сітка (48 комбінацій обсягу й руху) на широкому списку дає мінус на тестовому році в усіх варіантах, тож послаблення порога частоту дає, а перевагу — ні.", kind: "number", check: n("minVolMult") },
+    { key: SPIKE_KEYS.minMoveMult, group: g, label: `${name}: рух свічки, не менше типових`, help: "Рух свічки стрибка в типових рухах свічки для цієї монети.", kind: "number", check: n("minMoveMult") },
+    { key: SPIKE_KEYS.maxMoveMult, group: g, label: `${name}: рух свічки, не більше типових`, help: "Верхня межа: найсильніші рухи частіше відкочуються. 0 знімає межу.", kind: "number", check: n("maxMoveMult") },
+    { key: SPIKE_KEYS.minMovePct, group: g, label: `${name}: рух свічки не менше, %`, help: "Нижня межа в абсолютних відсотках: відсікає шум на спокійних монетах.", kind: "number", check: n("minMovePct") },
+    { key: SPIKE_KEYS.volWindow, group: g, label: `${name}: вікно порівняння, свічок 5m`, help: "З чим порівнюються обсяг і рух і за який час рахується обіг: 288 свічок — доба.", kind: "number", check: n("volWindow") },
+    { key: SPIKE_KEYS.maxAgeMin, group: g, label: `${name}: стрибок не старший, хв`, help: "Цикл ходить раз на півгодини, тож вікно має бути довше за цикл, інакше стрибок між циклами губиться.", kind: "number", check: n("maxAgeMin") },
+    { key: SPIKE_KEYS.stopAtr, group: g, label: `${name}: стоп за входом, ATR 1h`, kind: "number", check: n("stopAtr") },
+    { key: SPIKE_KEYS.minStopPct, group: g, label: `${name}: стоп не ближче, %`, kind: "number", check: n("minStopPct") },
+    { key: SPIKE_KEYS.targetR, group: g, label: `${name}: тейк, R`, help: "Тейк беруть лише 11% угод: більшість закриває час.", kind: "number", check: n("targetR") },
+    { key: SPIKE_KEYS.maxHoldHours, group: g, label: `${name}: найдовше тримати, год`, help: "Саме час і закриває більшість позицій: медіана тримання в бектесті дорівнює цьому значенню.", kind: "number", check: n("maxHoldHours") },
+    { key: SPIKE_KEYS.cooldownHours, group: g, label: `${name}: пауза для монети після угоди, год`, help: "Частоти не додає: з 12 годин до 1 бектест дає 2.65 → 2.77 угоди на добу — стрибки по одній монеті рідко йдуть поспіль.", kind: "number", check: n("cooldownHours") },
   ];
 }
 
@@ -461,6 +530,7 @@ export const SETTINGS: SettingSpec[] = [
   ...profileSettings(),
   ...counterSettings(),
   ...eventSettings(),
+  ...spikeSettings(),
   { key: "signal_cooldown_hours", group: "Сигнали", label: "Пауза для того самого сетапу по монеті, год", kind: "number", check: num(0, 72) },
   { key: "macro_blackout_hours", group: "Сигнали", label: "Без нових сигналів до макроподії, год", kind: "number", check: num(0, 24) },
   {

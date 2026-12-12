@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { ChannelCycleDetail, CounterCycleDetail, EventCycleDetail, ReportBody, TubeCycleDetail } from "./engine";
+import type { ChannelCycleDetail, CounterCycleDetail, EventCycleDetail, ReportBody, SpikeCycleDetail, TubeCycleDetail } from "./engine";
 import { checkAccess } from "./access";
 import { engineStub, type Env } from "./env";
 /**
@@ -31,6 +31,8 @@ import {
   isBotId,
   PROFILE_KEYS,
   profileConfig,
+  SPIKE_KEYS,
+  spikeConfig,
   TREND_KEYS,
   trendConfig,
   tubeConfig,
@@ -954,6 +956,130 @@ async function eventPage(db: D1Database, days: number | null) {
   };
 }
 
+
+interface SpikePositionRecord {
+  id: number;
+  opened_at: string;
+  symbol: string;
+  side: "long" | "short";
+  entry: number;
+  stop: number;
+  target: number;
+  atr_1h: number;
+  max_hold_hours: number;
+  status: "open" | "target" | "stop" | "timeout";
+  closed_at: string | null;
+  exit_price: number | null;
+  result_r: number | null;
+  fee_r: number | null;
+  body: string;
+}
+
+interface SpikeRecord {
+  id: number;
+  seen_at: string;
+  spike_at: string;
+  symbol: string;
+  side: "long" | "short" | null;
+  age_min: number | null;
+  move_pct: number | null;
+  move_sigma: number | null;
+  vol_mult: number | null;
+  turnover_m: number | null;
+  decision: string;
+  position_id: number | null;
+}
+
+/** Результат угоди бота стрибків після комісій, R. */
+const spikeNetR = (r: Pick<SpikePositionRecord, "result_r" | "fee_r">) =>
+  r.result_r === null ? null : Number((r.result_r - (r.fee_r ?? 0)).toFixed(3));
+
+/** Підсумок за період: R після комісій і скільки стрибків дійшло до угоди. */
+async function spikePeriod(db: D1Database, since: string) {
+  const r = await db
+    .prepare(
+      "SELECT COUNT(*) AS days, COALESCE(SUM(result_r), 0) AS result, COALESCE(SUM(fee_r), 0) AS fee, COALESCE(SUM(trades), 0) AS trades, COALESCE(SUM(spikes), 0) AS spikes, COALESCE(SUM(traded), 0) AS traded FROM spk_days WHERE day >= ?",
+    )
+    .bind(since)
+    .first<{ days: number; result: number; fee: number; trades: number; spikes: number; traded: number }>();
+  const days = r?.days ?? 0;
+  const trades = r?.trades ?? 0;
+  const net = (r?.result ?? 0) - (r?.fee ?? 0);
+  const r3 = (v: number) => Number(v.toFixed(3));
+  return {
+    days,
+    resultR: r3(r?.result ?? 0),
+    feeR: r3(r?.fee ?? 0),
+    netR: r3(net),
+    avgR: trades ? r3(net / trades) : null,
+    trades,
+    spikes: r?.spikes ?? 0,
+    traded: r?.traded ?? 0,
+    perDay: days ? Number((trades / days).toFixed(2)) : null,
+  };
+}
+
+/** Крива накопиченого R по днях. */
+async function spikeCurve(db: D1Database, since: string) {
+  const rows = await db.prepare("SELECT day, result_r - fee_r AS net FROM spk_days WHERE day >= ? ORDER BY day").bind(since).all<{ day: string; net: number }>();
+  let sum = 0;
+  return rows.results.map((r) => ({ day: r.day, net: Number((sum += r.net).toFixed(3)) }));
+}
+
+/**
+ * Сторінка Volume Spike: налаштування, останні кроки, стрибки (зокрема відхилені — з них видно, чому
+ * угод менше, ніж стрибків), позиції й підсумки за період.
+ */
+async function spikePage(db: D1Database, days: number | null) {
+  const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
+  const keys = [...Object.values(SPIKE_KEYS), botEnabledKey("spk"), "fee_maker_pct", "fee_taker_pct", "deposit_usd"];
+  const [values, cycles, period, curve, positions, spikes] = await Promise.all([
+    settingValues(db, keys),
+    botCycles<SpikeCycleDetail>(db, "spk", 24),
+    spikePeriod(db, since.slice(0, 10)),
+    spikeCurve(db, since.slice(0, 10)),
+    db.prepare("SELECT * FROM spk_positions WHERE status = 'open' OR closed_at >= ? ORDER BY id DESC LIMIT 300").bind(since).all<SpikePositionRecord>(),
+    db.prepare("SELECT * FROM spk_spikes WHERE seen_at >= ? ORDER BY id DESC LIMIT 300").bind(since).all<SpikeRecord>(),
+  ]);
+  const withNet = positions.results.map((r) => ({ ...r, body: JSON.parse(r.body) as unknown, net_r: spikeNetR(r) }));
+  const open = withNet.filter((r) => r.status === "open");
+  const closed = withNet.filter((r) => r.status !== "open");
+  const rs = closed.map((r) => r.net_r ?? 0);
+  const byDecision = new Map<string, number>();
+  for (const e of spikes.results) byDecision.set(e.decision, (byDecision.get(e.decision) ?? 0) + 1);
+  return {
+    bot: BOTS.find((b) => b.id === "spk"),
+    enabled: values[botEnabledKey("spk")] !== "off",
+    config: spikeConfig(values),
+    fees: {
+      makerPct: typeof values.fee_maker_pct === "number" ? values.fee_maker_pct : 0.02,
+      takerPct: typeof values.fee_taker_pct === "number" ? values.fee_taker_pct : 0.05,
+    },
+    depositUsd: typeof values.deposit_usd === "number" ? values.deposit_usd : null,
+    from: since || null,
+    last: cycles[0] ?? null,
+    cycles: cycles.map((x) => ({ at: x.at, status: x.status, error: x.error, detail: x.detail })),
+    period,
+    curve,
+    open,
+    closed,
+    closedSummary: {
+      count: closed.length,
+      wins: rs.filter((r) => r > 0).length,
+      netR: Number(rs.reduce((sum, r) => sum + r, 0).toFixed(3)),
+      avgR: rs.length ? Number((rs.reduce((sum, r) => sum + r, 0) / rs.length).toFixed(3)) : null,
+      byStatus: (["target", "stop", "timeout"] as const).map((status) => ({
+        status,
+        count: closed.filter((r) => r.status === status).length,
+        netR: Number(closed.filter((r) => r.status === status).reduce((sum, r) => sum + (r.net_r ?? 0), 0).toFixed(3)),
+      })),
+    },
+    spikes: spikes.results,
+    /** Скільки стрибків зупинилось на кожному ситі: головна діагностика бота. */
+    byDecision: [...byDecision.entries()].map(([decision, count]) => ({ decision, count })).sort((a, b) => b.count - a.count),
+  };
+}
+
 /** Список ботів: назва, стан і підсумок за 30 днів. */
 app.get("/api/bots", async (c) => {
   const db = c.env.DB;
@@ -1009,6 +1135,22 @@ app.get("/api/bots", async (c) => {
             : null,
         };
       }
+      if (b.id === "spk") {
+        const [period, open, cycles] = await Promise.all([
+          spikePeriod(db, since.slice(0, 10)),
+          db.prepare("SELECT symbol, side FROM spk_positions WHERE status = 'open' ORDER BY id").all<{ symbol: string; side: "long" | "short" }>(),
+          botCycles<SpikeCycleDetail>(db, b.id, 1),
+        ]);
+        const last = cycles[0] ?? null;
+        return {
+          ...b,
+          enabled: opts[botEnabledKey(b.id)] !== "off",
+          spike: { ...period, open: open.results },
+          lastCycle: last
+            ? { at: last.at, bias: null, chosen: [...new Set(last.detail.spikes.map((e) => e.symbol))], placed: last.detail.opened, open: last.detail.open, note: last.detail.note }
+            : null,
+        };
+      }
       if (b.id === "carry") {
         const [period, open, cycles] = await Promise.all([
           carryPeriod(db, since.slice(0, 10)),
@@ -1050,6 +1192,7 @@ app.get("/api/bots/:id", async (c) => {
   if (id === "carry") return c.json(await carryPage(db, days));
   if (id === "ctr") return c.json(await counterPage(db, days));
   if (id === "evt") return c.json(await eventPage(db, days));
+  if (id === "spk") return c.json(await spikePage(db, days));
   if (id === "trend") return c.json(await trendPage(db, days));
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
   const channel = id === "c2010";

@@ -29,6 +29,7 @@ import {
   eventConfig,
   isTubeBot,
   profileConfig,
+  spikeConfig,
   SPOT_TAKER_PCT,
   trendConfig,
   TUBE_BOT_IDS,
@@ -41,6 +42,7 @@ import {
   type EventConfig,
   type ProfileConfig,
   type ProfileEntryMode,
+  type SpikeConfig,
   type TubeBotId,
   type TubeConfig,
 } from "../shared/bots";
@@ -104,6 +106,7 @@ import {
   windowMove,
   type Move,
 } from "./bots/event";
+import { cooldownEnd, latestSpike, planSpikes, type SpikeDecision, type SpikeFind, type SpikeRules } from "./bots/spike";
 import {
   announcementCandidates,
   ANNOUNCE_TYPES,
@@ -306,6 +309,16 @@ const EVENT_PER_STEP = 2;
 /** Вікно для atr_rank бота подій, свічок 1h. */
 const EVENT_ATR_RANK_WINDOW = 480;
 
+/**
+ * Скільки свічок 5m просить бот стрибків: вікно порівняння (288 = доба) плюс запас на супровід
+ * відкритих позицій (12 годин = 144 свічки).
+ */
+const SPIKE_M5_LIMIT = 440;
+/** Знайдені стрибки частини списку: крок bot:spk:run їх вичитує й видаляє. */
+const SPIKE_PART_KEY = (index: number) => `spk-part:${index}`;
+/** Скільки стрибків крок записує в spk_spikes за раз: решта лишається тільки в підсумку кроку. */
+const SPIKE_LOG_MAX = 20;
+
 /** Що бот подій зробив із подією. Пишеться в evt_events.decision і йде в статистику. */
 export type EventDecision =
   | "traded"
@@ -398,6 +411,66 @@ export interface EventCycleDetail {
   resultR: number;
   feeR: number;
   aiCalls: number;
+  note: string | null;
+  errors: string[];
+}
+
+/** Рядок spk_positions, який читає супровід. */
+interface SpikePositionRow {
+  id: number;
+  opened_at: string;
+  symbol: string;
+  side: "long" | "short";
+  entry: number;
+  stop: number;
+  target: number;
+  atr_1h: number;
+  max_hold_hours: number;
+}
+
+/** JSON spk_positions.body: сам стрибок на момент входу. */
+export interface SpikePositionBody {
+  v: 1;
+  spike: {
+    /** Час закриття свічки стрибка, UTC. */
+    at: string;
+    /** Вік стрибка на момент входу, хв. */
+    ageMin: number;
+    /** Рух свічки стрибка, %. */
+    movePct: number;
+    /** Той самий рух у типових рухах свічки. */
+    moveSigma: number;
+    /** Обсяг свічки, разів до середнього у вікні. */
+    volMult: number;
+    /** Обіг монети за вікно перед стрибком, млн USDT. */
+    turnoverM: number;
+    /** Закриття свічки стрибка: ціна, з якої рух починався. */
+    price: number;
+  };
+}
+
+/** Підсумок кроку бота стрибків для runs.detail. */
+export interface SpikeCycleDetail {
+  bot: "spk";
+  /** Що бот зробив із кожним знайденим стрибком. */
+  spikes: {
+    symbol: string;
+    at: string;
+    ageMin: number;
+    decision: SpikeDecision;
+    side: "long" | "short" | null;
+    movePct: number;
+    moveSigma: number;
+    volMult: number;
+    turnoverM: number;
+  }[];
+  /** Скільки монет просканував цикл і скільки частин списку дійшло до кроку. */
+  scanned: { symbols: number; parts: number };
+  resolved: Record<"target" | "stop" | "timeout", number>;
+  opened: number;
+  open: number;
+  resultR: number;
+  feeR: number;
   note: string | null;
   errors: string[];
 }
@@ -722,6 +795,10 @@ export class Engine extends DurableObject<Env> {
     const desks: PipelineState["desks"] = {};
     // Бот іде першим: ордери години ставляться якомога ближче до закриття свічки 1h.
     const steps: string[] = await this.botSteps(now);
+    // Бот стрибків — одразу за щогодинними кроками ботів і в КОЖНОМУ циклі: вхід у нього за ринком,
+    // тож кожна хвилина від стрибка до рішення — це гірша ціна входу, і чекати на скан чи новини
+    // йому нема чого. Сканування ділиться на порції монет, останнім іде крок рішення.
+    steps.push(...(await this.spikeSteps()));
     const active = await this.activeDesks();
     for (const desk of active) {
       const leader = await this.leader(desk);
@@ -2010,7 +2087,9 @@ export class Engine extends DurableObject<Env> {
     const trend = values[botEnabledKey("trend")] !== "off" ? trendConfig(values).topN * 2 : 0;
     // Бот подій бере свічки сам (лише для монет своїх подій), але список монет йому потрібен: подію поза ним він не торгує.
     const event = values[botEnabledKey("evt")] !== "off" ? eventConfig(values).topN : 0;
-    return Math.max(await this.botUniverseSize(), carry, trend, event);
+    // Бот стрибків сканує весь свій список щоцикла, але свічки 5m бере сам, тож у botUniverseSize не входить.
+    const spike = values[botEnabledKey("spk")] !== "off" ? spikeConfig(values).topN : 0;
+    return Math.max(await this.botUniverseSize(), carry, trend, event, spike);
   }
 
   /**
@@ -2033,7 +2112,7 @@ export class Engine extends DurableObject<Env> {
     const size = await this.botUniverseSize();
     const need = await this.botUniverseNeed();
     const data = need ? ["bot:universe", ...Array.from({ length: Math.ceil(size / BOT_CHUNK) }, (_, i) => `bot:data:${i}`)] : [];
-    return [...data, ...due.filter((id) => id !== "evt").map((id) => `bot:${id}:run`)];
+    return [...data, ...due.filter((id) => id !== "evt" && id !== "spk").map((id) => `bot:${id}:run`)];
   }
 
   private async runBotStep(step: string, now: number): Promise<void> {
@@ -2046,6 +2125,8 @@ export class Engine extends DurableObject<Env> {
     if (a === "vp" && b === "run") return this.profileRun(now);
     if (a === "ctr" && b === "run") return this.counterRun(now);
     if (a === "evt" && b === "run") return this.eventRun(now);
+    if (a === "spk" && b === "data") return this.spikeData(Number(step.split(":")[3]), now);
+    if (a === "spk" && b === "run") return this.spikeRun(now);
     if (isTubeBot(a) && b === "run") return this.botRun(a, now);
   }
 
@@ -3102,6 +3183,263 @@ export class Engine extends DurableObject<Env> {
       resultR: r3(cycleR),
       feeR: r3(cycleFee),
       aiCalls,
+      note,
+      errors: errors.slice(0, 20),
+    };
+    await this.logRun("bot", started, detail, errors.length && !seen.length && !closedTrades ? errors.join("; ") : null, "crypto");
+  }
+
+
+  /** Список монет бота стрибків: спільний список ботів, обрізаний до його topN. */
+  private async spikeUniverse(cfg: SpikeConfig): Promise<string[]> {
+    const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
+    return (universe?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN);
+  }
+
+  /**
+   * Кроки бота стрибків на цикл. Він єдиний разом із ботом подій ходить у кожному циклі, а не раз на
+   * годину: стрибок живе `spk_max_age_min` хвилин, тож пропущений цикл — це пропущений стрибок.
+   *
+   * Вимкнений бот нових позицій не відкриває, але відкриті доводить до виходу, тож крок run лишається,
+   * поки є що супроводжувати; сканування списку при цьому не робиться взагалі.
+   */
+  private async spikeSteps(): Promise<string[]> {
+    const values = Object.fromEntries(await this.settingsMap());
+    if (values[botEnabledKey("spk")] === "off") {
+      const open = await this.env.DB.prepare("SELECT 1 AS x FROM spk_positions WHERE status = 'open' LIMIT 1").first<{ x: number }>();
+      return open ? ["bot:spk:run"] : [];
+    }
+    const cfg = spikeConfig(values);
+    const size = (await this.spikeUniverse(cfg)).length;
+    const parts = Math.max(1, Math.ceil(size / cfg.chunk));
+    return [...Array.from({ length: parts }, (_, i) => `bot:spk:data:${i}`), "bot:spk:run"];
+  }
+
+  /**
+   * Частина списку бота стрибків: свічки 5m кожної монети порції й найсвіжіший стрибок у кожній.
+   *
+   * Чому список ділиться на порції: кожен запуск будильника має власні ліміти (50 зовнішніх запитів,
+   * 50 звернень до D1, 10 мс процесора), а тут на монету йде один запит свічок і прохід по вікну
+   * порівняння. Розмір порції — налаштування `spk_chunk`, щоб його можна було змінити міграцією,
+   * не торкаючись коду.
+   *
+   * ATR 1h для стопа крок НЕ рахує: це ще один запит на монету, а потрібен він лише тим кільком
+   * стрибкам, що справді стають угодою, — їх і дорахує крок run.
+   */
+  private async spikeData(index: number, now: number): Promise<void> {
+    const values = Object.fromEntries(await this.settingsMap());
+    if (values[botEnabledKey("spk")] === "off") return;
+    const cfg = spikeConfig(values);
+    const symbols = (await this.spikeUniverse(cfg)).slice(index * cfg.chunk, (index + 1) * cfg.chunk);
+    if (!symbols.length) return;
+    const market = this.botMarket();
+    const part: { finds: SpikeFind[]; errors: string[] } = { finds: [], errors: [] };
+    // Не більше трьох монет одночасно, як у скані: спільні IP Cloudflare легко впираються в ліміт частоти Bybit.
+    for (let i = 0; i < symbols.length; i += 3) {
+      await Promise.all(
+        symbols.slice(i, i + 3).map(async (symbol) => {
+          try {
+            const m5 = await market.candles(symbol, "5m", SPIKE_M5_LIMIT);
+            const find = latestSpike(symbol, m5, cfg, now);
+            if (find) part.finds.push(find);
+          } catch (e) {
+            part.errors.push(`${symbol}: ${String(e)}`.slice(0, 200));
+          }
+        }),
+      );
+    }
+    if (part.finds.length || part.errors.length) await this.ctx.storage.put(SPIKE_PART_KEY(index), part);
+  }
+
+  /**
+   * Крок бота стрибків: супровід відкритих позицій, розподіл знайдених стрибків по вільних місцях,
+   * нові паперові позиції за ринком.
+   *
+   * Моделі тут немає зовсім: бот не читає заголовків, тож і оцінювати їй нечого — стрибок обсягу
+   * рахує код. Запитів: до maxPositions на супровід плюс по одному (свічки 1h для ATR) на кожну
+   * взяту угоду. Паперова торгівля: на біржу нічого не йде.
+   */
+  private async spikeRun(now: number): Promise<void> {
+    const id = "spk" as const;
+    const started = Date.now();
+    const db = this.env.DB;
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = spikeConfig(values);
+    const enabled = values[botEnabledKey(id)] !== "off";
+    const fees = botFees(values);
+    await this.ctx.storage.put(`bot-last:${id}`, now);
+    const iso = (t: number) => new Date(t).toISOString();
+    const r3 = (v: number) => Number(v.toFixed(3));
+    const market = this.botMarket();
+    const errors: string[] = [];
+    const statements: D1PreparedStatement[] = [];
+    const resolved = { target: 0, stop: 0, timeout: 0 };
+    const seen: SpikeCycleDetail["spikes"] = [];
+    let cycleR = 0;
+    let cycleFee = 0;
+    let closedTrades = 0;
+    let note: string | null = null;
+
+    // 1. Супровід відкритих позицій за свічками 5m.
+    const openRows = await db
+      .prepare("SELECT id, opened_at, symbol, side, entry, stop, target, atr_1h, max_hold_hours FROM spk_positions WHERE status = 'open' ORDER BY id")
+      .all<SpikePositionRow>();
+    let open = 0;
+    const openSymbols = new Set<string>();
+    for (const r of openRows.results) {
+      const order = { side: r.side, entry: r.entry, stop: r.stop, target: r.target };
+      try {
+        const m5 = await market.candles(r.symbol, "5m", SPIKE_M5_LIMIT);
+        const res = resolveEvent({ ...order, entryAt: Date.parse(r.opened_at), maxHoldMs: r.max_hold_hours * HOUR }, m5, now);
+        if (res.status === "open" || res.exitPrice === null || res.resultR === null) {
+          open++;
+          openSymbols.add(r.symbol);
+          continue;
+        }
+        const fee = eventFeeR(order, res.status, res.exitPrice, fees);
+        resolved[res.status]++;
+        closedTrades++;
+        cycleR += res.resultR;
+        cycleFee += fee;
+        statements.push(
+          db
+            .prepare("UPDATE spk_positions SET status = ?, closed_at = ?, exit_price = ?, result_r = ?, fee_r = ? WHERE id = ?")
+            .bind(res.status, iso(res.resolvedAt ?? now), res.exitPrice, r3(res.resultR), fee, r.id),
+        );
+      } catch (e) {
+        // Без свічок позиція лишається відкритою й займає місце: наступний крок дорахує.
+        open++;
+        openSymbols.add(r.symbol);
+        errors.push(`${r.symbol} 5m: ${String(e)}`.slice(0, 200));
+      }
+    }
+
+    // 2. Стрибки, які знайшли кроки сканування цього циклу.
+    const partKeys = Array.from({ length: Math.max(1, Math.ceil(cfg.topN / cfg.chunk)) }, (_, i) => SPIKE_PART_KEY(i));
+    const stored = await this.ctx.storage.get<{ finds: SpikeFind[]; errors: string[] }>(partKeys);
+    const finds: SpikeFind[] = [];
+    for (const [, part] of stored) {
+      finds.push(...part.finds);
+      errors.push(...part.errors);
+    }
+    if (stored.size) await this.ctx.storage.delete([...stored.keys()]);
+
+    // 3. Пауза по монеті: від останньої ВЗЯТОЇ угоди, як у бектесті.
+    const cooldownUntil = new Map<string, number>();
+    if (cfg.cooldownHours > 0 && finds.length) {
+      const rows = await db
+        .prepare("SELECT symbol, MAX(opened_at) AS at FROM spk_positions WHERE opened_at >= ? GROUP BY symbol")
+        .bind(iso(now - cfg.cooldownHours * HOUR))
+        .all<{ symbol: string; at: string }>();
+      for (const r of rows.results) cooldownUntil.set(r.symbol, cooldownEnd(Date.parse(r.at), cfg));
+    }
+
+    // 4. Розподіл по місцях: сильніші за обсягом ідуть першими.
+    const plan = planSpikes(finds, cfg, { open, maxPositions: cfg.maxPositions, openSymbols, cooldownUntil, enabled, now });
+    let opened = 0;
+    for (const item of plan) {
+      const { find } = item;
+      let decision = item.decision;
+      let positionId: number | null = null;
+      if (decision === "traded" && item.side) {
+        try {
+          // ATR 1h потрібен лише тут: стоп 3 ATR — те саме, що міряв бектест.
+          const h1 = await market.candles(find.symbol, "1h", 300);
+          const atr1h = atr1hAt(h1, atr(h1), now);
+          const order = atr1h === null ? null : eventOrder(item.side, find.lastPrice, atr1h, cfg);
+          if (!order || atr1h === null) decision = "no_candles";
+          else {
+            const body: SpikePositionBody = {
+              v: 1,
+              spike: {
+                at: iso(find.at),
+                ageMin: item.ageMin,
+                movePct: Number((find.ret * 100).toFixed(2)),
+                moveSigma: find.moveMult,
+                volMult: find.volMult,
+                turnoverM: find.turnoverM,
+                price: find.price,
+              },
+            };
+            const inserted = await db
+              .prepare(
+                `INSERT INTO spk_positions (opened_at, symbol, side, entry, stop, target, atr_1h, max_hold_hours, body)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+              )
+              .bind(iso(now), find.symbol, order.side, order.entry, order.stop, order.target, atr1h, cfg.maxHoldHours, JSON.stringify(body))
+              .first<{ id: number }>();
+            positionId = inserted?.id ?? null;
+            opened++;
+          }
+        } catch (e) {
+          decision = "error";
+          errors.push(`${find.symbol}: ${String(e)}`.slice(0, 200));
+        }
+      }
+      seen.push({
+        symbol: find.symbol,
+        at: iso(find.at),
+        ageMin: item.ageMin,
+        decision,
+        side: item.side,
+        movePct: Number((find.ret * 100).toFixed(2)),
+        moveSigma: find.moveMult,
+        volMult: find.volMult,
+        turnoverM: find.turnoverM,
+      });
+      // Той самий стрибок бачить кілька циклів поспіль (вікно свіжості довше за цикл), тож рядок один
+      // на стрибок, а рішення в ньому — останнє: відмова «немає місця» могла змінитись на угоду.
+      if (seen.length <= SPIKE_LOG_MAX) {
+        statements.push(
+          db
+            .prepare(
+              `INSERT INTO spk_spikes (seen_at, spike_at, symbol, side, age_min, move_pct, move_sigma, vol_mult, turnover_m, decision, position_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT (symbol, spike_at) DO UPDATE SET seen_at = excluded.seen_at, age_min = excluded.age_min,
+                 decision = excluded.decision, side = excluded.side, position_id = COALESCE(excluded.position_id, position_id)`,
+            )
+            .bind(
+              iso(now),
+              iso(find.at),
+              find.symbol,
+              item.side,
+              item.ageMin,
+              Number((find.ret * 100).toFixed(3)),
+              find.moveMult,
+              find.volMult,
+              find.turnoverM,
+              decision,
+              positionId,
+            ),
+        );
+      }
+    }
+
+    if (!enabled && finds.length) note = "бот вимкнено: стрибки лише записуються, відкриті позиції доводяться до закриття";
+    else if (seen.length > SPIKE_LOG_MAX) note = `стрибків ${seen.length}: у таблицю пішли перші ${SPIKE_LOG_MAX}`;
+    else if (enabled && !stored.size && !openRows.results.length) note = "кроки сканування не знайшли жодного стрибка";
+
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO spk_days (day, result_r, fee_r, trades, spikes, traded, open) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (day) DO UPDATE SET result_r = result_r + excluded.result_r, fee_r = fee_r + excluded.fee_r,
+             trades = trades + excluded.trades, spikes = spikes + excluded.spikes, traded = traded + excluded.traded,
+             open = excluded.open`,
+        )
+        .bind(iso(now).slice(0, 10), r3(cycleR), r3(cycleFee), closedTrades, seen.length, opened, open + opened),
+    );
+    if (statements.length) await db.batch(statements);
+
+    const detail: SpikeCycleDetail = {
+      bot: id,
+      spikes: seen.slice(0, 40),
+      scanned: { symbols: (await this.spikeUniverse(cfg)).length, parts: stored.size },
+      resolved,
+      opened,
+      open: open + opened,
+      resultR: r3(cycleR),
+      feeR: r3(cycleFee),
       note,
       errors: errors.slice(0, 20),
     };

@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "evt"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "evt", "spk"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -22,9 +22,10 @@ export const isTubeBot = (v: unknown): v is TubeBotId => typeof v === "string" &
  * trend — лонг монет вище денної середньої з частками за волатильністю (Trend Basket);
  * profile — рівні з горизонтального профілю обсягу: краї зони вартості й POC (Volume Profile);
  * counter — лімітки проти тренду на рівнях обсягу, одна позиція з плечем, добір на просадці (Counter Trend);
- * event — подія з надійного джерела плюс цінове підтвердження плюс згода моделі (Event Driven).
+ * event — подія з надійного джерела плюс цінове підтвердження плюс згода моделі (Event Driven);
+ * spike — стрибок обсягу на свічці 5m по широкому списку монет, без новини й без моделі (Volume Spike).
  */
-export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile" | "counter" | "event";
+export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile" | "counter" | "event" | "spike";
 
 export interface BotInfo {
   id: BotId;
@@ -93,6 +94,14 @@ export const BOTS: BotInfo[] = [
     mode: "event",
     summary:
       "Торгує подіями: лістинги й делістинги з оголошень самої Bybit (окремий Cron опитує їх раз на 2 хвилини) і новини високого впливу зі стрічок. Напрям лістингу й делістингу задає тип оголошення, напрям новини — її тон від сортувальника. Жодна подія не стає угодою без цінового підтвердження: ринок має вже рухатись у той самий бік на підвищеному обсязі. Останнє слово — за агентом «Підтвердження події». Вхід за ринком, стоп від ATR 1h, тейк у R.",
+  },
+  {
+    id: "spk",
+    name: "Volume Spike",
+    desk: "crypto",
+    mode: "spike",
+    summary:
+      "Та сама геометрія, що в бота подій, але без новини: бот щопівгодини перебирає весь свій список монет і шукає свічку 5m, де обсяг у 20 разів вище звичайного, а рух виразний, але ще не відпрацьований. Такий стрибок і є подією — хтось уже знає новину й торгує. Частота набирається шириною списку, а не слабшими порогами: саме ці пороги й перевіряв бектест. Вхід за ринком у бік стрибка, стоп від ATR 1h, тейк у R, без моделі.",
   },
 ];
 
@@ -207,7 +216,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", evt: "evt" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", evt: "evt", spk: "spk" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -886,5 +895,152 @@ export function eventConfig(values: Record<string, unknown>): EventConfig {
   if (typeof impact === "string" && (EVENT_IMPACTS as readonly string[]).includes(impact)) out.minImpact = impact as EventImpact;
   const requireAi = values[EVENT_KEYS.requireAi];
   if (requireAi === "on" || requireAi === "off") out.requireAi = requireAi === "on";
+  return out;
+}
+
+// ── Volume Spike ────────────────────────────────────────────────────────────
+
+/**
+ * Volume Spike: стрибок обсягу на свічці 5m як тригер, широкий список монет, без новини й без моделі.
+ *
+ * Чому цей бот узагалі є. Бот подій чекає на новину, а новини приходять нерівно: 9–18 придатних за добу
+ * в будні й 0–6 на вихідних, 85% з них про BTC. Щоб дати йому 3–4 угоди на добу, довелось зняти цінове
+ * підтвердження — тобто саме ту частину правил, яку перевіряв бектест. Цей бот іде іншим шляхом: пороги
+ * лишаються перевіреними, а частота набирається шириною списку. Стрибок обсягу в 20 разів — це вже сам
+ * собою слід події: хтось знає новину й торгує, і бот бачить це без заголовка.
+ *
+ * Правила рахують ті самі чисті функції, що й у бота подій (`src/worker/bots/event.ts`): різниця лише в
+ * тому, звідки береться подія. Тому й бектест у них спільний по коду, але не по чесності: цей міряє бота
+ * повністю, бо його тригер — ціна, а не недоступний архів заголовків.
+ */
+export interface SpikeConfig {
+  /** Скільки монет бот сканує: топ за капіталізацією (CoinGecko) з контрактом на Bybit. */
+  topN: number;
+  /** Скільки монет перебирає один крок циклу: кожен крок має власні ліміти запитів і процесора. */
+  chunk: number;
+  /** Скільки позицій бот тримає разом. */
+  maxPositions: number;
+  /** Скільки свічок 5m іде в основу порівняння обсягу й руху (288 = доба). */
+  volWindow: number;
+  /** Обсяг свічки стрибка, разів до середнього у вікні. */
+  minVolMult: number;
+  /** Рух свічки стрибка, разів до типового руху у вікні. */
+  minMoveMult: number;
+  /** Верхня межа того самого руху; 0 — без межі. Рух понад неї бот пропускає як уже відпрацьований. */
+  maxMoveMult: number;
+  /** Нижня межа руху в абсолютних відсотках: відсікає шум на спокійних монетах. */
+  minMovePct: number;
+  /**
+   * Обіг монети за вікно порівняння, не менше, млн USDT. 0 — без порога.
+   *
+   * Головне сито цього бота, і єдине, що відділяє його перевагу від нуля. Перевага росте з обігом
+   * монотонно (бектест, 83 монети: без порога +0.001R на угоду, ≥50 млн +0.034R, ≥250 млн +0.086R),
+   * а частота падає так само (2.65 / 1.35 / 0.45 угоди на добу). Поріг саме в обігу, а не в рейтингу
+   * капіталізації, бо обіг бот може перевірити наперед, а «топ-30 на листопад 2026» — це вибір
+   * заднім числом, якого в проді не існує.
+   */
+  minTurnoverM: number;
+  /** Стоп за входом, ATR(14) 1h. */
+  stopAtr: number;
+  /** Стоп не ближче, % від входу. */
+  minStopPct: number;
+  /** Тейк, R. */
+  targetR: number;
+  /** Найдовше тримати позицію, год. */
+  maxHoldHours: number;
+  /** Пауза для тієї самої монети після угоди, год. Частоти не додає: стрибки по одній монеті рідко йдуть поспіль. */
+  cooldownHours: number;
+  /** momentum — у бік стрибка, fade — проти нього. */
+  direction: EventDirection;
+  /** Які боки бот бере. */
+  sides: EventSides;
+  /** Стрибок, старший за це, в угоду не йде, хв: пізній вхід купує вже відпрацьований рух. */
+  maxAgeMin: number;
+}
+
+/**
+ * Стартові значення: пороги детектора й геометрія — перевірені значення бота подій (`EVENT_TESTED`),
+ * бо саме їх міряв бектест цінового відпечатка; поріг обігу — з бектесту вже цього бота.
+ *
+ * Чого ці значення НЕ дають: 3–4 угод на добу. Такої частоти бот досягає лише без порога обігу
+ * (2.65 угоди на добу), а там перевага дорівнює нулю (+0.001R, 95% ДІ −0.030…0.030) і тестовий рік
+ * у мінусі (−0.014R). Компроміс монотонний і вибір тут — за користувачем:
+ *   без порога   2.65 угоди/добу   +0.001R   навчання +0.012R   тест −0.014R   просадка 45R
+ *   ≥ 50 млн     1.35              +0.034R            +0.044R        +0.011R           28R
+ *   ≥ 250 млн    0.45              +0.086R            +0.105R        +0.031R           23R
+ * Стартово взято 50 млн: це єдина точка, де на добу є більше ніж одна угода, а тестовий рік ще не
+ * в мінусі. Числа повністю — у SPIKE_BACKTEST (shared/tubeBacktest).
+ */
+export const SPIKE_DEFAULTS: SpikeConfig = {
+  topN: 100,
+  chunk: 8,
+  maxPositions: 4,
+  volWindow: 288,
+  minVolMult: 20,
+  minMoveMult: 3,
+  maxMoveMult: 10,
+  minMovePct: 1,
+  minTurnoverM: 50,
+  stopAtr: 3,
+  minStopPct: 1,
+  targetR: 2,
+  maxHoldHours: 12,
+  cooldownHours: 12,
+  direction: "momentum",
+  sides: "both",
+  maxAgeMin: 45,
+};
+
+type SpikeNumeric = Exclude<keyof SpikeConfig, "direction" | "sides">;
+
+export const SPIKE_LIMITS: Record<SpikeNumeric, { min: number; max: number; integer?: boolean }> = {
+  topN: { min: 5, max: 100, integer: true },
+  chunk: { min: 1, max: 25, integer: true },
+  maxPositions: { min: 1, max: 15, integer: true },
+  volWindow: { min: 24, max: 2016, integer: true },
+  minVolMult: { min: 1, max: 100 },
+  minMoveMult: { min: 1, max: 30 },
+  maxMoveMult: { min: 0, max: 60 },
+  minMovePct: { min: 0, max: 20 },
+  minTurnoverM: { min: 0, max: 100_000 },
+  stopAtr: { min: 0.25, max: 8 },
+  minStopPct: { min: 0, max: 10 },
+  targetR: { min: 0.5, max: 10 },
+  maxHoldHours: { min: 1, max: 168 },
+  cooldownHours: { min: 0, max: 168 },
+  maxAgeMin: { min: 5, max: 1440, integer: true },
+};
+
+export const SPIKE_KEYS: Record<keyof SpikeConfig, string> = {
+  topN: "spk_top_n",
+  chunk: "spk_chunk",
+  maxPositions: "spk_max_positions",
+  volWindow: "spk_vol_window",
+  minVolMult: "spk_min_vol_mult",
+  minMoveMult: "spk_min_move_mult",
+  maxMoveMult: "spk_max_move_mult",
+  minMovePct: "spk_min_move_pct",
+  minTurnoverM: "spk_min_turnover_m",
+  stopAtr: "spk_stop_atr",
+  minStopPct: "spk_min_stop_pct",
+  targetR: "spk_target_r",
+  maxHoldHours: "spk_max_hold_hours",
+  cooldownHours: "spk_cooldown_hours",
+  direction: "spk_direction",
+  sides: "spk_sides",
+  maxAgeMin: "spk_max_age_min",
+};
+
+/** Налаштування Volume Spike з таблиці settings; непридатне значення замінюється стартовим. */
+export function spikeConfig(values: Record<string, unknown>): SpikeConfig {
+  const out = { ...SPIKE_DEFAULTS };
+  for (const [field, l] of Object.entries(SPIKE_LIMITS) as [SpikeNumeric, (typeof SPIKE_LIMITS)[SpikeNumeric]][]) {
+    const v = values[SPIKE_KEYS[field]];
+    if (typeof v === "number" && Number.isFinite(v) && v >= l.min && v <= l.max && (!l.integer || Number.isInteger(v))) out[field] = v;
+  }
+  const direction = values[SPIKE_KEYS.direction];
+  if (typeof direction === "string" && (EVENT_DIRECTIONS as readonly string[]).includes(direction)) out.direction = direction as EventDirection;
+  const sides = values[SPIKE_KEYS.sides];
+  if (typeof sides === "string" && (EVENT_SIDES as readonly string[]).includes(sides)) out.sides = sides as EventSides;
   return out;
 }

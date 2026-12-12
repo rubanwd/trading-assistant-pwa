@@ -21,7 +21,8 @@
     "backtest:carry": "tsx scripts/carry-backtest.ts",
     "backtest:trend": "tsx scripts/trend-backtest.ts",
     "backtest:counter": "tsx scripts/counter-backtest.ts",
-    "backtest:event": "tsx scripts/event-backtest.ts"
+    "backtest:event": "tsx scripts/event-backtest.ts",
+    "backtest:spike": "tsx scripts/spike-backtest.ts"
   },
   "dependencies": {
     "@pushforge/builder": "^2.0.5",

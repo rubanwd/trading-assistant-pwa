@@ -267,11 +267,12 @@ const block = (title: string, groups: Record<string, EventSummary>) => [
 
 export function formatEventReport(
   r: EventReport,
-  meta: { from: string; to: string; symbols: number; rules: EventRules; latencyMin: number; maxPositions: number; slippagePct: number },
+  /** `title` підставляє бот Volume Spike: правила ті самі, інша лише перша стрічка звіту. */
+  meta: { from: string; to: string; symbols: number; rules: EventRules; latencyMin: number; maxPositions: number; slippagePct: number; title?: string },
 ): string {
   const { rules: c } = meta;
   return [
-    `Event Driven (ціновий відпечаток події) · ${meta.from} — ${meta.to} · ${meta.symbols} монет`,
+    `${meta.title ?? "Event Driven (ціновий відпечаток події)"} · ${meta.from} — ${meta.to} · ${meta.symbols} монет`,
     `Поріг: обсяг ≥ ${c.minVolMult}× · рух ${c.minMoveMult}…${c.maxMoveMult > 0 ? c.maxMoveMult : "∞"}σ і ≥ ${c.minMovePct}% · вікно ${c.volWindow} свічок 5m · пауза ${c.cooldownHours} год`,
     `Угода: ${c.direction === "momentum" ? "у бік руху" : "проти руху"} · боки ${c.sides} · затримка входу ${meta.latencyMin} хв · стоп ${c.stopAtr} ATR 1h (не ближче ${c.minStopPct}%) · тейк ${c.targetR}R · ${c.maxHoldHours} год · місць ${meta.maxPositions} · проковзування ${meta.slippagePct}%`,
     "",

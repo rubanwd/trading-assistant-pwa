@@ -169,6 +169,9 @@ describe("налаштування", () => {
       evt_max_move_mult: 10, evt_min_move_pct: 1, evt_stop_atr: 3, evt_min_stop_pct: 1, evt_target_r: 2, evt_max_hold_hours: 12, evt_cooldown_hours: 12,
       evt_direction: "momentum", evt_sides: "both", evt_max_age_min: 30, evt_min_relevance: 0.7, evt_min_impact: "high", evt_require_ai: "on",
       evt_min_prob: 45, evt_max_ai_per_day: 20,
+      spk_enabled: "on", spk_top_n: 100, spk_chunk: 8, spk_max_positions: 4, spk_vol_window: 288, spk_min_vol_mult: 20, spk_min_move_mult: 3,
+      spk_max_move_mult: 10, spk_min_move_pct: 1, spk_min_turnover_m: 50, spk_stop_atr: 3, spk_min_stop_pct: 1, spk_target_r: 2,
+      spk_max_hold_hours: 12, spk_cooldown_hours: 12, spk_direction: "momentum", spk_sides: "both", spk_max_age_min: 45,
     };
     expect(validateSettings(defaults).errors).toEqual({});
     expect(SETTINGS.map((s) => s.key).sort()).toEqual(Object.keys(defaults).sort());
