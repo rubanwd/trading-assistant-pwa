@@ -387,6 +387,11 @@ export interface EventCycleDetail {
   }[];
   /** Скільки оголошень лежало в черзі швидкого шляху. */
   queue: number;
+  /**
+   * Скільки контрактів у списку, з яким звіряються оголошення. Кілька сотень — повний список Bybit;
+   * стільки ж, скільки `evt_top_n` — швидкий шлях ще не оновив список або біржа відмовила.
+   */
+  symbols: number;
   resolved: Record<"target" | "stop" | "timeout", number>;
   opened: number;
   open: number;
@@ -2871,7 +2876,8 @@ export class Engine extends DurableObject<Env> {
     const inUniverse = new Set(symbols);
     // Новини лишаються в межах топ-N: їхні монети й так беруться зі списку сканера. Оголошення біржі
     // стосуються будь-якого контракту, тож черга швидкого шляху звіряється з повним списком Bybit.
-    const tradable = new Set(await this.eventSymbols(now, cfg, false));
+    const tradableList = await this.eventSymbols(now, cfg, false);
+    const tradable = new Set(tradableList);
     const fromNews = enabled ? await this.eventNewsCandidates(now, cfg, inUniverse).catch((e) => {
       errors.push(`новини: ${String(e)}`.slice(0, 200));
       return [] as EventCandidate[];
@@ -3082,6 +3088,7 @@ export class Engine extends DurableObject<Env> {
       bot: id,
       events: seen,
       queue: queue.length,
+      symbols: tradableList.length,
       resolved,
       opened,
       open: open + opened,

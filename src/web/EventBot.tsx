@@ -112,6 +112,8 @@ interface EventRow {
   position_id: number | null;
 }
 interface Detail {
+  /** Скільки контрактів у списку для оголошень; у циклів до цієї зміни поля немає. */
+  symbols?: number;
   events: { symbol: string; kind: Kind; source: string; at: string; ageMin: number; decision: Decision; side: Side | null; movePct: number | null; moveSigma: number | null; volMult: number | null; sincePct: number | null; aiVerdict: string | null; aiProbability: number | null; aiReason: string | null; aiNote: string | null }[];
   queue: number;
   resolved: Record<"target" | "stop" | "timeout", number>;
