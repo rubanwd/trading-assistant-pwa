@@ -803,7 +803,9 @@ export const EVENT_DEFAULTS: EventConfig = {
   direction: "momentum",
   sides: "both",
   maxAgeMin: 45,
-  minRelevance: 0.3,
+  // 0 — «усе, що сортувальник розібрав»: на вихідних новин з релевантністю ≥ 0.3 буває нуль
+  // (субота 12.12: єдина крипто-новина мала 0.2), а рішення про дрібні новини лишається агентові.
+  minRelevance: 0,
   minImpact: "low",
   requireAi: true,
   minProb: 45,
