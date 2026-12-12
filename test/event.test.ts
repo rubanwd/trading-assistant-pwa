@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EVENT_DEFAULTS, EVENT_KEYS, eventConfig, type EventConfig } from "../src/shared/bots";
+import { EVENT_DEFAULTS, EVENT_KEYS, EVENT_TESTED, eventConfig, type EventConfig } from "../src/shared/bots";
 import { validateSettings } from "../src/shared/settings";
 import {
   atr1hAt,
@@ -21,7 +21,9 @@ import type { Candle } from "../src/worker/market/types";
 const M5 = 5 * 60_000;
 const HOUR = 3_600_000;
 const T0 = Date.parse("2026-01-01T00:00:00Z");
-const rules: EventRules = EVENT_DEFAULTS;
+// Пороги перевіряються на тих значеннях, на яких бот міряли бектестом: бойові (EVENT_DEFAULTS)
+// підтвердження вже не роблять, бо користувач обрав частоту 3–4 угоди на добу.
+const rules: EventRules = { ...EVENT_DEFAULTS, ...EVENT_TESTED };
 const fees = { makerPct: 0.02, takerPct: 0.055 };
 
 /** Свічка 5m: за замовчуванням спокійна, з рухом ±0.5% і однаковим обсягом. */
@@ -307,6 +309,15 @@ describe("налаштування бота", () => {
     expect(got.direction).toBe("fade");
     expect(got.sides).toBe("long");
     expect(got.requireAi).toBe(false);
+  });
+
+  it("бойові пороги свідомо не підтверджують подію: вибрано частоту, а не перевагу", () => {
+    // Якщо ці значення колись повернуть до перевірених бектестом, зміна має бути свідомою.
+    expect(EVENT_DEFAULTS.minVolMult).toBe(1);
+    expect(EVENT_DEFAULTS.minMoveMult).toBe(1);
+    expect(EVENT_DEFAULTS.maxMoveMult).toBe(0);
+    expect(EVENT_DEFAULTS.minMovePct).toBe(0);
+    expect(EVENT_TESTED.minVolMult).toBe(20);
   });
 
   it("усі ключі бота є у схемі налаштувань", () => {
