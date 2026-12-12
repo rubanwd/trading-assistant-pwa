@@ -4,7 +4,6 @@ import { fmtPrice, useLivePrice } from "./live";
 import { Push } from "./Push";
 import type { ReportCard } from "./Reports";
 import { PickCard } from "./Pick";
-import { OpenSignals } from "./Signals";
 import { api, c, card, coin, day, dim, h2, KIND, label, num, p, primary, secondary, time, tone, unit, useDesk } from "./ui";
 import { usSessionOpen, usTradingDay } from "../shared/desk";
 import { CHART_RANGE, CHART_RANGE_OPTIONS, Delta, Gauge, LiveDot, Meter, Pill, PriceChart, Ring, Segmented, Skeleton, Slider, Stat, useCandles, type ChartRange } from "./viz";
@@ -31,7 +30,6 @@ interface Status {
   /** Орієнтир ринку режиму: BTCUSDT або ETF індексу. */
   leader: { symbol: string; price: number | null; at: string | null };
   cycle: { at: string; steps: number; maxRequests: number; failed: number } | null;
-  search?: { at: string; detected: number; filtered: Record<string, number>; reviewed: number; published: number; rejected: number; notes: string[] } | null;
 }
 
 interface Tf { close: number; ema20: number | null; ema50: number | null; ema200: number | null; rsi14: number | null; atrPct: number | null; changePct: number | null; volumeRatio: number | null }
@@ -137,8 +135,8 @@ function UsSession() {
   const tradingDay = usTradingDay(now);
   const text = open ? "Сесія NYSE відкрита" : tradingDay ? "Поза основною сесією" : "Вихідний на біржі США";
   const sub = open
-    ? "До 16:00 за Нью-Йорком. Нові сигнали й ідеї шукаються зараз."
-    : "Ліквідність низька. Нові сигнали й ідеї — з 9:30 за Нью-Йорком.";
+    ? "До 16:00 за Нью-Йорком. Нові ідеї шукаються зараз."
+    : "Ліквідність низька. Нові ідеї — з 9:30 за Нью-Йорком.";
   return (
     <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6, padding: 10, borderRadius: 12, background: open ? `${c.up}14` : c.bg, border: `1px solid ${open ? `${c.up}40` : c.line}` }}>
       <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontWeight: 600, fontSize: 14 }}>
@@ -386,34 +384,6 @@ function ReportTeaser({ report, onOpen }: { report: ReportCard | null; onOpen: (
 
 // ───────────────────────── Пульс системи ─────────────────────────
 
-/** Останній пошук сетапів: скільки знайшов код, скільки відсіяв фільтр, що вирішили моделі. */
-function SearchSummary({ s }: { s: NonNullable<Status["search"]> }) {
-  const filtered = Object.values(s.filtered).reduce((a, b) => a + b, 0);
-  const steps: [string, number, string][] = [
-    ["знайдено", s.detected, c.blue],
-    ["відсіяв фільтр", filtered, c.orange],
-    ["оцінила модель", s.reviewed, c.violet],
-    ["опубліковано", s.published, c.up],
-  ];
-  return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 6, paddingTop: 10, borderTop: `1px solid ${c.line}` }}>
-      <span style={label}>Пошук сетапів о {time(s.at)}, {day(s.at)}</span>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 6, textAlign: "center" }}>
-        {steps.map(([name, v, color]) => (
-          <div key={name} style={{ display: "flex", flexDirection: "column", gap: 2 }}>
-            <span style={{ ...num, fontSize: 18, fontWeight: 700, color: v > 0 ? color : c.faint }}>{v}</span>
-            <span style={{ fontSize: 10, color: c.dim }}>{name}</span>
-          </div>
-        ))}
-      </div>
-      {s.rejected > 0 && <p style={{ ...dim, fontSize: 12 }}>Модель відхилила {s.rejected}: вони у вкладці «Сигнали» → «Відхилені».</p>}
-      {s.notes.map((n) => (
-        <p key={n} style={{ ...dim, fontSize: 12, color: c.orange, overflowWrap: "anywhere" }}>{n}</p>
-      ))}
-    </div>
-  );
-}
-
 function SystemPulse({ status, error, reload }: { status: Status | null; error: string | null; reload: () => Promise<void> }) {
   const desk = useDesk();
   const [busy, setBusy] = useState(false);
@@ -522,7 +492,6 @@ function SystemPulse({ status, error, reload }: { status: Status | null; error: 
           Цикл о {time(status.cycle.at)}: {status.cycle.steps} кроків
         </p>
       )}
-      {status?.search && <SearchSummary s={status.search} />}
       {targets && (
         <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
           {targets.map((t) => (
@@ -548,7 +517,7 @@ function SystemPulse({ status, error, reload }: { status: Status | null; error: 
   );
 }
 
-export function Today({ onOpenReport, onOpenSignal, onOpenPicks }: { onOpenReport: (id: number) => void; onOpenSignal: (id: number) => void; onOpenPicks: () => void }) {
+export function Today({ onOpenReport, onOpenPicks }: { onOpenReport: (id: number) => void; onOpenPicks: () => void }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -578,7 +547,6 @@ export function Today({ onOpenReport, onOpenSignal, onOpenPicks }: { onOpenRepor
       )}
       {leader && <LeaderHero key={leader} status={status} scan={scan} symbol={leader} />}
       <PickCard onOpenHistory={onOpenPicks} />
-      <OpenSignals onOpen={onOpenSignal} lastScan={run?.kind === "scan" ? run.started_at : null} />
       <MarketGauges scan={scan} ctx={status?.context ?? null} />
       <CoinMap />
       <ReportTeaser report={status?.lastReport ?? null} onOpen={onOpenReport} />
@@ -587,7 +555,7 @@ export function Today({ onOpenReport, onOpenSignal, onOpenPicks }: { onOpenRepor
       <p style={{ ...dim, textAlign: "center", fontSize: 12 }}>
         {desk === "crypto"
           ? "Скан раз на 30 хв, звіти о 07:30 і 20:30. Система пропонує, рішення за тобою."
-          : "Скан раз на 30 хв; сигнали й ідеї лише в сесію NYSE. Система пропонує, рішення за тобою."}
+          : "Скан раз на 30 хв; ідеї лише в сесію NYSE. Система пропонує, рішення за тобою."}
       </p>
     </>
   );

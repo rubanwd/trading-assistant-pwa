@@ -307,7 +307,7 @@ function IdeaList({ rows }: { rows: Row[] }) {
  * Історія й облік ідей скану: кожна рекомендація з результатом, підсумки, розріз і крива результату.
  * Результат рахує код за свічками 1h; R — після комісій.
  */
-export function PickHistory({ onBack }: { onBack: () => void }) {
+export function PickHistory({ onBack }: { onBack?: () => void }) {
   const [period, setPeriod] = useState<Period>("all");
   // Стартово лише вибір ШІ: «усі разом» домішує тінь відхилених варіантів і занижує підсумок системи.
   const [filter, setFilter] = useState<Filter>("pick");
@@ -329,9 +329,11 @@ export function PickHistory({ onBack }: { onBack: () => void }) {
     .sort((a, b) => a.at.localeCompare(b.at));
   return (
     <>
-      <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
-        ← Назад
-      </button>
+      {onBack && (
+        <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
+          ← Назад
+        </button>
+      )}
       <p style={{ ...p, color: c.dim }}>
         Кожна ідея скану з результатом. Ціль — ціна пройшла 2R раніше за стоп; за часом — ідея закрилась після горизонту з тим, що було. «У плюсі» означає
         лише плюс після комісій і включає дрібні закриття за часом, тож влучність дивись за часткою цілі й подією +1R. Результат рахує код за свічками 1h,

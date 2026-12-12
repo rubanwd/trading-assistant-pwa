@@ -198,12 +198,10 @@ function AiCard({ onOpen }: { onOpen: () => void }) {
 function AiView({
   onBack,
   onOpenReport,
-  onOpenSignal,
   onOpenPicks,
 }: {
   onBack: () => void;
   onOpenReport: (id: number) => void;
-  onOpenSignal: (id: number) => void;
   onOpenPicks: () => void;
 }) {
   return (
@@ -221,7 +219,7 @@ function AiView({
         <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
         <p style={{ ...dim, fontSize: 12 }}>Єдиний бот, який нічого не «виставляє» навіть на папері, і єдиний, що працює й у крипто, й в акціях.</p>
       </section>
-      <Today onOpenReport={onOpenReport} onOpenSignal={onOpenSignal} onOpenPicks={onOpenPicks} />
+      <Today onOpenReport={onOpenReport} onOpenPicks={onOpenPicks} />
     </>
   );
 }
@@ -397,13 +395,11 @@ export function Bots({
   openId,
   onOpen,
   onOpenReport,
-  onOpenSignal,
   onOpenPicks,
 }: {
   openId: string | null;
   onOpen: (id: string | null) => void;
   onOpenReport: (id: number) => void;
-  onOpenSignal: (id: number) => void;
   onOpenPicks: () => void;
 }) {
   const desk = useDesk();
@@ -415,7 +411,7 @@ export function Bots({
   }, [desk, openId]);
   // Асистент працює в обох режимах, тож його сторінка відкривається до перевірки на крипто.
   if (openId === AI_BOT.id) {
-    return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenReport={onOpenReport} onOpenSignal={onOpenSignal} onOpenPicks={onOpenPicks} />;
+    return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenReport={onOpenReport} onOpenPicks={onOpenPicks} />;
   }
   if (desk !== "crypto") {
     return (

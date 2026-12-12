@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { SETUP } from "./Signals";
 import { StatsView, type Stats } from "./Stats";
-import { api, c, card, coin, day, dim, h2, KIND, label, num, p, secondary, time } from "./ui";
+import { api, c, card, coin, day, dim, h2, KIND, label, num, p, secondary, SETUP, time } from "./ui";
 import { Pill, Segmented } from "./viz";
 
 const KIND_ICON: Record<string, { icon: string; color: string }> = {

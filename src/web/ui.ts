@@ -111,3 +111,14 @@ export const pct = (v: number | null | undefined) => (v === null || v === undefi
 /** Колір напрямку: зростання, падіння або нейтральний. */
 export const tone = (v: number | null | undefined) => (v === null || v === undefined || v === 0 ? c.dim : v > 0 ? c.up : c.down);
 export const arrow = (v: number | null | undefined) => (v === null || v === undefined || v === 0 ? "•" : v > 0 ? "▲" : "▼");
+
+/**
+ * Назви сетапів. Живуть тут, а не в екрані сигналів: екранів сигналів більше немає,
+ * але назви потрібні старим тижневим розборам і правилам сетапів у «Налаштуваннях».
+ */
+export const SETUP: Record<string, string> = {
+  trend_breakout: "Трендовий пробій 4h",
+  trend_pullback: "Відкат у тренді",
+  breakout_retest: "Пробій із ретестом",
+  liquidity_sweep: "Зняття ліквідності",
+};

@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { SETUP, type SignalCard } from "./Signals";
-import { api, c, card, coin, day, dim, h2, label, num, p, pct, signed, tone } from "./ui";
-import { Meter, Pill, Ring, Segmented, Skeleton, Stat } from "./viz";
+import { api, c, card, coin, day, dim, h2, label, num, p, pct, SETUP, signed, tone } from "./ui";
+import { Meter, Pill, Ring, Stat } from "./viz";
 
 interface Group { closed: number; wins: number; winRate: number | null; avgR: number | null; totalR: number }
 interface Bin { from: number; to: number; n: number; predicted: number; actual: number }
@@ -220,9 +219,6 @@ export function EquityCurve({ trades, title = "Крива результату",
   );
 }
 
-type Period = "all" | "30" | "7";
-const PERIOD: Record<Period, string> = { all: "Увесь час", "30": "30 днів", "7": "7 днів" };
-
 export function StatsView({ stats }: { stats: Stats }) {
   const s = stats.summary;
   const beats = s.btcHoldPct === null ? null : s.equityPct > s.btcHoldPct;
@@ -235,7 +231,6 @@ export function StatsView({ stats }: { stats: Stats }) {
     { name: "Опубліковано", v: f.published, color: c.up },
   ];
   const fmax = Math.max(1, ...funnel.map((x) => x.v));
-  const spendTotal = stats.spend.byPipeline.reduce((a, x) => a + x.usd, 0);
   return (
     <>
       <section style={card} className="rise">
@@ -332,79 +327,57 @@ export function StatsView({ stats }: { stats: Stats }) {
         <Row label="Відхилила модель" value={String(f.rejected)} />
       </section>
 
-      <section style={card}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
-          <h2 style={h2}>Витрати цього місяця</h2>
-          <span style={{ ...num, fontWeight: 700 }}>
-            ${stats.spend.monthUsd.toFixed(2)}
-            {stats.spend.budgetUsd !== null && <span style={{ color: c.dim, fontWeight: 400 }}> із ${stats.spend.budgetUsd}</span>}
-          </span>
-        </div>
-        {stats.spend.budgetUsd !== null && (
-          <div style={{ display: "flex", height: 12, borderRadius: 6, overflow: "hidden", background: c.line, gap: 2 }} role="img" aria-label="Витрати за конвеєрами від бюджету">
-            {stats.spend.byPipeline.map((x) => (
-              <div key={x.pipeline} title={`${PIPELINE[x.pipeline] ?? x.pipeline}: $${x.usd.toFixed(3)}`} style={{ width: `${(x.usd / stats.spend.budgetUsd!) * 100}%`, background: PIPELINE_COLOR[x.pipeline] ?? c.dim }} />
-            ))}
-          </div>
-        )}
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          {stats.spend.byPipeline.map((x) => (
-            <div key={x.pipeline} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
-              <span aria-hidden style={{ width: 10, height: 10, borderRadius: 3, background: PIPELINE_COLOR[x.pipeline] ?? c.dim }} />
-              <span style={{ flex: 1, minWidth: 0 }}>{PIPELINE[x.pipeline] ?? x.pipeline}</span>
-              <span style={{ fontSize: 12, color: c.dim }}>{x.calls} викл.</span>
-              <span style={{ ...num, width: 60, textAlign: "right" }}>${x.usd.toFixed(3)}</span>
-              <span style={{ ...num, width: 36, textAlign: "right", color: c.dim, fontSize: 12 }}>{spendTotal ? Math.round((x.usd / spendTotal) * 100) : 0}%</span>
-            </div>
-          ))}
-        </div>
-      </section>
+      <SpendCard spend={stats.spend} />
     </>
   );
 }
 
-export function Stats({ onOpenPicks }: { onOpenPicks: () => void }) {
-  const [period, setPeriod] = useState<Period>("all");
-  const [stats, setStats] = useState<Stats | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [closed, setClosed] = useState<SignalCard[] | null>(null);
-  useEffect(() => {
-    setStats(null);
-    api<Stats>(`/api/stats?period=${period}`).then(
-      (d) => {
-        setStats(d);
-        setError(null);
-      },
-      (e) => setError(String(e)),
-    );
-  }, [period]);
-  useEffect(() => {
-    api<{ signals: SignalCard[] }>("/api/signals?scope=closed").then((d) => setClosed(d.signals), () => setClosed(null));
-  }, []);
-  // Крива з останніх закритих сигналів (до 50) у межах періоду, від старих до нових.
-  const trades = (closed ?? [])
-    .filter((x) => x.result_r !== null && (!stats?.from || (x.resolved_at ?? x.created_at) >= stats.from))
-    .map((x) => ({ r: x.result_r! - (x.fee_r ?? 0), at: x.resolved_at ?? x.created_at, symbol: x.symbol }))
-    .sort((a, b) => a.at.localeCompare(b.at));
+/** Витрати на моделі за поточний місяць: спільне для тижневого розбору й вкладки «Статистика». */
+export function SpendCard({ spend }: { spend: Stats["spend"] }) {
+  const total = spend.byPipeline.reduce((a, x) => a + x.usd, 0);
   return (
-    <>
-      <Segmented options={(Object.keys(PERIOD) as Period[]).map((k) => [k, PERIOD[k]])} value={period} onChange={setPeriod} />
-      {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      {!stats && !error && (
-        <>
-          <Skeleton height={170} />
-          <Skeleton height={120} />
-        </>
-      )}
-      {stats && <EquityCurve trades={trades} />}
-      {stats && <StatsView stats={stats} />}
-      <button type="button" className="press" onClick={onOpenPicks} style={{ ...card, color: c.ink, textAlign: "left", font: "inherit", cursor: "pointer" }}>
-        <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <span style={h2}>Ідеї скану</span>
-          <span style={{ marginLeft: "auto", color: c.blue, fontSize: 13, fontWeight: 600 }}>Історія й облік →</span>
+    <section style={card}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
+        <h2 style={h2}>Витрати цього місяця</h2>
+        <span style={{ ...num, fontWeight: 700 }}>
+          ${spend.monthUsd.toFixed(2)}
+          {spend.budgetUsd !== null && <span style={{ color: c.dim, fontWeight: 400 }}> із ${spend.budgetUsd}</span>}
         </span>
-        <span style={{ ...dim, fontSize: 13 }}>Кожна рекомендація скану з результатом: скільки дійшло до цілі, скільки закрилось за часом і скільки програло.</span>
-      </button>
-    </>
+      </div>
+      {spend.budgetUsd !== null && (
+        <div style={{ display: "flex", height: 12, borderRadius: 6, overflow: "hidden", background: c.line, gap: 2 }} role="img" aria-label="Витрати за конвеєрами від бюджету">
+          {spend.byPipeline.map((x) => (
+            <div key={x.pipeline} title={`${PIPELINE[x.pipeline] ?? x.pipeline}: $${x.usd.toFixed(3)}`} style={{ width: `${(x.usd / spend.budgetUsd!) * 100}%`, background: PIPELINE_COLOR[x.pipeline] ?? c.dim }} />
+          ))}
+        </div>
+      )}
+      <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+        {spend.byPipeline.map((x) => (
+          <div key={x.pipeline} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>
+            <span aria-hidden style={{ width: 10, height: 10, borderRadius: 3, background: PIPELINE_COLOR[x.pipeline] ?? c.dim }} />
+            <span style={{ flex: 1, minWidth: 0 }}>{PIPELINE[x.pipeline] ?? x.pipeline}</span>
+            <span style={{ fontSize: 12, color: c.dim }}>{x.calls} викл.</span>
+            <span style={{ ...num, width: 60, textAlign: "right" }}>${x.usd.toFixed(3)}</span>
+            <span style={{ ...num, width: 36, textAlign: "right", color: c.dim, fontSize: 12 }}>{total ? Math.round((x.usd / total) * 100) : 0}%</span>
+          </div>
+        ))}
+      </div>
+    </section>
   );
+}
+
+/**
+ * Витрати на моделі окремою карткою: вкладка «Статистика» показує облік ідей, а під ним — скільки це коштує.
+ * Період не потрібен: `spend.monthUsd` завжди про поточний місяць.
+ */
+export function Spend() {
+  const [spend, setSpend] = useState<Stats["spend"] | null>(null);
+  useEffect(() => {
+    api<Stats>("/api/stats?period=30").then(
+      (d) => setSpend(d.spend),
+      () => setSpend(null),
+    );
+  }, []);
+  if (!spend) return null;
+  return <SpendCard spend={spend} />;
 }

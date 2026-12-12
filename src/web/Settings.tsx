@@ -1,7 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
-import { SETUP } from "./Signals";
 import { SETUP_KEYS } from "../shared/settings";
-import { api, c, card, day, dim, h2, p, primary, secondary } from "./ui";
+import { api, c, card, day, dim, h2, p, primary, secondary, SETUP } from "./ui";
 
 interface Spec {
   key: string;

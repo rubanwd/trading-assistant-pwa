@@ -800,6 +800,8 @@ export class Engine extends DurableObject<Env> {
         for (const due of await this.dueReports(now, desk)) await this.runReport(desk, due.kind, due.date);
         return;
       case "weekly":
+        // Тижневий розбір — про сигнали: без них нема чого розбирати, а виклик Opus коштує.
+        if ((await this.setting("signals_enabled", "on")) === "off") return;
         await this.runWeekly(now, desk);
         return;
       case "cleanup":
@@ -1533,6 +1535,11 @@ export class Engine extends DurableObject<Env> {
     const summary: SignalsSummary = { updated: 0, detection: false, detected: 0, filtered: {}, reviewed: 0, published: 0, rejected: 0, notes: [] };
     ds.signals = summary;
     summary.updated = await this.trackSignals(now, desk, ds);
+    // Сигнали вимкнені: відкриті доводимо до виходу, нових не шукаємо — ні кандидатів, ні викликів моделі.
+    if ((await this.setting("signals_enabled", "on")) === "off") {
+      summary.notes.push("сигнали вимкнені: нові сетапи не шукались");
+      return;
+    }
     if (!ds.scan) {
       summary.notes.push("скан не вдався: нові сетапи не шукались");
       return;

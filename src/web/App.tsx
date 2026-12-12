@@ -4,25 +4,17 @@ import { AiSettings } from "./Ai";
 import { Bots } from "./Bots";
 import { PickHistory } from "./PickHistory";
 import { Settings } from "./Settings";
-import { Signals } from "./Signals";
-import { Stats } from "./Stats";
+import { Spend } from "./Stats";
 import { c, DeskContext, getDesk, OFFLINE_EVENT, p, setDesk as storeDesk, time } from "./ui";
 import { DESK_LABEL, DESKS, type Desk } from "../shared/desk";
 import { AI_BOT } from "../shared/bots";
 
-type Tab = "bots" | "signals" | "reports" | "stats" | "settings" | "ai" | "picks";
-const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["bots", "signals", "reports", "stats"];
-const TABS: Record<Tab, string> = { bots: "Боти", signals: "Сигнали", reports: "Звіти", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
+type Tab = "bots" | "reports" | "stats" | "settings" | "ai" | "picks";
+const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["bots", "reports", "stats"];
+const TABS: Record<Tab, string> = { bots: "Боти", reports: "Звіти", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
 
 /** Іконки нижньої панелі: прості лінії, колір бере від тексту кнопки. */
 const ICON: Record<Exclude<Tab, "settings" | "ai" | "picks">, ReactNode> = {
-  signals: (
-    <>
-      <circle cx="12" cy="12" r="8" />
-      <circle cx="12" cy="12" r="4" />
-      <circle cx="12" cy="12" r="0.5" />
-    </>
-  ),
   reports: (
     <>
       <rect x="5" y="3" width="14" height="18" rx="2" />
@@ -105,24 +97,21 @@ function OfflineBanner() {
 }
 
 export function App() {
-  // Сповіщення відкриває застосунок з ?report=<id> або ?signal=<id>.
+  // Сповіщення відкриває застосунок з ?report=<id>.
   const query = new URLSearchParams(location.search);
   const initialReport = Number(query.get("report")) || null;
-  const initialSignal = Number(query.get("signal")) || null;
   const initialBot = query.get("bot");
-  const [tab, setTab] = useState<Tab>(initialSignal ? "signals" : initialReport ? "reports" : "bots");
+  const [tab, setTab] = useState<Tab>(initialReport ? "reports" : "bots");
   const [botId, setBotId] = useState<string | null>(initialBot);
   // Куди повертатись з «Історії ідей»: її одкривають і з асистента, і зі «Статистики».
   const [picksBack, setPicksBack] = useState<{ tab: Tab; bot: string | null }>({ tab: "bots", bot: null });
   const [reportId, setReportId] = useState<number | null>(initialReport);
-  const [signalId, setSignalId] = useState<number | null>(initialSignal);
   const [desk, setDeskState] = useState<Desk>(getDesk);
 
   const switchDesk = (d: Desk) => {
     if (d === desk) return;
     storeDesk(d);
     setDeskState(d);
-    setSignalId(null);
     setReportId(null);
     // Асистент є в обох режимах, тож його сторінка лишається відкритою; паперові боти — лише крипто.
     const keepBot = botId === AI_BOT.id;
@@ -136,10 +125,10 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
-  const open = (kind: "report" | "signal", id: number | null) => {
-    (kind === "report" ? setReportId : setSignalId)(id);
-    setTab(kind === "report" ? "reports" : "signals");
-    history.replaceState(null, "", id ? `/?${kind}=${id}` : "/");
+  const openReport = (id: number | null) => {
+    setReportId(id);
+    setTab("reports");
+    history.replaceState(null, "", id ? `/?report=${id}` : "/");
     window.scrollTo(0, 0);
   };
   const go = (t: Tab) => {
@@ -202,18 +191,15 @@ export function App() {
         <OfflineBanner />
         {/* key: при зміні режиму екрани монтуються заново й беруть дані нового режиму. */}
         <DeskContext.Provider value={desk} key={desk}>
-          {tab === "signals" && <Signals openId={signalId} onOpen={(id) => open("signal", id)} />}
-          {tab === "bots" && (
-            <Bots
-              openId={botId}
-              onOpen={openBot}
-              onOpenReport={(id) => open("report", id)}
-              onOpenSignal={(id) => open("signal", id)}
-              onOpenPicks={openPicks}
-            />
+          {tab === "bots" && <Bots openId={botId} onOpen={openBot} onOpenReport={openReport} onOpenPicks={openPicks} />}
+          {tab === "reports" && <Reports openId={reportId} onOpen={openReport} />}
+          {/* «Статистика» — це облік ідей скану й витрати на моделі: сигналів у застосунку більше немає. */}
+          {tab === "stats" && (
+            <>
+              <PickHistory />
+              <Spend />
+            </>
           )}
-          {tab === "reports" && <Reports openId={reportId} onOpen={(id) => open("report", id)} />}
-          {tab === "stats" && <Stats onOpenPicks={openPicks} />}
           {tab === "picks" && <PickHistory onBack={closePicks} />}
         </DeskContext.Provider>
         {tab === "settings" && <Settings onBack={() => go("bots")} onOpenAi={() => go("ai")} />}
@@ -240,7 +226,6 @@ export function App() {
             onClick={() => {
               setTab(t);
               history.replaceState(null, "", "/");
-              if (t === "signals") setSignalId(null);
               if (t === "reports") setReportId(null);
               if (t === "bots") setBotId(null);
             }}
