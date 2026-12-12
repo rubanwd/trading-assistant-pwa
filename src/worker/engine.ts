@@ -97,9 +97,9 @@ import { atr, ema, last as lastOf, percentileOfLast } from "./indicators";
 import {
   atr1hAt,
   baseline,
-  confirms,
   eventFeeR,
   eventOrder,
+  findSpike,
   resolveEvent,
   windowMove,
   type Move,
@@ -291,6 +291,10 @@ const PROFILE_MODE_KEY = "vp-mode";
 const EVENT_QUEUE_KEY = "evt-queue";
 /** Час найновішого оголошення Bybit, яке бот подій уже бачив. */
 const EVENT_SEEN_KEY = "evt-ann-at";
+/** Усі безстрокові контракти Bybit: список, із яким звіряються оголошення. Оновлюється раз на добу. */
+const EVENT_SYMBOLS_KEY = "evt-symbols";
+/** Як довго список контрактів вважається свіжим. */
+const EVENT_SYMBOLS_TTL = 20 * HOUR;
 /** Коли швидкий шлях останнього разу записав відмову: щоб не писати рядок кожні 2 хвилини. */
 const EVENT_PULSE_ERR_KEY = "evt-pulse-err";
 /** Як часто записувати ту саму відмову швидкого шляху. */
@@ -354,7 +358,8 @@ interface EventPositionBody {
     url: string;
     news: { category: string; impact: string; sentiment: string; relevance: number } | null;
   };
-  reaction: { movePct: number; moveSigma: number; volMult: number; ageMin: number };
+  /** `movePct`/`moveSigma`/`volMult` — свічка сплеску; `sincePct` — рух від події до входу. */
+  reaction: { movePct: number; moveSigma: number; volMult: number; sincePct: number; ageMin: number };
   ai: EventVerdict | null;
 }
 
@@ -373,6 +378,8 @@ export interface EventCycleDetail {
     movePct: number | null;
     moveSigma: number | null;
     volMult: number | null;
+    /** Рух від події до моменту рішення, %: скільки ціна пройшла без бота. */
+    sincePct: number | null;
     aiVerdict: string | null;
     aiProbability: number | null;
     aiReason: string | null;
@@ -721,6 +728,10 @@ export class Engine extends DurableObject<Env> {
         ...Array.from({ length: Math.ceil(symbols.length / CHUNK_SIZE) }, (_, i) => `scan:${desk}:${i}`),
         `scan:${desk}:done`,
         `news:${desk}`,
+        // Відразу після новин, і в кожному циклі: новина живе 'evt_max_age_min' хвилин, а крок новин
+        // ходить раз на півгодини. Коли бот подій ішов перед ними (разом з рештою ботів, раз на годину),
+        // найсвіжіша новина в базі була щонайменше на 30 хвилин старша за вікно й жодна не проходила.
+        ...(desk === "crypto" ? ["bot:evt:run"] : []),
         `signals:${desk}`,
         `pick:${desk}`,
       );
@@ -1993,6 +2004,11 @@ export class Engine extends DurableObject<Env> {
   /**
    * Кроки ботів: раз на годину (перший цикл нової години UTC). Список монет і свічки спільні для всіх ботів,
    * далі кожен бот має свій крок run. Вимкнений бот лише знімає ордери й доводить відкриті позиції до закриття.
+   *
+   * Бот подій — виняток: його крок ставить `startPipeline` після кроку новин і в кожному циклі, а не раз
+   * на годину. Він нічого не ставить на закриття свічки 1h, зате читає щойно зібрані новини, тож іти
+   * попереду них йому немає сенсу. У `due` він лишається лише для того, щоб спільний список монет
+   * оновлювався й тоді, коли з ботів увімкнено самого його.
    */
   private async botSteps(now: number): Promise<string[]> {
     const hour = Math.floor(now / HOUR);
@@ -2005,7 +2021,7 @@ export class Engine extends DurableObject<Env> {
     const size = await this.botUniverseSize();
     const need = await this.botUniverseNeed();
     const data = need ? ["bot:universe", ...Array.from({ length: Math.ceil(size / BOT_CHUNK) }, (_, i) => `bot:data:${i}`)] : [];
-    return [...data, ...due.map((id) => `bot:${id}:run`)];
+    return [...data, ...due.filter((id) => id !== "evt").map((id) => `bot:${id}:run`)];
   }
 
   private async runBotStep(step: string, now: number): Promise<void> {
@@ -2607,6 +2623,33 @@ export class Engine extends DurableObject<Env> {
   // ── Бот подій ────────────────────────────────────────────────────────────
 
   /**
+   * Монети, по яких бот подій приймає оголошення біржі: усі безстрокові USDT-контракти Bybit, а не топ-30
+   * за капіталізацією. Лістинги й делістинги якраз і стосуються дрібних монет, тож звіряння з топом не давало
+   * жодного збігу: за перші чотири доби в проді жодне оголошення не потрапило навіть у чергу.
+   *
+   * Список лежить у сховищі рушія й оновлюється раз на добу. Оновлює його лише швидкий шлях (`refresh`):
+   * крок бота на це запитів не витрачає й бере те, що є. Без списку (перший запуск, відмова біржі)
+   * лишається топ за капіталізацією — гірше, але не гірше за те, що було.
+   */
+  private async eventSymbols(now: number, cfg: EventConfig, refresh: boolean): Promise<string[]> {
+    const cached = await this.ctx.storage.get<{ at: number; symbols: string[] }>(EVENT_SYMBOLS_KEY);
+    if (cached?.symbols.length && now - cached.at < EVENT_SYMBOLS_TTL) return cached.symbols;
+    if (refresh) {
+      try {
+        const symbols = (await new BybitLinear(this.http).linearUsdt()).map((i) => i.symbol);
+        if (symbols.length) {
+          await this.ctx.storage.put(EVENT_SYMBOLS_KEY, { at: now, symbols });
+          return symbols;
+        }
+      } catch {
+        // Біржа не відповіла: працюємо зі старим списком, наступний опит спробує знову.
+      }
+    }
+    if (cached?.symbols.length) return cached.symbols;
+    return ((await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY))?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN);
+  }
+
+  /**
    * Швидкий шлях бота подій: окремий Cron раз на 2 хвилини. Нічого не рахує, моделі не викликає
    * і в базу не пише, поки нічого не сталося — лише опитує оголошення Bybit (два запити) і,
    * якщо серед них є нове по монеті зі списку бота, ставить крок bot:evt:run у чергу.
@@ -2622,7 +2665,7 @@ export class Engine extends DurableObject<Env> {
     if (values[botEnabledKey("evt")] === "off" || values.evt_fast_pulse === "off") return { checked: false, fresh: 0, queued: 0 };
     const cfg = eventConfig(values);
     const now = Date.now();
-    const symbols = ((await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY))?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN);
+    const symbols = await this.eventSymbols(now, cfg, true);
     const since = (await this.ctx.storage.get<number>(EVENT_SEEN_KEY)) ?? now - HOUR;
 
     const items: RawAnnouncement[] = [];
@@ -2682,7 +2725,11 @@ export class Engine extends DurableObject<Env> {
   private async enqueueUrgent(step: string): Promise<void> {
     const state = await this.pipelineState();
     if (state) {
-      if (!state.steps.includes(step)) state.steps.unshift(step);
+      // Крок може вже стояти в плані циклу далеко позаду (bot:evt:run там тепер завжди):
+      // подія чекати до нього не повинна, тож переносимо наперед, а не додаємо другий раз.
+      const at = state.steps.indexOf(step);
+      if (at > 0) state.steps.splice(at, 1);
+      if (at !== 0) state.steps.unshift(step);
       await this.ctx.storage.put(PIPELINE_KEY, state);
       return;
     }
@@ -2822,11 +2869,14 @@ export class Engine extends DurableObject<Env> {
     const queue = (await this.ctx.storage.get<EventCandidate[]>(EVENT_QUEUE_KEY)) ?? [];
     const symbols = ((await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY))?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN);
     const inUniverse = new Set(symbols);
+    // Новини лишаються в межах топ-N: їхні монети й так беруться зі списку сканера. Оголошення біржі
+    // стосуються будь-якого контракту, тож черга швидкого шляху звіряється з повним списком Bybit.
+    const tradable = new Set(await this.eventSymbols(now, cfg, false));
     const fromNews = enabled ? await this.eventNewsCandidates(now, cfg, inUniverse).catch((e) => {
       errors.push(`новини: ${String(e)}`.slice(0, 200));
       return [] as EventCandidate[];
     }) : [];
-    const pending = [...queue.filter((q) => inUniverse.has(q.symbol)), ...fromNews].sort((a, b) => b.at - a.at);
+    const pending = [...queue.filter((q) => tradable.has(q.symbol) || inUniverse.has(q.symbol)), ...fromNews].sort((a, b) => b.at - a.at);
     const take = pending.slice(0, EVENT_PER_STEP);
     // Черга лишає собі оголошення, до яких крок не дійшов: інакше подія згубилась би зовсім (новини
     // повернуться самі, бо їх шукає запит до таблиці news). Усе інше — розглянуте або не з нашого списку.
@@ -2846,7 +2896,9 @@ export class Engine extends DurableObject<Env> {
       const hash = await eventHash(candidate);
       // null — жодне сито події ще не відхилило; наприкінці це означає «взято».
       let decision: EventDecision | null = null;
+      // `move` — свічка сплеску (на ній перевіряються пороги), `since` — увесь рух від події до входу.
       let move: Move | null = null;
+      let since: Move | null = null;
       let atr1h: number | null = null;
       let ai: EventVerdict | null = null;
       let positionId: number | null = null;
@@ -2867,18 +2919,23 @@ export class Engine extends DurableObject<Env> {
         }
 
         if (decision === null) {
-          // Цінове підтвердження: той самий код, що в бектесті, лише на відрізку від події до зараз.
+          // Цінове підтвердження: той самий код, що в бектесті. Пороги міряються на окремій свічці 5m
+          // (`findSpike`), а не в середньому по відрізку «подія → зараз»: середнє ділиться на довжину
+          // відрізка, тож через півгодини після новини поріг 20× вимагав би вже ~120× в одній свічці.
           const [m5, h1] = await Promise.all([candles5m(candidate.symbol), market.candles(candidate.symbol, "1h", 300)]);
           const from = m5.findIndex((c) => c.closeTime > candidate.at);
-          move = from < 0 ? null : windowMove(m5, from, m5.length - 1, baseline(m5, cfg.volWindow));
+          const base = from < 0 ? null : baseline(m5, cfg.volWindow);
+          const spike = base ? findSpike(m5, from, base, cfg, candidate.side) : null;
+          since = base ? windowMove(m5, from, m5.length - 1, base) : null;
+          move = spike?.move ?? null;
           const atrSeries = atr(h1);
           atr1h = atr1hAt(h1, atrSeries, now);
-          if (!move || atr1h === null) decision = "no_candles";
-          else if (!confirms(move, cfg)) decision = "no_confirm";
-          // Рух має бути в той самий бік, що й подія: інакше ринок прочитав її інакше, ніж код.
-          else if ((move.ret >= 0 ? "long" : "short") !== candidate.side) decision = "no_confirm";
+          if (!since || atr1h === null) decision = "no_candles";
+          else if (!move) decision = "no_confirm";
+          // Сплеск міг уже відкотитись: вхід за ринком має сенс лише поки ціна тримається в бік події.
+          else if ((since.ret >= 0 ? "long" : "short") !== candidate.side) decision = "no_confirm";
           else {
-            const order = eventOrder(candidate.side, move.price, atr1h, cfg);
+            const order = eventOrder(candidate.side, since.price, atr1h, cfg);
             if (!order) decision = "no_candles";
             else if (cfg.requireAi && aiToday >= cfg.maxAiPerDay) decision = "ai_budget";
             else {
@@ -2892,7 +2949,7 @@ export class Engine extends DurableObject<Env> {
                       announceType: candidate.announceType,
                       news: candidate.news ?? null,
                       ageMin,
-                      reaction: { movePct: move.ret * 100, moveSigma: move.moveMult, volMult: move.volMult },
+                      reaction: { movePct: move.ret * 100, moveSigma: move.moveMult, volMult: move.volMult, sinceEventPct: since.ret * 100 },
                       trade: {
                         side: order.side,
                         stopPct: stopDistancePct(order.entry, order.stop),
@@ -2930,6 +2987,7 @@ export class Engine extends DurableObject<Env> {
                     movePct: Number((move.ret * 100).toFixed(2)),
                     moveSigma: Number(move.moveMult.toFixed(2)),
                     volMult: Number(move.volMult.toFixed(2)),
+                    sincePct: Number((since.ret * 100).toFixed(2)),
                     ageMin,
                   },
                   ai,
@@ -2997,6 +3055,7 @@ export class Engine extends DurableObject<Env> {
         movePct: move ? Number((move.ret * 100).toFixed(2)) : null,
         moveSigma: move ? Number(move.moveMult.toFixed(2)) : null,
         volMult: move ? Number(move.volMult.toFixed(2)) : null,
+        sincePct: since ? Number((since.ret * 100).toFixed(2)) : null,
         aiVerdict: ai?.verdict ?? null,
         aiProbability: ai?.probabilityPct ?? null,
         aiReason: ai?.reason ?? null,

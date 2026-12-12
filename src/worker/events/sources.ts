@@ -68,11 +68,10 @@ export async function fetchAnnouncements(
 const STOP_TICKERS = new Set(["S", "AI", "ETF", "SEC", "CEO", "CFO", "USD", "US", "UK", "EU", "IPO", "NFT", "DAO", "API", "ATH", "GDP", "FED", "CPI", "AND", "FOR", "THE", "NEW", "ALL", "NOT", "NOW", "WILL", "TOP", "BUY", "WEB"]);
 
 /**
- * Монети, яких стосується заголовок. Тикер має стояти у заголовку великими літерами (як його пишуть біржі
- * й новини) і бути у списку бота: так «near» у звичайному тексті не стає монетою NEAR.
- * Повертає символи контрактів, не назви монет.
+ * Покажчик «слово в заголовку → символ контракту». Будується один раз на список: монет у ньому
+ * кілька сотень (усі безстрокові контракти Bybit), а заголовків за один опит — кілька десятків.
  */
-export function matchSymbols(title: string, symbols: string[]): string[] {
+export function symbolIndex(symbols: string[]): Map<string, string> {
   const byCoin = new Map<string, string>();
   for (const s of symbols) {
     const base = s.replace(/USDT$/, "");
@@ -81,6 +80,16 @@ export function matchSymbols(title: string, symbols: string[]): string[] {
     // Оголошення біржі часто пишуть повну назву контракту («Delisting of DOGEUSDT Perpetual»).
     byCoin.set(s, s);
   }
+  return byCoin;
+}
+
+/**
+ * Монети, яких стосується заголовок. Тикер має стояти у заголовку великими літерами (як його пишуть біржі
+ * й новини) і бути у списку бота: так «near» у звичайному тексті не стає монетою NEAR.
+ * Повертає символи контрактів, не назви монет.
+ */
+export function matchSymbols(title: string, symbols: string[] | Map<string, string>): string[] {
+  const byCoin = Array.isArray(symbols) ? symbolIndex(symbols) : symbols;
   const found = new Set<string>();
   // Токени саме з оригінального тексту: регістр — частина правила.
   for (const token of title.split(/[^A-Za-z0-9]+/)) {
@@ -113,8 +122,9 @@ export interface EventCandidate {
 
 /** Оголошення → кандидати: одне оголошення може стосуватись кількох монет списку. */
 export function announcementCandidates(items: RawAnnouncement[], symbols: string[]): EventCandidate[] {
+  const index = symbolIndex(symbols);
   return items.flatMap((a) =>
-    matchSymbols(a.title, symbols).map((symbol) => ({
+    matchSymbols(a.title, index).map((symbol) => ({
       kind: "announce" as const,
       source: `bybit:${a.type}`,
       announceType: a.type,

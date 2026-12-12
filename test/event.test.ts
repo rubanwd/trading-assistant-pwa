@@ -7,13 +7,14 @@ import {
   confirms,
   detectSpikes,
   eventFeeR,
+  findSpike,
   eventOrder,
   resolveEvent,
   tradeSide,
   windowMove,
   type EventRules,
 } from "../src/worker/bots/event";
-import { ANNOUNCE_SIDE, announcementCandidates, fetchAnnouncements, matchSymbols } from "../src/worker/events/sources";
+import { ANNOUNCE_SIDE, announcementCandidates, fetchAnnouncements, matchSymbols, symbolIndex } from "../src/worker/events/sources";
 import { EVENT_WIN_BASE_RATE, eventReviewInput, sanitizeEventVerdict } from "../src/worker/events/review";
 import type { Candle } from "../src/worker/market/types";
 
@@ -96,6 +97,44 @@ describe("основа порівняння й цінове підтвердже
     expect(spikes[1]!.moveSide).toBe("short");
     expect(spikes[0]!.atr1h).toBeCloseTo(2, 6);
   });
+
+  it("сплеск шукається на окремій свічці, а не в середньому по відрізку «подія → зараз»", () => {
+    // Сплеск на 288-й свічці, далі ще шість звичайних: ринок смикнувся й завмер.
+    const tail = [m5(288, { close: 102.5, high: 102.5, volume: 250 })];
+    for (let i = 289; i < 295; i++) tail.push(m5(i, { open: 102.5, close: 102.5, high: 102.6, low: 102.4, volume: 10 }));
+    const candles = history(...tail);
+    const base = baseline(candles, 288);
+
+    // Відрізок цілком порогів уже не проходить: обсяг поділено на сім свічок.
+    const whole = windowMove(candles, 288, candles.length - 1, base)!;
+    expect(whole.volMult).toBeLessThan(rules.minVolMult);
+    expect(confirms(whole, rules)).toBe(false);
+
+    // Свічка сплеску проходить, і саме її знаходить findSpike.
+    const spike = findSpike(candles, 288, base, rules, "long")!;
+    expect(spike.index).toBe(288);
+    expect(spike.move.volMult).toBeCloseTo(25, 2);
+  });
+
+  it("сплеск у протилежний до події бік підтвердженням не є", () => {
+    const candles = history(m5(288, { open: 100, close: 97.5, high: 100, low: 97.5, volume: 250 }));
+    const base = baseline(candles, 288);
+    expect(findSpike(candles, 288, base, rules, "short")!.index).toBe(288);
+    expect(findSpike(candles, 288, base, rules, "long")).toBe(null);
+    // Без заданого боку береться будь-який.
+    expect(findSpike(candles, 288, base, rules, null)!.index).toBe(288);
+  });
+
+  it("findSpike бере першу придатну свічку й не дивиться перед подією", () => {
+    const candles = history(
+      m5(288, { close: 102.5, high: 102.5, volume: 250 }),
+      m5(289, { open: 102.5, close: 105, high: 105, volume: 260 }),
+    );
+    const base = baseline(candles, 288);
+    expect(findSpike(candles, 288, base, rules, "long")!.index).toBe(288);
+    expect(findSpike(candles, 289, base, rules, "long")!.index).toBe(289);
+    expect(findSpike(candles, 290, base, rules, "long")).toBe(null);
+  });
 });
 
 describe("бік і геометрія угоди", () => {
@@ -177,6 +216,14 @@ describe("джерела подій", () => {
     expect(matchSymbols("", symbols)).toEqual([]);
   });
 
+  it("покажчик символів будується один раз і дає той самий збіг", () => {
+    const index = symbolIndex(symbols);
+    expect(matchSymbols("Bybit Will List NEAR Protocol", index)).toEqual(["NEARUSDT"]);
+    expect(matchSymbols("Bybit Will List NEAR Protocol", symbols)).toEqual(matchSymbols("Bybit Will List NEAR Protocol", index));
+    // Повний список контрактів біржі, а не топ-30: дрібна монета теж має збігтися.
+    expect(matchSymbols("Delisting of TINYUSDT Perpetual", symbolIndex([...symbols, "TINYUSDT"]))).toEqual(["TINYUSDT"]);
+  });
+
   it("напрям задає тип оголошення, а не текст", () => {
     expect(ANNOUNCE_SIDE.new_crypto).toBe("long");
     expect(ANNOUNCE_SIDE.delistings).toBe("short");
@@ -219,7 +266,7 @@ describe("агент підтвердження події", () => {
     announceType: null,
     news: { category: "regulation", impact: "high", sentiment: "positive", relevance: 0.9 },
     ageMin: 12,
-    reaction: { movePct: 2.531, moveSigma: 5.44, volMult: 24.77 },
+    reaction: { movePct: 2.531, moveSigma: 5.44, volMult: 24.77, sinceEventPct: 3.129 },
     trade: { side: "long" as const, stopPct: 3.14159, targetR: 2, maxHoldHours: 12 },
     market: { atrRank: 0.4, coinTrend1h: "up" as const },
   };
@@ -229,7 +276,7 @@ describe("агент підтвердження події", () => {
     const text = JSON.stringify(input);
     expect(text).not.toContain("ЗАГОЛОВОК");
     expect(text).not.toContain("http");
-    expect(input.price_reaction).toEqual({ move_pct: 2.53, move_in_typical_candles: 5.4, volume_vs_normal: 24.8 });
+    expect(input.price_reaction).toEqual({ move_pct: 2.53, move_in_typical_candles: 5.4, volume_vs_normal: 24.8, move_since_event_pct: 3.13 });
     expect(input.trade.stop_distance_pct).toBe(3.14);
     expect(input.win_base_rate_pct).toBe(EVENT_WIN_BASE_RATE);
   });

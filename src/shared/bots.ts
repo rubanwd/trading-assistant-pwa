@@ -798,7 +798,7 @@ export const EVENT_DEFAULTS: EventConfig = {
   cooldownHours: 12,
   direction: "momentum",
   sides: "both",
-  maxAgeMin: 30,
+  maxAgeMin: 45,
   minRelevance: 0.7,
   minImpact: "high",
   requireAi: true,

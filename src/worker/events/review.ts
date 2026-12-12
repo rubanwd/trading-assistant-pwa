@@ -44,8 +44,11 @@ export interface EventReviewArgs {
   news: { category: string; impact: string; sentiment: string; relevance: number } | null;
   /** Скільки хвилин минуло від публікації події. */
   ageMin: number;
-  /** Реакція ціни після події, порахована кодом. */
-  reaction: { movePct: number; moveSigma: number; volMult: number };
+  /**
+   * Реакція ціни після події, порахована кодом: `movePct`, `moveSigma` і `volMult` — свічка сплеску
+   * (та сама, яку міряє бектест), `sinceEventPct` — увесь рух від моменту події до входу.
+   */
+  reaction: { movePct: number; moveSigma: number; volMult: number; sinceEventPct: number };
   /** Геометрія угоди від коду. */
   trade: { side: Side; stopPct: number; targetR: number; maxHoldHours: number };
   /** Ринок навколо, з тих самих свічок 1h, які крок уже взяв. */
@@ -74,6 +77,7 @@ export function eventReviewInput(a: EventReviewArgs) {
       move_pct: Number(a.reaction.movePct.toFixed(2)),
       move_in_typical_candles: Number(a.reaction.moveSigma.toFixed(1)),
       volume_vs_normal: Number(a.reaction.volMult.toFixed(1)),
+      move_since_event_pct: Number(a.reaction.sinceEventPct.toFixed(2)),
     },
     trade: {
       side: a.trade.side,
@@ -91,15 +95,17 @@ export const EVENT_SYSTEM = `Ти оцінюєш угоду на події дл
 Самого заголовка ти не бачиш і не маєш його просити: новина вже перетворена на поля.
 Усі рівні, стоп і ціль порахував код. Не пропонуй інших рівнів, не називай розміру позиції, не змінюй напряму.
 
-Що означають поля реакції:
-- move_pct — на скільки відсотків ціна вже пройшла від моменту події;
+Що означають поля реакції (перші три — про свічку сплеску, ту саму, на якій код побачив реакцію):
+- move_pct — рух цієї свічки у відсотках;
 - move_in_typical_candles — цей рух у типових рухах свічки для цієї монети (скільки це «сигм»);
-- volume_vs_normal — обсяг після події проти звичайного.
+- volume_vs_normal — обсяг цієї свічки проти звичайного;
+- move_since_event_pct — увесь рух від моменту події до входу: саме стільки ціна вже пройшла без тебе.
 Код уже перевірив, що реакція проходить пороги, і що напрям угоди збігається з напрямом реакції.
 
 Головне питання: цей рух уже закінчився чи має продовження. Наївні аргументи «новина хороша, тому ціна зросте»
 тут не працюють: ринок уже відреагував, і бот входить після реакції.
-Ознаки проти угоди: подія стара (age_minutes велике), рух уже дуже великий (move_in_typical_candles високе
+Ознаки проти угоди: подія стара (age_minutes велике), ціна вже пройшла більшу частину руху
+(move_since_event_pct помітно більший за move_pct), рух уже дуже великий (move_in_typical_candles високе
 при малому volume_vs_normal), подія дрібна або давно відома ринку, тренд монети проти угоди,
 atr_rank близький до 1 (ринок уже розгойданий, і стоп від ATR стоїть широко).
 Ознаки за угоду: свіжа подія з першоджерела, обсяг явно вищий за звичайний, рух помірний, тренд монети за угоду.

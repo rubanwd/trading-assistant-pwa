@@ -183,6 +183,31 @@ export function detectSpikes(m5: Candle[], h1: Candle[], rules: EventRules): Spi
   return out;
 }
 
+/**
+ * Сплеск після події: перша свічка 5m, на якій обсяг і розмах разом проходять пороги.
+ *
+ * Міряти треба саме окрему свічку, а не весь відрізок «подія → зараз»: обсяг відрізка ділиться на
+ * його довжину, тож через 25 хвилин після новини поріг 20× вимагав би вже ~100× в одній свічці,
+ * а поріг руху ріс би як √n. Бектест (`detectSpikes`) рахує одну свічку — рушій має рахувати так само.
+ *
+ * `side` — напрям, який задала сама подія: сплеск у протилежний бік підтвердженням не є.
+ */
+export function findSpike(
+  m5: Candle[],
+  from: number,
+  base: Baseline,
+  rules: EventRules,
+  side: Side | null,
+): { move: Move; index: number } | null {
+  for (let i = Math.max(from, 0); i < m5.length; i++) {
+    const move = windowMove(m5, i, i, base);
+    if (!move || !confirms(move, rules)) continue;
+    if (side && (move.ret >= 0 ? "long" : "short") !== side) continue;
+    return { move, index: i };
+  }
+  return null;
+}
+
 /** Бік угоди: напрям руху або проти нього, з урахуванням дозволених боків. */
 export function tradeSide(spike: Pick<Spike, "moveSide">, rules: EventRules): Side | null {
   const side: Side = rules.direction === "momentum" ? spike.moveSide : spike.moveSide === "long" ? "short" : "long";

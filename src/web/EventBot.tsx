@@ -66,7 +66,8 @@ const KIND: Record<Kind, string> = { announce: "оголошення біржі"
 interface Verdict { verdict: "trade" | "skip"; probabilityPct: number; reason: string; note: string }
 interface Body {
   event: { kind: Kind; source: string; announceType: string | null; at: string; url: string; news: { category: string; impact: string; sentiment: string; relevance: number } | null };
-  reaction: { movePct: number; moveSigma: number; volMult: number; ageMin: number };
+  /** `sincePct` — рух від події до входу; у позицій, відкритих до цієї зміни, його немає. */
+  reaction: { movePct: number; moveSigma: number; volMult: number; sincePct?: number; ageMin: number };
   ai: Verdict | null;
 }
 interface Position {
@@ -111,7 +112,7 @@ interface EventRow {
   position_id: number | null;
 }
 interface Detail {
-  events: { symbol: string; kind: Kind; source: string; at: string; ageMin: number; decision: Decision; side: Side | null; movePct: number | null; moveSigma: number | null; volMult: number | null; aiVerdict: string | null; aiProbability: number | null; aiReason: string | null; aiNote: string | null }[];
+  events: { symbol: string; kind: Kind; source: string; at: string; ageMin: number; decision: Decision; side: Side | null; movePct: number | null; moveSigma: number | null; volMult: number | null; sincePct: number | null; aiVerdict: string | null; aiProbability: number | null; aiReason: string | null; aiNote: string | null }[];
   queue: number;
   resolved: Record<"target" | "stop" | "timeout", number>;
   opened: number;
@@ -160,12 +161,13 @@ function Header({ d }: { d: Page }) {
       <p style={{ ...p, fontSize: 13 }}>
         Події беруться з двох джерел: <b>оголошення Bybit</b> (нові контракти — у лонг, делістинги — у шорт; напрямок задає тип оголошення, а не модель) і{" "}
         <b>новини після сортувальника</b> (вплив не нижче «{cfg.minImpact}», релевантність від {cfg.minRelevance}). Заголовків ніхто, крім сортувальника, не читає: монету код
-        дістає зі списку топ-{cfg.topN} за капіталізацією, звіряючи лише тикери великими літерами.
+        дістає зі списку, звіряючи лише тикери великими літерами. Для новин цей список — топ-{cfg.topN} за капіталізацією, для оголошень біржі — усі безстрокові контракти
+        Bybit: лістинги й делістинги якраз і стосуються дрібних монет.
       </p>
       <p style={{ ...p, fontSize: 13 }}>
-        Далі подію має підтвердити <b>ціна</b>: обсяг після події не менше {cfg.minVolMult}× середнього за {Math.round(cfg.volWindow / 12)} год, рух не менше{" "}
-        {cfg.minMoveMult}× типового{cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше {cfg.minMovePct}% абсолютних. Подія старша за {cfg.maxAgeMin} хв в
-        угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік руху" : "проти руху"}, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R,
+        Далі подію має підтвердити <b>ціна</b>: після події має знайтись свічка 5m, у якій обсяг не менше {cfg.minVolMult}× середнього за{" "}
+        {Math.round(cfg.volWindow / 12)} год, а рух не менше {cfg.minMoveMult}× типового{cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше{" "}
+        {cfg.minMovePct}% абсолютних — і ціна має триматись у бік події до самого входу. Подія старша за {cfg.maxAgeMin} хв в угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік руху" : "проти руху"}, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R,
         найдовше {cfg.maxHoldHours} год; та сама монета після події відпочиває {cfg.cooldownHours} год. Разом до {cfg.maxPositions}{" "}
         {cfg.maxPositions === 1 ? "позиції" : "позицій"}
         {cfg.sides === "both" ? "" : cfg.sides === "long" ? ", лише лонги" : ", лише шорти"}.
@@ -236,8 +238,8 @@ function Open({ d }: { d: Page }) {
               <span>тейк {fmtPrice(x.target)}</span>
             </div>
             <span style={{ ...num, fontSize: 12, color: c.dim }}>
-              вхід {fmtPrice(x.entry)} ({day(x.opened_at)} {time(x.opened_at)}) · стоп {stopPct(x).toFixed(2)}% · рух на подію {signed(x.body.reaction.movePct, 2)}% ·
-              обсяг {x.body.reaction.volMult.toFixed(1)}× · {x.body.reaction.moveSigma.toFixed(1)}σ
+              вхід {fmtPrice(x.entry)} ({day(x.opened_at)} {time(x.opened_at)}) · стоп {stopPct(x).toFixed(2)}% · сплеск {signed(x.body.reaction.movePct, 2)}% ·
+              обсяг {x.body.reaction.volMult.toFixed(1)}× · {x.body.reaction.moveSigma.toFixed(1)}σ{x.body.reaction.sincePct === undefined ? "" : ` · від події ${signed(x.body.reaction.sincePct, 2)}%`}
             </span>
             {x.body.ai && (
               <span style={{ fontSize: 12, color: c.blue }}>
@@ -320,8 +322,8 @@ function PositionRow({ x }: { x: Position }) {
       </span>
       <span style={{ ...num, fontSize: 12, color: c.dim }}>
         {KIND[x.body.event.kind]}
-        {x.body.event.announceType ? ` (${x.body.event.announceType})` : ""} · рух {signed(x.body.reaction.movePct, 2)}% · обсяг {x.body.reaction.volMult.toFixed(1)}× ·{" "}
-        {x.body.reaction.moveSigma.toFixed(1)}σ · вік {Math.round(x.body.reaction.ageMin)} хв
+        {x.body.event.announceType ? ` (${x.body.event.announceType})` : ""} · сплеск {signed(x.body.reaction.movePct, 2)}% · обсяг {x.body.reaction.volMult.toFixed(1)}× ·{" "}
+        {x.body.reaction.moveSigma.toFixed(1)}σ{x.body.reaction.sincePct === undefined ? "" : ` · від події ${signed(x.body.reaction.sincePct, 2)}%`} · вік {Math.round(x.body.reaction.ageMin)} хв
         {x.body.ai ? ` · модель ${x.body.ai.probabilityPct}%` : ""}
       </span>
     </div>
