@@ -61,7 +61,7 @@ import {
   type ChannelSignal,
   type ChannelTrack,
 } from "./bots/channel";
-import { planCycle, resolveTube, TUBE_H1_LIMIT, TUBE_H4_LIMIT, tubeFeatures, tubeFeeR, type CyclePlan, type TubeBias, type TubeFeatures, type TubeStatus } from "./bots/tube";
+import { orderMode, planCycle, resolveTube, TUBE_H1_LIMIT, TUBE_H4_LIMIT, tubeFeatures, tubeFeeR, type CyclePlan, type TubeBias, type TubeFeatures, type TubeStatus } from "./bots/tube";
 import {
   planProfileCycle,
   PROFILE_H1_LIMIT,
@@ -449,6 +449,8 @@ interface BotActiveRow {
   created_at: string;
   symbol: string;
   side: "long" | "short";
+  /** Ціна монети в момент постановки: за нею видно, лімітка це чи стоп-ордер (див. orderMode). */
+  price: number;
   entry: number;
   stop: number;
   target: number;
@@ -465,7 +467,7 @@ export interface TubeOrderBody {
   features: TubeFeatures;
   offsetAtr: number;
   market: MarketRegime;
-  cfg: Pick<TubeConfig, "entryAtr" | "biasRatio" | "biasSide" | "stopAtr" | "targetR" | "minStopPct" | "trendOnly" | "skipNeutral">;
+  cfg: Pick<TubeConfig, "rankFrom" | "entryAtr" | "biasRatio" | "biasSide" | "stopAtr" | "targetR" | "minStopPct" | "trendOnly" | "skipNeutral">;
 }
 
 /** Тіло ордера бота Volume Profile у bot_orders.body. */
@@ -2113,11 +2115,12 @@ export class Engine extends DurableObject<Env> {
   /**
    * Супровід ордерів бота: що сталося з ордерами минулої години й відкритими позиціями (за свічками 15m).
    * Невиконаний ордер знімається — нова година ставить нові. Спільне для всіх ботів, чиї ордери лежать у bot_orders
-   * (High Value Tube, High Value Breakout, Volume Profile). Зміни повертаються готовими statements: їх разом із
+   * (обидва High Value Breakout, Volume Profile). Зміни повертаються готовими statements: їх разом із
    * новими ордерами виконує одна batch.
    */
   private async botMaintain(
     id: BotId,
+    /** Режим бота сьогодні. Кожен ордер усе одно супроводжується за своєю геометрією (orderMode); тут лише для записів. */
     mode: BotMode,
     fees: Fees,
     now: number,
@@ -2130,7 +2133,7 @@ export class Engine extends DurableObject<Env> {
     const db = this.env.DB;
     // 1. Супровід: ордери минулої години й відкриті позиції.
     const active = await db
-      .prepare("SELECT id, created_at, symbol, side, entry, stop, target, expires_at, max_hold_hours, status, filled_at FROM bot_orders WHERE bot = ? AND status IN ('pending', 'open') ORDER BY id")
+      .prepare("SELECT id, created_at, symbol, side, price, entry, stop, target, expires_at, max_hold_hours, status, filled_at FROM bot_orders WHERE bot = ? AND status IN ('pending', 'open') ORDER BY id")
       .bind(id)
       .all<BotActiveRow>();
     const market = this.botMarket();
@@ -2153,8 +2156,10 @@ export class Engine extends DurableObject<Env> {
         continue;
       }
       for (const r of rows) {
+        // Режим беремо з самого ордера, а не з аргументу: у боті, що змінив стратегію, ордери минулої години ще старого типу.
+        const rowMode = orderMode(r);
         let res = resolveTube(
-          { side: r.side, entry: r.entry, stop: r.stop, target: r.target, placedAt: Date.parse(r.created_at), expiresAt: Date.parse(r.expires_at), maxHoldMs: r.max_hold_hours * HOUR, mode },
+          { side: r.side, entry: r.entry, stop: r.stop, target: r.target, placedAt: Date.parse(r.created_at), expiresAt: Date.parse(r.expires_at), maxHoldMs: r.max_hold_hours * HOUR, mode: rowMode },
           m15,
           now,
         );
@@ -2179,7 +2184,7 @@ export class Engine extends DurableObject<Env> {
         if (status === "open" && r.status === "open") continue;
         if (r.status === "pending" && res.filledAt !== null) resolved.filled++;
         if (status !== "open") resolved[status]++;
-        statements.push(update.bind(status, iso(res.filledAt), iso(resolvedAt), res.exitPrice, res.resultR, tubeFeeR(r, status, res.exitPrice, fees, mode), r.id));
+        statements.push(update.bind(status, iso(res.filledAt), iso(resolvedAt), res.exitPrice, res.resultR, tubeFeeR(r, status, res.exitPrice, fees, rowMode), r.id));
       }
     }
 
@@ -2214,7 +2219,7 @@ export class Engine extends DurableObject<Env> {
     const features = [...parts.values()].flatMap((p) => p.features).filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
     errors.push(...[...parts.values()].flatMap((p) => p.errors));
     if (!enabled) note = `бот вимкнено: нові ${word} не ставляться, відкриті позиції ведуться до закриття`;
-    else if (features.length < Math.max(cfg.pickN, Math.ceil(cfg.topN / 2))) note = `ознаки лише для ${features.length} монет: ${word} цієї години не ставляться`;
+    else if (features.length < Math.max(cfg.rankFrom - 1 + cfg.pickN, Math.ceil(cfg.topN / 2))) note = `ознаки лише для ${features.length} монет: ${word} цієї години не ставляться`;
     else {
       plan = planCycle(features, open, cfg, { mode });
       if (plan.idle === "neutral") note = `ринок без напрямку: ${word} цієї години не ставляться`;
@@ -2230,8 +2235,8 @@ export class Engine extends DurableObject<Env> {
           offsetAtr: o.offsetAtr,
           market: plan.market,
           cfg: {
-            entryAtr: cfg.entryAtr, biasRatio: cfg.biasRatio, biasSide: cfg.biasSide, stopAtr: cfg.stopAtr, targetR: cfg.targetR, minStopPct: cfg.minStopPct,
-            trendOnly: cfg.trendOnly, skipNeutral: cfg.skipNeutral,
+            rankFrom: cfg.rankFrom, entryAtr: cfg.entryAtr, biasRatio: cfg.biasRatio, biasSide: cfg.biasSide, stopAtr: cfg.stopAtr, targetR: cfg.targetR,
+            minStopPct: cfg.minStopPct, trendOnly: cfg.trendOnly, skipNeutral: cfg.skipNeutral,
           },
         };
         statements.push(

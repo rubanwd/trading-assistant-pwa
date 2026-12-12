@@ -4,6 +4,7 @@ import { validateSettings } from "../src/shared/settings";
 import {
   MIN_GAP_ATR,
   movementScore,
+  orderMode,
   planCycle,
   rankTube,
   resolveTube,
@@ -43,7 +44,23 @@ function feature(symbol: string, over: Partial<TubeFeatures> = {}): TubeFeatures
   };
 }
 
-const cfg = (over: Partial<TubeConfig> = {}): TubeConfig => ({ ...TUBE_DEFAULTS, entryAtr: 2, stopAtr: 2, targetR: 1, minStopPct: 0, trendOnly: false, skipNeutral: false, ...over });
+/**
+ * Конфіг для перевірки чистих функцій. Значення зафіксовані тут, а не взяті зі стартових: стартові
+ * міняються разом зі стратегією (hvt уже не fade і бере монети з 4-го місця), а правила, які перевіряють
+ * ці тести — відстань ордера, «який ближче», зсув рейтингу — лишаються ті самі.
+ */
+const cfg = (over: Partial<TubeConfig> = {}): TubeConfig => ({
+  ...TUBE_DEFAULTS,
+  rankFrom: 1,
+  biasSide: "counter",
+  entryAtr: 2,
+  stopAtr: 2,
+  targetR: 1,
+  minStopPct: 0,
+  trendOnly: false,
+  skipNeutral: false,
+  ...over,
+});
 
 describe("ознаки й рейтинг руху", () => {
   it("ATR, EMA20, активність обсягу й тренд 4h зі свічок", () => {
@@ -158,6 +175,19 @@ describe("план години", () => {
     expect(plan.orders.map((o) => `${o.symbol}:${o.side}:${o.rank}`)).toEqual(["A:long:1", "A:short:1", "B:long:2", "B:short:2", "C:long:3", "C:short:3"]);
   });
 
+  it("rankFrom зсуває вибір: бот бере монети з потрібного місця рейтингу, і місце потрапляє в ордер", () => {
+    const plan = planCycle(list, [], cfg({ rankFrom: 2, pickN: 2, maxPositions: 10 }));
+    expect(plan.chosen).toEqual(["B", "C"]);
+    expect(plan.orders.map((o) => `${o.symbol}:${o.rank}`)).toEqual(["B:2", "B:2", "C:3", "C:3"]);
+    // Два боти, як у проді (місця 1–3 і 4–6), не беруть ту саму монету.
+    const hvb = planCycle(list, [], cfg({ rankFrom: 1, pickN: 3, maxPositions: 10 })).chosen;
+    const next = planCycle(list, [], cfg({ rankFrom: 4, pickN: 3, maxPositions: 10 })).chosen;
+    expect(hvb).toEqual(["A", "B", "C"]);
+    // Монет у списку лише чотири, тож другому лишається одна — бот бере, скільки є, і не падає.
+    expect(next).toEqual(["D"]);
+    expect(hvb.filter((s) => next.includes(s))).toEqual([]);
+  });
+
   it("лише в бік руху: ціна над EMA20 — лише лонг, під — лише шорт", () => {
     const coins = [feature("A", { score: 3, price: 101, ema20: 100 }), feature("B", { score: 2, price: 99, ema20: 100 })];
     const plan = planCycle(coins, [], cfg({ pickN: 2, maxPositions: 10, trendOnly: true }));
@@ -242,6 +272,20 @@ describe("паперове виконання", () => {
     expect(resolveTube(breakout, m15(hour, [[103, 99, 102], [104, 102, 103]]), placedAt + H).filledAt).toBe(hour + M15);
     expect(resolveTube(breakout, m15(hour, [[103, 99, 102], [103.9, 102, 103]]), placedAt + H).status).toBe("cancelled");
     expect(resolveTube(breakout, m15(hour, [[103, 99, 102], [104.5, 102, 104], [108.5, 103, 108]]), placedAt + H)).toMatchObject({ status: "target", resultR: 1 });
+  });
+
+  it("режим ордера видно з його геометрії: супровід не плутає стару лімітку зі стоп-ордером", () => {
+    // Лонг під ціною постановки — лімітка, над нею — стоп-ордер; для шорта навпаки.
+    expect(orderMode({ side: "long", price: 100, entry: 98 })).toBe("fade");
+    expect(orderMode({ side: "long", price: 100, entry: 102 })).toBe("breakout");
+    expect(orderMode({ side: "short", price: 100, entry: 102 })).toBe("fade");
+    expect(orderMode({ side: "short", price: 100, entry: 98 })).toBe("breakout");
+    // Через це стара лімітка не «виконується» першою ж свічкою після переходу бота на пробій:
+    // ціна весь час вище входу, тож за правилами ліміток ордер лишається невиконаним.
+    const limit: TubeTrade = { side: "long", entry: 98, stop: 94, target: 100, placedAt, expiresAt: placedAt + H, maxHoldMs: 2 * H, mode: "fade" };
+    const candles = m15(hour, [[101, 99, 100], [101, 99, 100], [101, 99, 100], [101, 99, 100]]);
+    expect(resolveTube(limit, candles, placedAt + H).status).toBe("cancelled");
+    expect(resolveTube({ ...limit, mode: "breakout" }, candles, placedAt + H).status).not.toBe("cancelled");
   });
 
   it("комісії: вхід і тейк maker, стоп і за часом taker", () => {
@@ -376,6 +420,8 @@ describe("налаштування бота", () => {
   });
 
   it("бот має назву", () => {
-    expect(BOTS.map((b) => b.name)).toEqual(["High Value Tube", "High Value Breakout", "Channel 20/10", "Funding Carry", "Trend Basket", "Volume Profile", "Counter Trend", "Event Driven"]);
+    expect(BOTS.map((b) => b.name)).toEqual([
+      "High Value Breakout 4–6", "High Value Breakout", "Channel 20/10", "Funding Carry", "Trend Basket", "Volume Profile", "Counter Trend", "Event Driven",
+    ]);
   });
 });

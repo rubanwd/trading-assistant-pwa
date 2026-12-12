@@ -6,12 +6,14 @@ import { marketRegime, trend, type MarketRegime, type Trend } from "../regime";
 import { round, type TimeframeFeatures } from "../snapshot";
 
 /**
- * Бот High Value Tube. Чисті функції: їх викликають і рушій (паперова торгівля щогодини), і бектест.
+ * Боти «труби» (обидва High Value Breakout). Чисті функції: їх викликають і рушій (паперова торгівля щогодини), і бектест.
  *
- * Щогодини: ознаки кожної монети за свічками 1h (ATR, активність обсягу) і 4h (тренд) → бал руху → 3 найрухливіші
- * монети → по лімітному ордеру в лонг під ціною і в шорт над нею, з тейк-профітом і стопом. Ідея: різкий рух
- * («двіж») доходить до лімітки, а тейк забирає відкат. Невиконані ордери через годину знімаються й ставляться заново.
- * Виконання рахує код за свічками 15m: вхід, коли ціна пройшла лімітку, далі стоп, тейк або закриття за часом.
+ * Щогодини: ознаки кожної монети за свічками 1h (ATR, активність обсягу) і 4h (тренд) → бал руху → `pickN` монет
+ * з місця `rankFrom` → по ордеру в лонг і шорт, з тейк-профітом і стопом. Невиконані ордери через годину знімаються
+ * й ставляться заново. Виконання рахує код за свічками 15m.
+ *
+ * Режим breakout (обидва живі боти): стоп-ордери на 2 ATR від ціни входять у бік ривка. Режим fade (лімітки на
+ * відкат) лишився лише для бектесту: на ньому бот за 3 роки дав −0.008R на угоду.
  */
 
 /** Скільки закритих свічок 1h бере бот: ATR, EMA20 і база обсягу за тиждень. */
@@ -194,7 +196,9 @@ export interface CyclePlan {
 }
 
 /**
- * План години: напрямок ринку, рейтинг, 3 найрухливіші монети й ордери для них.
+ * План години: напрямок ринку, рейтинг, монети з місць cfg.rankFrom…rankFrom+pickN−1 і ордери для них.
+ * Зсув рейтингу дає двом ботам одного режиму різні монети: High Value Breakout бере місця 1–3,
+ * High Value Breakout 4–6 — наступні три, тож їхні угоди не перетинаються й не подвоюють ту саму позицію.
  * open — відкриті позиції бота: по монеті й напрямку з позицією новий ордер не ставиться,
  * а кожен новий ордер займає місце в ліміті позицій, ніби вже виконався.
  */
@@ -207,13 +211,14 @@ export function planCycle(
   const { market, bias } = tubeMarket(features, opts.leader);
   const ranked = rankTube(features, opts.rankBy);
   const idle = cfg.skipNeutral && bias === "neutral" ? "neutral" : null;
-  const chosen = idle ? [] : ranked.slice(0, cfg.pickN);
+  const from = Math.max(1, cfg.rankFrom) - 1;
+  const chosen = idle ? [] : ranked.slice(from, from + cfg.pickN);
   const busy = new Set(open.map((o) => `${o.symbol}:${o.side}`));
   let slots = cfg.maxPositions - open.length;
   const orders: TubeOrderPlan[] = [];
   const skipped: CyclePlan["skipped"] = [];
   chosen.forEach((f, i) => {
-    for (const o of tubeOrders(f, bias, cfg, i + 1, opts.anchor, opts.mode)) {
+    for (const o of tubeOrders(f, bias, cfg, from + i + 1, opts.anchor, opts.mode)) {
       if (cfg.trendOnly && !withMove(f, o.side)) skipped.push({ symbol: o.symbol, side: o.side, reason: "trend" });
       else if (busy.has(`${o.symbol}:${o.side}`)) skipped.push({ symbol: o.symbol, side: o.side, reason: "position" });
       else if (slots <= 0) skipped.push({ symbol: o.symbol, side: o.side, reason: "slots" });
@@ -303,6 +308,16 @@ export function resolveTube(t: TubeTrade, m15: Candle[], now: number): TubeOutco
   if (now >= deadline && lastAt !== null && lastAt >= deadline - M15) return done("timeout", lastClose!, lastAt, filledAt);
   return { status: "open", filledAt, resolvedAt: null, exitPrice: null, resultR: null };
 }
+
+/**
+ * Режим ордера за його ж геометрією, а не за нинішніми налаштуваннями бота: лонг над ціною постановки —
+ * стоп-ордер (breakout), під нею — лімітка (fade); для шорта навпаки. Так супровід не псує ордери, поставлені
+ * до зміни стратегії: інакше після переходу `hvt` з ліміток на пробій (міграція 0029) стара лімітка лонга
+ * «виконалась» би першою ж свічкою, бо вона лежить під ціною, а пробій саме цього й чекає. Для Volume Profile
+ * працює так само: ордер там теж завжди по свій бік від ціни постановки.
+ */
+export const orderMode = (r: { side: Side; price: number; entry: number }): BotMode =>
+  (r.side === "long" ? r.entry > r.price : r.entry < r.price) ? "breakout" : "fade";
 
 /**
  * Комісії в R: вхід лімітний (maker) або стоп-ордером за ринком (taker, breakout), тейк лімітний (maker),

@@ -2,7 +2,7 @@ import type { Side } from "../../shared/risk";
 import type { TubeBias, TubeStatus } from "./tube";
 
 /**
- * Облік бота High Value Tube: чисті функції над рядками bot_orders. R після комісій: result_r − fee_r.
+ * Облік ботів «труби»: чисті функції над рядками bot_orders. R після комісій: result_r − fee_r.
  * Знятий без виконання ордер — не угода: він іде лише в частку виконаних.
  */
 

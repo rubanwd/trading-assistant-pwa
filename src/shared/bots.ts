@@ -9,14 +9,16 @@ export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "e
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
-/** Боти «труби» (High Value Tube і High Value Breakout): щогодинні ордери на найрухливіших монетах топ-20. */
+/** Боти «труби» (обидва High Value Breakout): щогодинні ордери на найрухливіших монетах топ-20. */
 export const TUBE_BOT_IDS = ["hvt", "hvb"] as const;
 export type TubeBotId = (typeof TUBE_BOT_IDS)[number];
 export const isTubeBot = (v: unknown): v is TubeBotId => typeof v === "string" && (TUBE_BOT_IDS as readonly string[]).includes(v);
 
 /**
- * fade — лімітки на відстані від ціни ловлять різкий рух і виходять на відкаті (High Value Tube);
- * breakout — стоп-ордери на тій самій відстані входять у бік руху, коли ціна її проходить (High Value Breakout);
+ * fade — лімітки на відстані від ціни ловлять різкий рух і виходять на відкаті; живого бота в цьому режимі більше немає
+ *        (High Value Tube на ньому за 3 роки бектесту дав −0.008R на угоду, і жодна з 320 комбінацій сітки не вийшла в плюс),
+ *        але режим лишається в коді для бектесту;
+ * breakout — стоп-ордери на відстані від ціни входять у бік руху, коли ціна її проходить (обидва High Value Breakout);
  * channel — денний пробій каналу з підтягуванням стопа за коротшим каналом, без тейка (Channel 20/10);
  * carry — спот у лонг і шорт контракту на той самий обсяг, дохід — фандинг (Funding Carry);
  * trend — лонг монет вище денної середньої з частками за волатильністю (Trend Basket);
@@ -38,17 +40,17 @@ export interface BotInfo {
 export const BOTS: BotInfo[] = [
   {
     id: "hvt",
-    name: "High Value Tube",
+    name: "High Value Breakout 4–6",
     desk: "crypto",
-    mode: "fade",
-    summary: "Щогодини бере 3 найрухливіші з топ-20 монет Bybit і ставить лімітки на краях «труби» навколо ціни: ловить різкий рух і виходить на відкаті.",
+    mode: "breakout",
+    summary: "Те саме правило, що в High Value Breakout, але на монетах з 4-го по 6-те місце рейтингу руху: ті самі стоп-ордери в бік ривка на монетах, яких перший бот не бере.",
   },
   {
     id: "hvb",
     name: "High Value Breakout",
     desk: "crypto",
     mode: "breakout",
-    summary: "Ті самі 3 найрухливіші монети, але навпаки: стоп-ордери над і під ціною входять у бік різкого руху, коли ціна проходить край «труби», і забирають продовження.",
+    summary: "Щогодини бере 3 найрухливіші з топ-20 монет Bybit: стоп-ордери над і під ціною входять у бік різкого руху, коли ціна проходить 2 ATR від неї, і забирають продовження.",
   },
   {
     id: "c2010",
@@ -139,11 +141,13 @@ export const BOT_FALLBACK = [...TUBE_FALLBACK, ...BOT_FALLBACK_EXTRA];
 export type TubeBiasSide = "counter" | "trend" | "off";
 export const TUBE_BIAS_SIDES: TubeBiasSide[] = ["counter", "trend", "off"];
 
-/** Налаштування бота High Value Tube. Однакові для рушія й бектесту. */
+/** Налаштування бота «труби». Однакові для рушія й бектесту. */
 export interface TubeConfig {
   /** Скільки монет з найбільшою капіталізацією в списку бота. */
   topN: number;
-  /** Скільки найрухливіших монет бере кожна година. */
+  /** З якого місця рейтингу руху бот бере монети, від 1. HVB бере з 1-го, HVB 4–6 — з 4-го, тож їхні угоди не перетинаються. */
+  rankFrom: number;
+  /** Скільки монет рейтингу бере кожна година, починаючи з rankFrom. */
   pickN: number;
   /** Відстань дальнього ордера від ціни, ATR(14) 1h. */
   entryAtr: number;
@@ -173,24 +177,15 @@ export interface TubeConfig {
   skipNeutral: boolean;
 }
 
-/** Стартові значення: підібрані бектестом на 2023-11 — 2025-10 і перевірені на 2025-11 — 2026-10 (див. README). */
+/**
+ * Стартові значення: підібрані бектестом на 2023-11 — 2025-10 і перевірені на 2025-11 — 2026-11 (див. README).
+ * Геометрія в обох ботів однакова — вона перевірена як ціле, і міняти її для одного з них означало б підбір
+ * під історію. Відрізняються лише монети: `rankFrom` 1 і 4.
+ */
 export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
   hvt: {
     topN: 20,
-    pickN: 3,
-    entryAtr: 1,
-    biasRatio: 2,
-    biasSide: "counter",
-    stopAtr: 3,
-    targetR: 0.5,
-    minStopPct: 0.5,
-    maxHoldHours: 12,
-    maxPositions: 6,
-    trendOnly: true,
-    skipNeutral: true,
-  },
-  hvb: {
-    topN: 20,
+    rankFrom: 4,
     pickN: 3,
     entryAtr: 2,
     biasRatio: 2,
@@ -200,17 +195,33 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
     minStopPct: 0.5,
     maxHoldHours: 12,
     maxPositions: 6,
-    trendOnly: false,
+    trendOnly: true,
+    skipNeutral: false,
+  },
+  hvb: {
+    topN: 20,
+    rankFrom: 1,
+    pickN: 3,
+    entryAtr: 2,
+    biasRatio: 2,
+    biasSide: "off",
+    stopAtr: 3,
+    targetR: 3,
+    minStopPct: 0.5,
+    maxHoldHours: 12,
+    maxPositions: 6,
+    trendOnly: true,
     skipNeutral: false,
   },
 };
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
-/** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
+/** Префікс налаштувань бота: tube_* для High Value Breakout 4–6 (історична назва, бот починався як High Value Tube), brk_* для High Value Breakout. */
 export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", evt: "evt" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
+  rankFrom: "rank_from",
   pickN: "pick_n",
   entryAtr: "entry_atr",
   biasRatio: "bias_ratio",
@@ -235,6 +246,7 @@ export const TUBE_KEYS = botKeys("hvt");
 type NumField = Exclude<keyof TubeConfig, "biasSide" | "trendOnly" | "skipNeutral">;
 export const TUBE_LIMITS: Record<NumField, { min: number; max: number; integer?: boolean }> = {
   topN: { min: 5, max: 30, integer: true },
+  rankFrom: { min: 1, max: 20, integer: true },
   pickN: { min: 1, max: 5, integer: true },
   entryAtr: { min: 0.5, max: 6 },
   biasRatio: { min: 1, max: 4 },

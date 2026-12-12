@@ -524,7 +524,7 @@ function OrderLine({ o, live, sizing }: { o: Order; live: number | null; sizing:
   );
 }
 
-/** Зараз: робочі ордери й відкриті позиції, графік «труби» вибраної монети. */
+/** Зараз: робочі ордери й відкриті позиції, графік вибраної монети з рівнями входу, тейка й стопа. */
 function Now({ d }: { d: BotPage }) {
   const symbols = [...new Set([...(d.last?.detail.chosen ?? []), ...d.active.map((o) => o.symbol)])].filter((s) => d.active.some((o) => o.symbol === s));
   const [sel, setSel] = useState<string | null>(symbols[0] ?? null);
@@ -596,7 +596,12 @@ function Ranking({ d }: { d: BotPage }) {
         <h2 style={h2}>Рух монет</h2>
         <span style={{ fontSize: 12, color: c.dim, marginLeft: "auto" }}>{time(last.at)}</span>
       </div>
-      <p style={{ ...dim, fontSize: 12 }}>Бал руху = ATR 1h у % від ціни × √активності (обсяг за 6 год до звичайного за тиждень). Бот бере {d.config.pickN} найрухливіші.</p>
+      <p style={{ ...dim, fontSize: 12 }}>
+        Бал руху = ATR 1h у % від ціни × √активності (обсяг за 6 год до звичайного за тиждень).{" "}
+        {d.config.rankFrom > 1
+          ? `Бот бере ${d.config.pickN} монет із ${d.config.rankFrom}-го місця: найрухливіші лишаються іншому боту, тож угоди не перетинаються.`
+          : `Бот бере ${d.config.pickN} найрухливіші.`}
+      </p>
       {shown.map((r, i) => (
         <div key={r.symbol} style={{ display: "flex", flexDirection: "column", gap: 4, padding: "6px 0", borderBottom: `1px solid ${c.line}` }}>
           <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13 }}>

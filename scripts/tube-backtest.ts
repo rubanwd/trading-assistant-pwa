@@ -30,6 +30,7 @@ const HELP = `Бектест ботів: High Value Tube (лімітки на в
   --to YYYY-MM       останній місяць (попередній повний місяць)
   --symbols A,B      монети (топ-20 на листопад 2026, TUBE_FALLBACK: список сьогоднішній,
                      тож бектест має зсув на користь монет, які дожили до топу)
+  --rank-from N      з якого місця рейтингу руху брати монети (${TUBE_DEFAULTS.rankFrom})
   --pick N           монет щогодини (${TUBE_DEFAULTS.pickN})
   --entry N          відстань дальньої лімітки, ATR 1h (${TUBE_DEFAULTS.entryAtr})
   --ratio N          ближча лімітка в N разів ближче (${TUBE_DEFAULTS.biasRatio})
@@ -67,7 +68,7 @@ const monthStart = (m: string) => Date.parse(`${m}-01T00:00:00Z`);
 async function main() {
   const { values } = parseArgs({
     options: {
-      from: { type: "string" }, to: { type: "string" }, symbols: { type: "string" }, pick: { type: "string" },
+      from: { type: "string" }, to: { type: "string" }, symbols: { type: "string" }, pick: { type: "string" }, "rank-from": { type: "string" },
       entry: { type: "string" }, ratio: { type: "string" }, bias: { type: "string" }, stop: { type: "string" }, target: { type: "string" },
       "min-stop": { type: "string" }, hold: { type: "string" }, "max-pos": { type: "string" }, rank: { type: "string" }, anchor: { type: "string" },
       maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" }, grid: { type: "boolean" }, "train-to": { type: "string" },
@@ -89,6 +90,7 @@ async function main() {
 
   const cfg: TubeConfig = {
     topN: symbols.length,
+    rankFrom: num(values["rank-from"], def.rankFrom),
     pickN: num(values.pick, def.pickN),
     entryAtr: num(values.entry, def.entryAtr),
     biasRatio: num(values.ratio, def.biasRatio),
@@ -145,12 +147,13 @@ async function grid(
   const test = hours.filter((h) => h.t >= split);
   const rows: { cfg: TubeConfig; train: ReturnType<typeof tubeSummary>; test: ReturnType<typeof tubeSummary> | null }[] = [];
   const combos: TubeConfig[] = [];
-  for (const entryAtr of [0.5, 1, 1.5, 2, 3])
-    for (const stopAtr of [1, 1.5, 2, 3])
-      for (const targetR of [0.5, 1, 1.5, 2, 3])
-        for (const maxHoldHours of [6, 12, 24])
-          for (const biasSide of TUBE_BIAS_SIDES)
-            for (const filters of [false, true]) combos.push({ ...o.cfg, entryAtr, stopAtr, targetR, maxHoldHours, biasSide, trendOnly: filters, skipNeutral: filters });
+  for (const rankFrom of [1, 4])
+    for (const entryAtr of [0.5, 1, 1.5, 2, 3])
+      for (const stopAtr of [1, 1.5, 2, 3])
+        for (const targetR of [0.5, 1, 1.5, 2, 3])
+          for (const maxHoldHours of [6, 12, 24])
+            for (const biasSide of TUBE_BIAS_SIDES)
+              for (const filters of [false, true]) combos.push({ ...o.cfg, rankFrom, entryAtr, stopAtr, targetR, maxHoldHours, biasSide, trendOnly: filters, skipNeutral: filters });
   const t0 = Date.now();
   for (const [i, cfg] of combos.entries()) {
     const bt: TubeBacktestConfig = { cfg, fees: o.fees, slippagePct: o.slippagePct, rankBy: o.rankBy, anchor: o.anchor, mode: o.mode };
@@ -164,7 +167,7 @@ async function grid(
   }
   const fmt = (s: ReturnType<typeof tubeSummary> | null) =>
     s ? `${String(s.trades).padStart(5)} угод · ${s.winRate === null ? "—" : Math.round(s.winRate * 100) + "%"} · ${s.avgR === null ? "—" : s.avgR.toFixed(3)}R · ${s.totalR.toFixed(0)}R · DD ${s.maxDrawdownR}R` : "—";
-  const name = (c: TubeConfig) => `вхід ${c.entryAtr} · стоп ${c.stopAtr} · тейк ${c.targetR}R · ${c.maxHoldHours} год · ${c.biasSide}${c.trendOnly ? " · фільтри" : ""}`;
+  const name = (c: TubeConfig) => `з ${c.rankFrom}-го · вхід ${c.entryAtr} · стоп ${c.stopAtr} · тейк ${c.targetR}R · ${c.maxHoldHours} год · ${c.biasSide}${c.trendOnly ? " · фільтри" : ""}`;
   const lines = [
     `Сітка: ${combos.length} комбінацій · навчання ${o.from} — ${o.trainTo} (${train.length} циклів) · тест ${shiftMonth(o.trainTo, 1)} — ${o.to} (${test.length} циклів)`,
     `Режим ${o.mode}, рейтинг ${o.rankBy}, від ${o.anchor}`,

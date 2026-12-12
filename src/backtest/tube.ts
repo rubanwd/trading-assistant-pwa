@@ -7,7 +7,7 @@ import { bootstrapMeanCi, maxDrawdown } from "./report";
 import type { SymbolCandles } from "./simulate";
 
 /**
- * Бектест бота High Value Tube: ті самі ознаки, рейтинг, план ордерів і паперове виконання, що й у рушії.
+ * Бектест ботів «труби»: ті самі ознаки, рейтинг, план ордерів і паперове виконання, що й у рушії.
  * Цикл щогодини о HH:04 (рушій стартує о :03): ознаки зі свічок 1h і 4h, що вже закрились; ордери живуть годину;
  * виконання за свічками 15m. Позиції й ліміт місць рахуються так само, як у рушії.
  */
@@ -229,7 +229,7 @@ export function formatTubeReport(rep: TubeReport, meta: { name: string; from: st
   const c = meta.cfg;
   const out = [
     `${meta.name} · бектест ${meta.from} — ${meta.to} · ${meta.symbols} монет`,
-    `Параметри: ${c.pickN} з ${c.topN} монет · вхід ${c.entryAtr} ATR (ближчий ÷${c.biasRatio}, ${c.biasSide}) · стоп ${c.stopAtr} ATR (не ближче ${c.minStopPct}%) · тейк ${c.targetR}R · до ${c.maxHoldHours} год · до ${c.maxPositions} позицій · лише в бік руху ${c.trendOnly ? "так" : "ні"} · без нейтрального ринку ${c.skipNeutral ? "так" : "ні"}${meta.extra ? ` · ${meta.extra}` : ""}`,
+    `Параметри: ${c.pickN} монет з ${c.rankFrom}-го місця рейтингу (список ${c.topN}) · вхід ${c.entryAtr} ATR (ближчий ÷${c.biasRatio}, ${c.biasSide}) · стоп ${c.stopAtr} ATR (не ближче ${c.minStopPct}%) · тейк ${c.targetR}R · до ${c.maxHoldHours} год · до ${c.maxPositions} позицій · лише в бік руху ${c.trendOnly ? "так" : "ні"} · без нейтрального ринку ${c.skipNeutral ? "так" : "ні"}${meta.extra ? ` · ${meta.extra}` : ""}`,
     "",
     `Ордерів ${o.orders} · виконалось ${o.filled} (${fmtPct(o.fillRate)}) · ${o.tradesPerDay} угоди на добу · медіана утримання ${o.medianHoldHours ?? "—"} год · відкрито на кінець ${o.stillOpen}`,
     `Тейк ${o.target} · стоп ${o.stop} · за часом ${o.timeout} · комісії в середньому ${fmtR(o.avgFeeR)}`,

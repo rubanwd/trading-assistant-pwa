@@ -10,7 +10,7 @@ export type Side = "long" | "short";
 export type Outcome = "win" | "loss" | "open" | "pending" | "cancelled";
 
 /**
- * Слова для ордерів бота: лімітки в High Value Tube, стоп-ордери в High Value Breakout, ринкові входи в Channel 20/10.
+ * Слова для ордерів бота: стоп-ордери в обох High Value Breakout, ринкові входи в Channel 20/10, лімітки — у Volume Profile в режимі fade.
  * У Volume Profile вид ордера залежить від налаштування (лімітки або стоп-ордери), тож там слова нейтральні.
  * Бот подій входить за ринком одразу, ордерів у нього немає — лише позиції.
  */
