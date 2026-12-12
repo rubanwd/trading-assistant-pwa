@@ -83,7 +83,7 @@ async function leaderOf(db: D1Database, desk: Desk): Promise<string> {
   return typeof v === "string" ? v : STOCKS_LEADER_DEFAULT;
 }
 
-/** Пульс системи для екрана «Сьогодні»: останній скан, останній звіт, витрати за місяць. */
+/** Пульс системи для сторінки бота «AI Analyst»: останній скан, останній звіт, витрати за місяць. */
 app.get("/api/status", async (c) => {
   const db = c.env.DB;
   const desk = deskOf(c);
@@ -493,7 +493,7 @@ async function pickFees(db: D1Database): Promise<Fees> {
   return { makerPct: get("fee_maker_pct", 0.02), takerPct: get("fee_taker_pct", 0.05) };
 }
 
-/** Ідея скану для екрана «Сьогодні»: остання ідея повністю, попередні коротко й підсумок за 30 днів. */
+/** Ідея скану для сторінки бота «AI Analyst»: остання ідея повністю, попередні коротко й підсумок за 30 днів. */
 app.get("/api/pick", async (c) => {
   const db = c.env.DB;
   const desk = deskOf(c);

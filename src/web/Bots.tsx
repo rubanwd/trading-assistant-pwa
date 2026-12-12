@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { BotId, BotInfo, BotMode, TubeConfig } from "../shared/bots";
+import { AI_BOT, type BotId, type BotInfo, type BotMode, type TubeConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
@@ -9,7 +9,8 @@ import { ChannelView } from "./ChannelBot";
 import { ProfileView } from "./ProfileBot";
 import { TrendView } from "./TrendBot";
 import { fmtPrice, useLivePrice } from "./live";
-import { EquityCurve } from "./Stats";
+import { EquityCurve, type Stats } from "./Stats";
+import { Today } from "./Today";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone, useDesk } from "./ui";
 import { LiveDot, Meter, Pill, PriceChart, Ring, Segmented, Skeleton, Stat, useCandles } from "./viz";
 
@@ -107,6 +108,120 @@ function biasRule(bias: Bias | null, cfg: TubeConfig, mode: BotMode): string {
   const near: Side = (bias === "bull") === (cfg.biasSide === "counter") ? "short" : "long";
   const far: Side = near === "long" ? "short" : "long";
   return `${SIDE[near].text} ${times(cfg.biasRatio)} ближче до ціни, ніж ${SIDE[far].text.toLowerCase()}.${filter}`;
+}
+
+// ── Асистент (AI Analyst) ───────────────────────────────────
+
+const MOOD_TEXT: Record<string, { text: string; icon: string; color: string }> = {
+  risk_on: { text: "ризик-он", icon: "▲", color: c.up },
+  risk_off: { text: "ризик-оф", icon: "▼", color: c.down },
+  mixed: { text: "змішаний", icon: "◆", color: c.yellow },
+};
+
+interface AiStatus {
+  lastRun: { kind: string; started_at: string; detail: unknown } | null;
+  enabled: boolean;
+  search?: { at: string; detected: number; reviewed: number; published: number } | null;
+}
+
+/**
+ * Картка асистента в списку: його числа беруться не з `/api/bots` (там лише паперові боти),
+ * а з підсумку сигналів і пульсу системи режиму.
+ */
+function AiCard({ onOpen }: { onOpen: () => void }) {
+  const desk = useDesk();
+  const [stats, setStats] = useState<Stats | null>(null);
+  const [status, setStatus] = useState<AiStatus | null>(null);
+  useEffect(() => {
+    api<Stats>("/api/stats?period=30").then(setStats, () => setStats(null));
+    api<AiStatus>("/api/status").then(setStatus, () => setStatus(null));
+  }, [desk]);
+  const sum = stats?.summary ?? null;
+  const run = status?.lastRun ?? null;
+  const scan = run?.kind === "scan" && run.detail && !Array.isArray(run.detail) ? (run.detail as { market?: { mood?: string } }) : null;
+  const mood = scan?.market?.mood ? MOOD_TEXT[scan.market.mood] : undefined;
+  const off = status ? !status.enabled : false;
+  const search = status?.search ?? null;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="press rise"
+      style={{ ...card, borderColor: `${c.blue}55`, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 20, fontWeight: 800 }}>{AI_BOT.name}</span>
+        <Pill color={c.blue} style={{ fontSize: 11 }}>
+          рішення за тобою
+        </Pill>
+        <Pill color={off ? c.faint : c.up} style={{ marginLeft: "auto" }}>
+          {off ? "вимкнено" : "працює"}
+        </Pill>
+      </div>
+      <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
+        <Stat label="Сигналів зараз" value={sum ? String(sum.open) : "—"} sub={sum ? `за 30 дн ${sum.published}` : undefined} />
+        <Stat
+          label="У плюсі"
+          value={sum ? pct(sum.winRate) : "—"}
+          color={sum?.winRate == null ? undefined : sum.winRate >= 0.5 ? c.up : c.orange}
+          sub={sum ? `${sum.wins} з ${sum.closed}` : undefined}
+        />
+        <Stat
+          label="Результат"
+          value={sum?.closed ? `${signed(sum.totalR)}R` : "—"}
+          color={sum?.closed ? tone(sum.totalR) : undefined}
+          sub="30 дн, після комісій"
+        />
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        {mood && (
+          <Pill color={mood.color}>
+            {mood.icon} ринок {mood.text}
+          </Pill>
+        )}
+        {run && <span style={{ fontSize: 12, color: c.dim }}>останній крок {time(run.started_at)}</span>}
+      </div>
+      {search && (
+        <span style={{ fontSize: 12, color: c.dim }}>
+          Пошук о {time(search.at)}: сетапів {search.detected} · до моделі {search.reviewed} · опубліковано {search.published}
+        </span>
+      )}
+      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
+    </button>
+  );
+}
+
+/** Сторінка асистента: той самий огляд ринку, що був головним екраном, плюс шапка бота. */
+function AiView({
+  onBack,
+  onOpenReport,
+  onOpenSignal,
+  onOpenPicks,
+}: {
+  onBack: () => void;
+  onOpenReport: (id: number) => void;
+  onOpenSignal: (id: number) => void;
+  onOpenPicks: () => void;
+}) {
+  return (
+    <>
+      <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
+        ← Усі боти
+      </button>
+      <section style={{ ...card, borderColor: `${c.blue}55` }} className="rise">
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 24, fontWeight: 800 }}>{AI_BOT.name}</span>
+          <Pill color={c.blue} style={{ marginLeft: "auto" }}>
+            рішення за тобою
+          </Pill>
+        </div>
+        <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
+        <p style={{ ...dim, fontSize: 12 }}>Єдиний бот, який нічого не «виставляє» навіть на папері, і єдиний, що працює й у крипто, й в акціях.</p>
+      </section>
+      <Today onOpenReport={onOpenReport} onOpenSignal={onOpenSignal} onOpenPicks={onOpenPicks} />
+    </>
+  );
 }
 
 // ── Список ботів ────────────────────────────────────────────────────────────
@@ -270,10 +385,25 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
   );
 }
 
-/** Розділ «Боти»: список ботів, а вибраний бот відкривається окремою сторінкою. Поки боти працюють лише з крипто. */
+/**
+ * Розділ «Боти» — головний екран: список ботів, а вибраний бот відкривається окремою сторінкою.
+ * Першим іде асистент (огляд ринку, ідея скану й сигнали), далі паперові боти — вони лише для крипто.
+ */
 const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "evt"];
 
-export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: string | null) => void }) {
+export function Bots({
+  openId,
+  onOpen,
+  onOpenReport,
+  onOpenSignal,
+  onOpenPicks,
+}: {
+  openId: string | null;
+  onOpen: (id: string | null) => void;
+  onOpenReport: (id: number) => void;
+  onOpenSignal: (id: number) => void;
+  onOpenPicks: () => void;
+}) {
   const desk = useDesk();
   const [list, setList] = useState<BotListItem[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -281,12 +411,19 @@ export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: s
     if (desk !== "crypto" || openId) return;
     api<{ bots: BotListItem[] }>("/api/bots").then((d) => setList(d.bots), (e) => setError(String(e)));
   }, [desk, openId]);
+  // Асистент працює в обох режимах, тож його сторінка відкривається до перевірки на крипто.
+  if (openId === AI_BOT.id) {
+    return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenReport={onOpenReport} onOpenSignal={onOpenSignal} onOpenPicks={onOpenPicks} />;
+  }
   if (desk !== "crypto") {
     return (
-      <section style={card}>
-        <h2 style={h2}>Боти поки лише для крипто</h2>
-        <p style={dim}>Боти торгують ф'ючерсами крипто на Bybit. Перемкни ринок на «Крипто» вгорі.</p>
-      </section>
+      <>
+        <AiCard onOpen={() => onOpen(AI_BOT.id)} />
+        <section style={card}>
+          <h2 style={h2}>Решта ботів — поки лише для крипто</h2>
+          <p style={dim}>Паперові боти торгують ф’ючерсами крипто на Bybit. Перемкни ринок на «Крипто» вгорі, щоб побачити всіх.</p>
+        </section>
+      </>
     );
   }
   const bot = BOT_IDS_WEB.find((x) => x === openId);
@@ -299,9 +436,10 @@ export function Bots({ openId, onOpen }: { openId: string | null; onOpen: (id: s
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
   return (
     <>
+      <AiCard onOpen={() => onOpen(AI_BOT.id)} />
       <p style={{ ...p, color: c.dim }}>
-        Боти самі «ставлять» ордери за правилами коду й ведуть облік кожного. Поки це паперова торгівля на живих даних Bybit: ордери на біржу не йдуть, виконання,
-        тейк і стоп рахує код за свічками.
+        Решта ботів самі «ставлять» ордери за правилами коду й ведуть облік кожного. Поки це паперова торгівля на живих даних Bybit:
+        ордери на біржу не йдуть, виконання, тейк і стоп рахує код за свічками.
       </p>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
       {!list && !error && <Skeleton height={190} />}

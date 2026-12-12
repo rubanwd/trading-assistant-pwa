@@ -6,17 +6,16 @@ import { PickHistory } from "./PickHistory";
 import { Settings } from "./Settings";
 import { Signals } from "./Signals";
 import { Stats } from "./Stats";
-import { Today } from "./Today";
 import { c, DeskContext, getDesk, OFFLINE_EVENT, p, setDesk as storeDesk, time } from "./ui";
 import { DESK_LABEL, DESKS, type Desk } from "../shared/desk";
+import { AI_BOT } from "../shared/bots";
 
-type Tab = "today" | "signals" | "bots" | "reports" | "stats" | "settings" | "ai" | "picks";
-const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["today", "signals", "bots", "reports", "stats"];
-const TABS: Record<Tab, string> = { today: "Сьогодні", signals: "Сигнали", bots: "Боти", reports: "Звіти", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
+type Tab = "bots" | "signals" | "reports" | "stats" | "settings" | "ai" | "picks";
+const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["bots", "signals", "reports", "stats"];
+const TABS: Record<Tab, string> = { bots: "Боти", signals: "Сигнали", reports: "Звіти", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
 
 /** Іконки нижньої панелі: прості лінії, колір бере від тексту кнопки. */
 const ICON: Record<Exclude<Tab, "settings" | "ai" | "picks">, ReactNode> = {
-  today: <path d="M3 12h3l3-8 4 16 3-8h5" />,
   signals: (
     <>
       <circle cx="12" cy="12" r="8" />
@@ -111,8 +110,10 @@ export function App() {
   const initialReport = Number(query.get("report")) || null;
   const initialSignal = Number(query.get("signal")) || null;
   const initialBot = query.get("bot");
-  const [tab, setTab] = useState<Tab>(initialSignal ? "signals" : initialReport ? "reports" : initialBot ? "bots" : "today");
+  const [tab, setTab] = useState<Tab>(initialSignal ? "signals" : initialReport ? "reports" : "bots");
   const [botId, setBotId] = useState<string | null>(initialBot);
+  // Куди повертатись з «Історії ідей»: її одкривають і з асистента, і зі «Статистики».
+  const [picksBack, setPicksBack] = useState<{ tab: Tab; bot: string | null }>({ tab: "bots", bot: null });
   const [reportId, setReportId] = useState<number | null>(initialReport);
   const [signalId, setSignalId] = useState<number | null>(initialSignal);
   const [desk, setDeskState] = useState<Desk>(getDesk);
@@ -123,8 +124,11 @@ export function App() {
     setDeskState(d);
     setSignalId(null);
     setReportId(null);
-    setBotId(null);
-    history.replaceState(null, "", "/");
+    // Асистент є в обох режимах, тож його сторінка лишається відкритою; паперові боти — лише крипто.
+    const keepBot = botId === AI_BOT.id;
+    setBotId(keepBot ? AI_BOT.id : null);
+    if (tab === "picks") setTab("bots");
+    history.replaceState(null, "", keepBot ? `/?bot=${AI_BOT.id}` : "/");
   };
   const openBot = (id: string | null) => {
     setBotId(id);
@@ -142,6 +146,17 @@ export function App() {
     setTab(t);
     window.scrollTo(0, 0);
   };
+  const openPicks = () => {
+    setPicksBack({ tab, bot: botId });
+    go("picks");
+  };
+  const closePicks = () => {
+    setBotId(picksBack.bot);
+    go(picksBack.tab);
+  };
+
+  // Головний екран — список ботів: лише там дата й кнопки налаштувань.
+  const home = tab === "bots" && !botId;
 
   return (
     <div style={{ minHeight: "100dvh", background: c.bg, color: c.ink, fontFamily: "Inter, system-ui, sans-serif", display: "flex", flexDirection: "column" }}>
@@ -161,14 +176,14 @@ export function App() {
       >
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
           <div style={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
-            {tab === "today" && (
+            {home && (
               <span style={{ fontSize: 13, color: c.dim, fontWeight: 500 }}>
                 {new Date().toLocaleDateString("uk-UA", { weekday: "long", day: "numeric", month: "long" })}
               </span>
             )}
             <h1 style={{ margin: 0, fontSize: 28, fontWeight: 700, letterSpacing: -0.3 }}>{TABS[tab]}</h1>
           </div>
-          {tab === "today" && (
+          {home && (
             <div style={{ display: "flex", gap: 8 }}>
               <HeaderButton onClick={() => go("ai")} label="Моделі ШІ">
                 <path d="M12 3v3M12 18v3M3 12h3M18 12h3" />
@@ -187,15 +202,22 @@ export function App() {
         <OfflineBanner />
         {/* key: при зміні режиму екрани монтуються заново й беруть дані нового режиму. */}
         <DeskContext.Provider value={desk} key={desk}>
-          {tab === "today" && <Today onOpenReport={(id) => open("report", id)} onOpenSignal={(id) => open("signal", id)} onOpenPicks={() => go("picks")} />}
           {tab === "signals" && <Signals openId={signalId} onOpen={(id) => open("signal", id)} />}
-          {tab === "bots" && <Bots openId={botId} onOpen={openBot} />}
+          {tab === "bots" && (
+            <Bots
+              openId={botId}
+              onOpen={openBot}
+              onOpenReport={(id) => open("report", id)}
+              onOpenSignal={(id) => open("signal", id)}
+              onOpenPicks={openPicks}
+            />
+          )}
           {tab === "reports" && <Reports openId={reportId} onOpen={(id) => open("report", id)} />}
-          {tab === "stats" && <Stats onOpenPicks={() => go("picks")} />}
-          {tab === "picks" && <PickHistory onBack={() => go("today")} />}
+          {tab === "stats" && <Stats onOpenPicks={openPicks} />}
+          {tab === "picks" && <PickHistory onBack={closePicks} />}
         </DeskContext.Provider>
-        {tab === "settings" && <Settings onBack={() => setTab("today")} onOpenAi={() => go("ai")} />}
-        {tab === "ai" && <AiSettings onBack={() => setTab("today")} />}
+        {tab === "settings" && <Settings onBack={() => go("bots")} onOpenAi={() => go("ai")} />}
+        {tab === "ai" && <AiSettings onBack={() => go("bots")} />}
       </main>
       <nav
         style={{

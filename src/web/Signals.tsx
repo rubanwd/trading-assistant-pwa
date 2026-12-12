@@ -507,7 +507,7 @@ function ResultStrip({ list }: { list: SignalCard[] }) {
   );
 }
 
-/** Відкриті сигнали для екрана «Сьогодні». */
+/** Відкриті сигнали для сторінки бота «AI Analyst». */
 export function OpenSignals({ onOpen, lastScan }: { onOpen: (id: number) => void; lastScan: string | null }) {
   const [list, setList] = useState<SignalCard[] | null>(null);
   useEffect(() => {
