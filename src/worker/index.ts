@@ -514,6 +514,7 @@ app.get("/api/pick", async (c) => {
 /**
  * Історія й облік ідей скану: кожна ідея з результатом (після комісій) і підсумки.
  * period=all | 7 | 30 | 90 (днів), verdict=all | pick | pass | none. Повтори в окремі ідеї не йдуть.
+ * summary=1 віддає лише підсумок без списку ідей: картці асистента потрібні самі числа.
  */
 app.get("/api/picks", async (c) => {
   const period = c.req.query("period") ?? "all";
@@ -525,11 +526,12 @@ app.get("/api/picks", async (c) => {
   if (!["all", "pick", "pass", "none"].includes(verdict)) return c.json({ error: "verdict must be all, pick, pass or none" }, 400);
   const [list, fees] = await Promise.all([db.prepare(PICK_LIST).bind(deskOf(c), since, 2000).all<PickRecord>(), pickFees(db)]);
   const rows = verdict === "all" ? list.results : list.results.filter((r) => r.verdict === verdict);
+  const brief = c.req.query("summary") === "1";
   return c.json({
     from: since || null,
     fees,
     summary: summarize(rows, fees),
-    picks: rows.map((r) => ({ ...r, outcome: outcome(r), net_r: netR(r, fees) })),
+    picks: brief ? [] : rows.map((r) => ({ ...r, outcome: outcome(r), net_r: netR(r, fees) })),
   });
 });
 

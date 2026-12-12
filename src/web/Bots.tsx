@@ -9,7 +9,8 @@ import { ChannelView } from "./ChannelBot";
 import { ProfileView } from "./ProfileBot";
 import { TrendView } from "./TrendBot";
 import { fmtPrice, useLivePrice } from "./live";
-import { EquityCurve, type Stats } from "./Stats";
+import { type PickGroup } from "./Pick";
+import { EquityCurve } from "./Stats";
 import { Today } from "./Today";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone, useDesk } from "./ui";
 import { LiveDot, Meter, Pill, PriceChart, Ring, Segmented, Skeleton, Stat, useCandles } from "./viz";
@@ -121,27 +122,33 @@ const MOOD_TEXT: Record<string, { text: string; icon: string; color: string }> =
 interface AiStatus {
   lastRun: { kind: string; started_at: string; detail: unknown } | null;
   enabled: boolean;
-  search?: { at: string; detected: number; reviewed: number; published: number } | null;
+}
+
+/** Підсумок ідей скану для картки: той самий `summarize`, що й на екрані «Історія ідей». */
+interface AiPicks {
+  summary: { all: PickGroup; calibration: { anchor: number } };
 }
 
 /**
  * Картка асистента в списку: його числа беруться не з `/api/bots` (там лише паперові боти),
- * а з підсумку сигналів і пульсу системи режиму.
+ * а з обліку ідей скану (увесь час, вибір ШІ — те саме, що показує «Історія ідей») і пульсу системи режиму.
+ * Сигнали в числа картки не йдуть: це інша сутність з іншим обліком, і два різні підсумки поруч лише плутали.
  */
 function AiCard({ onOpen }: { onOpen: () => void }) {
   const desk = useDesk();
-  const [stats, setStats] = useState<Stats | null>(null);
+  const [picks, setPicks] = useState<AiPicks | null>(null);
   const [status, setStatus] = useState<AiStatus | null>(null);
   useEffect(() => {
-    api<Stats>("/api/stats?period=30").then(setStats, () => setStats(null));
+    api<AiPicks>("/api/picks?period=all&verdict=pick&summary=1").then(setPicks, () => setPicks(null));
     api<AiStatus>("/api/status").then(setStatus, () => setStatus(null));
   }, [desk]);
-  const sum = stats?.summary ?? null;
+  const g = picks?.summary.all ?? null;
+  const anchor = picks?.summary.calibration.anchor ?? 0;
+  const closed = g ? g.wins + g.losses : 0;
   const run = status?.lastRun ?? null;
   const scan = run?.kind === "scan" && run.detail && !Array.isArray(run.detail) ? (run.detail as { market?: { mood?: string } }) : null;
   const mood = scan?.market?.mood ? MOOD_TEXT[scan.market.mood] : undefined;
   const off = status ? !status.enabled : false;
-  const search = status?.search ?? null;
   return (
     <button
       type="button"
@@ -160,18 +167,18 @@ function AiCard({ onOpen }: { onOpen: () => void }) {
       </div>
       <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-        <Stat label="Сигналів зараз" value={sum ? String(sum.open) : "—"} sub={sum ? `за 30 дн ${sum.published}` : undefined} />
+        <Stat label="Ідей зараз" value={g ? String(g.open) : "—"} sub={g ? `усього ${g.ideas}` : undefined} />
         <Stat
-          label="У плюсі"
-          value={sum ? pct(sum.winRate) : "—"}
-          color={sum?.winRate == null ? undefined : sum.winRate >= 0.5 ? c.up : c.orange}
-          sub={sum ? `${sum.wins} з ${sum.closed}` : undefined}
+          label="Дійшли до цілі"
+          value={g ? pct(g.targetRate) : "—"}
+          color={g?.targetRate == null ? undefined : g.targetRate >= anchor ? c.up : c.orange}
+          sub={closed ? `${g!.target} з ${closed}` : undefined}
         />
         <Stat
           label="Результат"
-          value={sum?.closed ? `${signed(sum.totalR)}R` : "—"}
-          color={sum?.closed ? tone(sum.totalR) : undefined}
-          sub="30 дн, після комісій"
+          value={closed ? `${signed(g!.totalR)}R` : "—"}
+          color={closed ? tone(g!.totalR) : undefined}
+          sub="усі ідеї, після комісій"
         />
       </div>
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -182,11 +189,6 @@ function AiCard({ onOpen }: { onOpen: () => void }) {
         )}
         {run && <span style={{ fontSize: 12, color: c.dim }}>останній крок {time(run.started_at)}</span>}
       </div>
-      {search && (
-        <span style={{ fontSize: 12, color: c.dim }}>
-          Пошук о {time(search.at)}: сетапів {search.detected} · до моделі {search.reviewed} · опубліковано {search.published}
-        </span>
-      )}
       <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
     </button>
   );
