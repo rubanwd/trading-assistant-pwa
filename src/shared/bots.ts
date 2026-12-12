@@ -785,26 +785,44 @@ export interface EventConfig {
  */
 export const EVENT_DEFAULTS: EventConfig = {
   topN: 30,
-  maxPositions: 3,
+  maxPositions: 4,
   volWindow: 288,
-  minVolMult: 20,
-  minMoveMult: 3,
-  maxMoveMult: 10,
-  minMovePct: 1,
+  // Пороги підтвердження на мінімумі схеми: користувач просив 3–4 угоди на добу, а живих подій
+  // 8.9 на добу і 85% з них про BTC, у якого свічок 5m з обсягом 20× і рухом 3σ буває 0.00 на добу.
+  // Ціною цього є перевага: бектест дає +0.028R на угоду при 20× і від -0.04R до 0 у цій зоні
+  // (див. міграцію 0026 — там уся таблиця).
+  minVolMult: 1,
+  minMoveMult: 1,
+  maxMoveMult: 0,
+  minMovePct: 0,
   stopAtr: 3,
   minStopPct: 1,
   targetR: 2,
   maxHoldHours: 12,
-  cooldownHours: 12,
+  cooldownHours: 3,
   direction: "momentum",
   sides: "both",
   maxAgeMin: 45,
-  minRelevance: 0.7,
-  minImpact: "high",
+  minRelevance: 0.3,
+  minImpact: "low",
   requireAi: true,
   minProb: 45,
-  maxAiPerDay: 20,
+  maxAiPerDay: 25,
 };
+
+/**
+ * Пороги, на яких бот перевірявся бектестом, до переходу на 3–4 угоди на добу (міграція 0026).
+ * Бектест стартує саме з них, а не з бойових: на бойових потік «подій» — це сотні тисяч свічок,
+ * і міряти на ньому нічого, бо цінового підтвердження там уже немає.
+ */
+export const EVENT_TESTED = {
+  minVolMult: 20,
+  minMoveMult: 3,
+  maxMoveMult: 10,
+  minMovePct: 1,
+  cooldownHours: 12,
+  maxPositions: 3,
+} as const;
 
 /** Числові поля: `direction`, `sides`, `minImpact` і `requireAi` перевіряються окремо. */
 type EventNumeric = Exclude<keyof EventConfig, "direction" | "sides" | "minImpact" | "requireAi">;

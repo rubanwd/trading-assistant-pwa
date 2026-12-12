@@ -150,6 +150,8 @@ const stopPct = (x: Pick<Position, "side" | "entry" | "stop">) => Math.abs((x.st
 
 function Header({ d }: { d: Page }) {
   const cfg = d.config;
+  // Пороги на мінімумі схеми означають, що свічку-сплеск шукати нема за чим: підтвердження вимкнене.
+  const confirmOff = cfg.minVolMult <= 1 && cfg.minMoveMult <= 1 && cfg.maxMoveMult <= 0 && cfg.minMovePct <= 0;
   const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
   return (
     <section style={card} className="rise">
@@ -167,9 +169,20 @@ function Header({ d }: { d: Page }) {
         Bybit: лістинги й делістинги якраз і стосуються дрібних монет.
       </p>
       <p style={{ ...p, fontSize: 13 }}>
-        Далі подію має підтвердити <b>ціна</b>: після події має знайтись свічка 5m, у якій обсяг не менше {cfg.minVolMult}× середнього за{" "}
-        {Math.round(cfg.volWindow / 12)} год, а рух не менше {cfg.minMoveMult}× типового{cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше{" "}
-        {cfg.minMovePct}% абсолютних — і ціна має триматись у бік події до самого входу. Подія старша за {cfg.maxAgeMin} хв в угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік руху" : "проти руху"}, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R,
+        {confirmOff ? (
+          <>
+            Цінове підтвердження <b>вимкнено</b> (пороги на мінімумі): від ціни вимагається лише те, щоб від моменту події вона йшла в бік події. Так зроблено заради
+            частоти — на перевірених бектестом порогах (обсяг 20× середнього, рух 3…10 типових свічок, ≥ 1%) у BTC, про який 85% новин, придатна свічка 5m трапляється
+            0.00 раза на добу, і угод не було б узагалі. Платою є перевага: бектест дає +0.028R на угоду на тих порогах і від −0.04R до 0 на цих.
+          </>
+        ) : (
+          <>
+            Далі подію має підтвердити <b>ціна</b>: після події має знайтись свічка 5m, у якій обсяг не менше {cfg.minVolMult}× середнього за{" "}
+            {Math.round(cfg.volWindow / 12)} год, а рух не менше {cfg.minMoveMult}× типового{cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше{" "}
+            {cfg.minMovePct}% абсолютних — і ціна має триматись у бік події до самого входу.
+          </>
+        )}{" "}
+        Подія старша за {cfg.maxAgeMin} хв в угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік руху" : "проти руху"}, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R,
         найдовше {cfg.maxHoldHours} год; та сама монета після події відпочиває {cfg.cooldownHours} год. Разом до {cfg.maxPositions}{" "}
         {cfg.maxPositions === 1 ? "позиції" : "позицій"}
         {cfg.sides === "both" ? "" : cfg.sides === "long" ? ", лише лонги" : ", лише шорти"}.

@@ -15,7 +15,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { BOT_FALLBACK, EVENT_DEFAULTS, EVENT_DIRECTIONS, EVENT_SIDES, type EventDirection, type EventSides } from "../src/shared/bots";
+import { BOT_FALLBACK, EVENT_DEFAULTS, EVENT_DIRECTIONS, EVENT_SIDES, EVENT_TESTED, type EventDirection, type EventSides } from "../src/shared/bots";
 import { shiftMonth } from "../src/backtest/data";
 import { loadFine, loadSymbols, ROOT } from "../src/backtest/load";
 import {
@@ -33,7 +33,8 @@ import {
 import type { EventRules, Spike } from "../src/worker/bots/event";
 import type { Candle } from "../src/worker/market/types";
 
-const D = EVENT_DEFAULTS;
+// Бектест стартує з перевірених порогів, а не з бойових: на бойових цінового підтвердження немає.
+const D = { ...EVENT_DEFAULTS, ...EVENT_TESTED };
 const LATENCIES = [0, 5, 15, 30, 60];
 /** Найнижчі пороги сітки: потік подій для неї будується саме ними. */
 const GRID_VOLS = [3, 5, 10, 20];
