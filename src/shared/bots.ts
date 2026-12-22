@@ -1044,3 +1044,51 @@ export function spikeConfig(values: Record<string, unknown>): SpikeConfig {
   if (typeof sides === "string" && (EVENT_SIDES as readonly string[]).includes(sides)) out.sides = sides as EventSides;
   return out;
 }
+
+// ── Порядок ботів у списку ──────────────────────────────────────────────────
+
+/**
+ * Числа картки бота, потрібні для порядку в списку. Форма збігається з відповіддю `/api/bots`:
+ * у ботів в R це `stats30` (або `event` / `spike`), у ботів у % капіталу — `carry`, `trend`, `counter`.
+ */
+export interface BotRankInput {
+  enabled: boolean;
+  stats30?: { closed: number; totalR: number };
+  carry?: { days: number; netPct: number };
+  counter?: { days: number; netPct: number };
+  trend?: { days: number; netPct: number };
+  event?: { trades: number; netR: number };
+  spike?: { trades: number; netR: number };
+}
+
+/**
+ * Результат бота за 30 днів в одному вимірнику — % капіталу, щоб ботів у R можна було
+ * поставити поруч із ботами у відсотках. R переводиться ризиком на угоду (`riskPct`):
+ * 1R — це рівно стільки відсотків депозиту. `null` — результату ще немає (жодної закритої угоди
+ * чи жодного дня обліку), такий бот іде після тих, у кого число вже є.
+ */
+export function botResultPct(b: BotRankInput, riskPct: number): number | null {
+  if (b.stats30) return b.stats30.closed ? b.stats30.totalR * riskPct : null;
+  if (b.event) return b.event.trades ? b.event.netR * riskPct : null;
+  if (b.spike) return b.spike.trades ? b.spike.netR * riskPct : null;
+  if (b.carry) return b.carry.days ? b.carry.netPct : null;
+  if (b.counter) return b.counter.days ? b.counter.netPct : null;
+  if (b.trend) return b.trend.days ? b.trend.netPct : null;
+  return null;
+}
+
+/**
+ * Порядок списку: спершу увімкнені, вимкнені завжди внизу; усередині кожної групи — від
+ * найприбутковішого до найзбитковішого, а боти без результату після тих, у кого він є
+ * (між собою — у порядку `BOTS`). Сортування стабільне: `sort` в JS зберігає порядок рівних.
+ */
+export function sortBots<T extends BotRankInput>(bots: T[], riskPct: number): T[] {
+  const pct = new Map<T, number | null>(bots.map((b) => [b, botResultPct(b, riskPct)]));
+  return [...bots].sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    const x = pct.get(a) ?? null;
+    const y = pct.get(b) ?? null;
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    return y - x;
+  });
+}

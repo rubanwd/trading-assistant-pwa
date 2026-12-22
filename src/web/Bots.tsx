@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AI_BOT, type BotId, type BotInfo, type BotMode, type TubeConfig } from "../shared/bots";
+import { AI_BOT, sortBots, type BotId, type BotInfo, type BotMode, type TubeConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
@@ -427,6 +427,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
 /**
  * Розділ «Боти» — головний екран: список ботів, а вибраний бот відкривається окремою сторінкою.
  * Першим іде асистент (огляд ринку, ідея скану й сигнали), далі паперові боти — вони лише для крипто.
+ * Порядок паперових ботів — за результатом (`sortBots`): увімкнені вище вимкнених, прибутковіші вище збиткових.
  */
 const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "evt"];
 
@@ -446,7 +447,8 @@ export function Bots({
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     if (desk !== "crypto" || openId) return;
-    api<{ bots: BotListItem[] }>("/api/bots").then((d) => setList(d.bots), (e) => setError(String(e)));
+    // Порядок задає не API, а застосунок: вимкнені вниз, прибутковіші вище (`sortBots`).
+    api<{ bots: BotListItem[]; riskPct: number }>("/api/bots").then((d) => setList(sortBots(d.bots, d.riskPct ?? 0.5)), (e) => setError(String(e)));
   }, [desk, openId]);
   // Асистент працює в обох режимах, тож його сторінка відкривається до перевірки на крипто.
   if (openId === AI_BOT.id) {
