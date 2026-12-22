@@ -428,7 +428,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
  * Розділ «Боти» — головний екран: список ботів, а вибраний бот відкривається окремою сторінкою.
  * Першим іде асистент (огляд ринку, ідея скану й сигнали), далі паперові боти — вони лише для крипто.
  */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "ctb", "cts", "ctd", "evt"];
+const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "evt"];
 
 export function Bots({
   openId,

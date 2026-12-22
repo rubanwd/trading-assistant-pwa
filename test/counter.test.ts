@@ -410,6 +410,24 @@ describe("налаштування молодших контртрендових
     }
   });
 
+  it("«сирі» боти відрізняються від своїх пар рівно одним полем — ситом", () => {
+    // У цьому й весь сенс пари: якщо розійдеться щось іще, порівняння на живому ринку нічого не означає.
+    expect({ ...counterCfg("csr", {}), regime: "market" }).toEqual(counterCfg("cts", {}));
+    expect({ ...counterCfg("cdr", {}), regime: "market" }).toEqual(counterCfg("ctd", {}));
+    expect(counterCfg("csr", {}).regime).toBe("off");
+    expect(counterCfg("cdr", {}).regime).toBe("off");
+    // Парою для Counter Trend Bull є сам Counter Trend, тож третього «сирого» бота немає.
+    expect({ ...counterCfg("ctr", {}), regime: "market" }).toEqual(counterCfg("ctb", {}));
+  });
+
+  it("без сита бік відсіює лише положення ціни відносно EMA20", () => {
+    const raw = planCounterCycle(withMarket("up", true), counterCfg("cdr", {}));
+    expect(raw.bias).toBeNull();
+    expect(raw.skipped).toEqual([]);
+    // Жодна монета не відсіяна настроєм: у бичачому ринку бот так само продає ривки.
+    expect(raw.orders.map((o) => o.side)).toEqual(["short", "long", "short", "long"]);
+  });
+
   it("ключі налаштувань у кожного бота свої, схема полів спільна", () => {
     expect(DUAL_KEYS.cts.regime).toBe("cts_regime");
     expect(DUAL_KEYS.ctd.sides).toBe("ctd_sides");
