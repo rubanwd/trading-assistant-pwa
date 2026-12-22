@@ -1,6 +1,9 @@
 import type { Side } from "../shared/risk";
 import type { Candle } from "../worker/market/types";
-import { fastTrend, rankPicks, resolvePick, shortMarket, type PickStatus, type PickStyle, type ShortMarket } from "../worker/pick";
+import {
+  fastTrend, rankPicks, resolvePick, shortMarket,
+  type PickEntryMode, type PickNeutral, type PickRegime, type PickStatus, type PickStyle, type ShortMarket,
+} from "../worker/pick";
 import { netR } from "../worker/pickStats";
 import { atr, percentileOfLast } from "../worker/indicators";
 import { trend, type MarketRegime, type Trend } from "../worker/regime";
@@ -31,6 +34,15 @@ export interface PickBacktestConfig {
   leader: string;
   /** Фільтр імпульсу, як `pick_min_rsi_1h` у рушії; 0 або без нього — вимкнено. */
   minRsi1h?: number;
+  /** Ціль у R від входу; типово 2R. */
+  targetR?: number;
+  /** Як входити: market (типово), pullback — лише лімітка на відкаті, auto — лімітка, якщо є. */
+  entry?: PickEntryMode;
+  /** Сито настрою ринку й бік у змішаному ринку. */
+  regime?: PickRegime;
+  neutral?: PickNeutral;
+  /** Нижня межа балу. */
+  minScore?: number;
 }
 
 export interface PickBtTrade {
@@ -109,18 +121,24 @@ export function simulatePicks(steps: Iterable<PickStep>, h1: Map<string, Candle[
       if (t < cfg.from || t > cfg.to) continue;
       // Монета зайнята, поки її ідея не закрилась свічкою, що закрилась до скану.
       for (const [symbol, until] of run.busy) if (until <= t) run.busy.delete(symbol);
-      const [o] = rankPicks(snapshots, market, { minStopPct: cfg.minStopPct, exclude: new Set(run.busy.keys()), leader: cfg.leader, style: cfg.style, stop: cfg.stop, minRsi1h: cfg.minRsi1h, top: 1 });
+      const [o] = rankPicks(snapshots, market, {
+        minStopPct: cfg.minStopPct, exclude: new Set(run.busy.keys()), leader: cfg.leader, style: cfg.style, stop: cfg.stop,
+        minRsi1h: cfg.minRsi1h, targetR: cfg.targetR, entry: cfg.entry, regime: cfg.regime, neutral: cfg.neutral, minScore: cfg.minScore, top: 1,
+      });
       if (!o) continue;
       const horizonMs = cfg.horizonHours * HOUR;
-      const lv = o.market;
-      const res = resolvePick({ side: o.side, entryKind: "market", entry: lv.entry, stop: lv.stop, target: lv.target, createdAt: t, horizonMs }, slice1h(h1.get(o.symbol) ?? [], t, horizonMs), Number.MAX_SAFE_INTEGER);
+      // entry "pullback": основна угода — лімітка на відкаті (rankPicks без опори таку монету не віддає).
+      const limit = cfg.entry === "pullback";
+      const entryKind = limit ? "pullback" : "market";
+      const lv = limit ? o.pullback! : o.market;
+      const res = resolvePick({ side: o.side, entryKind, entry: lv.entry, stop: lv.stop, target: lv.target, createdAt: t, horizonMs }, slice1h(h1.get(o.symbol) ?? [], t, horizonMs), Number.MAX_SAFE_INTEGER);
       run.busy.set(o.symbol, res.resolvedAt ?? Number.MAX_SAFE_INTEGER);
       const snap = snapshots.find((s) => s.symbol === o.symbol)!;
       const lead = snapshots.find((s) => s.symbol === cfg.leader);
       const fees = { makerPct: cfg.makerPct, takerPct: cfg.takerPct };
       let pullbackNetR: number | null = null;
       let pullbackStatus: PickStatus | null = null;
-      if (o.pullback) {
+      if (o.pullback && !limit) {
         const p = o.pullback;
         const pr = resolvePick({ side: o.side, entryKind: "pullback", entry: p.entry, stop: p.stop, target: p.target, createdAt: t, horizonMs }, slice1h(h1.get(o.symbol) ?? [], t, horizonMs), Number.MAX_SAFE_INTEGER);
         pullbackStatus = pr.status;
@@ -134,7 +152,7 @@ export function simulatePicks(steps: Iterable<PickStep>, h1: Map<string, Candle[
         status: res.status,
         resultR: res.resultR,
         hit: res.hit,
-        netR: netR({ side: o.side, entry_kind: "market", entry: lv.entry, stop: lv.stop, status: res.status, result_r: res.resultR }, { makerPct: cfg.makerPct, takerPct: cfg.takerPct }),
+        netR: netR({ side: o.side, entry_kind: entryKind, entry: lv.entry, stop: lv.stop, status: res.status, result_r: res.resultR }, fees),
         coinTrend1d: snap.regime.higherTrend,
         leaderTrend1d: lead ? fastTrend(lead.tf["1d"]) : null,
         now,
@@ -215,6 +233,8 @@ export interface PickSummary {
   /** Пройшли +1R від входу. */
   hitRate: number | null;
   avgR: number | null;
+  /** 95% довірчий інтервал середнього R: [низ, верх]. null, коли угод менше двох. */
+  ciR: [number, number] | null;
   totalR: number;
   maxDrawdownR: number;
   longs: number;
@@ -236,6 +256,14 @@ export function pickSummary(trades: PickBtTrade[]): PickSummary {
     dd = Math.max(dd, peak - eq);
   }
   const avg = (xs: PickBtTrade[]) => (xs.length ? Number((xs.reduce((s, x) => s + x.netR!, 0) / xs.length).toFixed(3)) : null);
+  // Довірчий інтервал середнього: угоди різних монет ідуть одночасно, тож це нижня оцінка похибки.
+  const ci = (xs: PickBtTrade[]): [number, number] | null => {
+    if (xs.length < 2) return null;
+    const m = xs.reduce((s, x) => s + x.netR!, 0) / xs.length;
+    const sd = Math.sqrt(xs.reduce((s, x) => s + (x.netR! - m) ** 2, 0) / (xs.length - 1));
+    const half = (1.96 * sd) / Math.sqrt(xs.length);
+    return [Number((m - half).toFixed(3)), Number((m + half).toFixed(3))];
+  };
   const longs = closed.filter((x) => x.side === "long");
   const shorts = closed.filter((x) => x.side === "short");
   return {
@@ -246,6 +274,7 @@ export function pickSummary(trades: PickBtTrade[]): PickSummary {
     targetRate: closed.length ? Number((closed.filter((x) => x.status === "target").length / closed.length).toFixed(3)) : null,
     hitRate: closed.length ? Number((closed.filter((x) => x.hit).length / closed.length).toFixed(3)) : null,
     avgR: avg(closed),
+    ciR: ci(closed),
     totalR: Number(total.toFixed(2)),
     maxDrawdownR: Number(dd.toFixed(2)),
     longs: longs.length,

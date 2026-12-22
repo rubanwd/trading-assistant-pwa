@@ -7,7 +7,8 @@ import { callCost, type AgentConfig, type AgentId, type AiConfig, type Effort, t
 
 export const OPENROUTER = "https://openrouter.ai/api/v1";
 
-export type Pipeline = "news" | "morning_report" | "evening_report" | "analyst" | "skeptic" | "pick" | "weekly_review" | "event" | "test";
+/** Конвеєри, що звертаються до моделі. Ідеї родини AI-ботів мають власні записи, щоб витрати кожного бота було видно окремо. */
+export type Pipeline = "news" | "morning_report" | "evening_report" | "analyst" | "skeptic" | "pick" | "aim" | "ais" | "aiw" | "weekly_review" | "event" | "test";
 
 /** Який агент обслуговує конвеєр. */
 export const PIPELINE_AGENT: Record<Exclude<Pipeline, "test">, AgentId> = {
@@ -17,6 +18,9 @@ export const PIPELINE_AGENT: Record<Exclude<Pipeline, "test">, AgentId> = {
   analyst: "analyst",
   skeptic: "skeptic",
   pick: "pick",
+  aim: "aim",
+  ais: "ais",
+  aiw: "aiw",
   weekly_review: "weekly",
   event: "event",
 };

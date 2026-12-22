@@ -309,3 +309,40 @@ describe("облік ідей", () => {
     expect(g.totalR).toBeCloseTo(g.targetR + g.restR, 2);
   });
 });
+
+describe("родина AI-ботів", () => {
+  it("ціль у R задається правилами бота", () => {
+    expect(pickLevels("long", 100, 2, 1, 1.5, 3)).toEqual({ entry: 100, stop: 97, target: 109, stopPct: 3 });
+    expect(pickLevels("short", 100, 2, 1, 2.5, 3)).toEqual({ entry: 100, stop: 105, target: 85, stopPct: 5 });
+  });
+
+  it("ширший стоп відсуває і стоп, і ціль", () => {
+    const narrow = rankPicks([up], riskOn, { minStopPct: 1, style: "swing", stop: { tf: "4h", atr: 1.5 }, targetR: 3, top: 1 })[0]!;
+    const wide = rankPicks([up], riskOn, { minStopPct: 1, style: "swing", stop: { tf: "4h", atr: 2.5 }, targetR: 3, top: 1 })[0]!;
+    expect(wide.market.stopPct).toBeGreaterThan(narrow.market.stopPct);
+    // Ціль так само в 3R від входу, тож далі за ціною.
+    expect(Math.abs(wide.market.target - wide.market.entry)).toBeGreaterThan(Math.abs(narrow.market.target - narrow.market.entry));
+  });
+
+  it("сито настрою ринку лишає лише бік ринку, а в змішаному слухає neutral", () => {
+    const both = rankPicks([up, down], riskOn, { minStopPct: 1, style: "swing", regime: "market" });
+    expect(both.every((o) => o.side === "long")).toBe(true);
+    const mixed: MarketRegime = { mood: "mixed", btcTrend: null, breadth: 0.5, counted: 10 };
+    expect(rankPicks([up, down], mixed, { minStopPct: 1, style: "swing", regime: "market", neutral: "none" })).toEqual([]);
+    expect(rankPicks([up, down], mixed, { minStopPct: 1, style: "swing", regime: "market", neutral: "short" }).every((o) => o.side === "short")).toBe(true);
+  });
+
+  it("entry pullback відкидає монету без опори поруч, market не пропонує лімітки", () => {
+    const market = rankPicks([up], riskOn, { minStopPct: 1, style: "swing", entry: "market" })[0]!;
+    expect(market.pullback).toBeNull();
+    const limit = rankPicks([up], riskOn, { minStopPct: 1, style: "swing", entry: "pullback" });
+    for (const o of limit) expect(o.pullback).not.toBeNull();
+  });
+
+  it("нижня межа балу відсікає слабкі варіанти", () => {
+    const all = rankPicks([up, down], riskOn, { minStopPct: 1, style: "swing" });
+    const strong = rankPicks([up, down], riskOn, { minStopPct: 1, style: "swing", minScore: 95 });
+    expect(strong.length).toBeLessThanOrEqual(all.length);
+    for (const o of strong) expect(o.score).toBeGreaterThanOrEqual(95);
+  });
+});

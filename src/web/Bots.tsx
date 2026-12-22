@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
 import { AI_BOT, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type CounterBotId, type TubeConfig } from "../shared/bots";
+import { AI_EXTRA_IDS, aiBotInfo, isAiExtra, type AiBotId } from "../shared/aiBots";
+import { AiBotView } from "./AiBot";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
@@ -137,21 +139,23 @@ interface AiPicks {
  * а з обліку ідей скану (увесь час, вибір ШІ — те саме, що показує «Історія ідей») і пульсу системи режиму.
  * Сигнали в числа картки не йдуть: це інша сутність з іншим обліком, і два різні підсумки поруч лише плутали.
  */
-function AiCard({ onOpen }: { onOpen: () => void }) {
+function AiCard({ id = "ai", onOpen }: { id?: AiBotId; onOpen: () => void }) {
   const desk = useDesk();
+  const info = aiBotInfo(id);
   const [picks, setPicks] = useState<AiPicks | null>(null);
   const [status, setStatus] = useState<AiStatus | null>(null);
   useEffect(() => {
-    api<AiPicks>("/api/picks?period=all&verdict=pick&summary=1").then(setPicks, () => setPicks(null));
+    api<AiPicks>(`/api/picks?period=all&verdict=pick&summary=1&bot=${id}`).then(setPicks, () => setPicks(null));
     api<AiStatus>("/api/status").then(setStatus, () => setStatus(null));
-  }, [desk]);
+  }, [desk, id]);
   const g = picks?.summary.all ?? null;
   const anchor = picks?.summary.calibration.anchor ?? 0;
   const closed = g ? g.wins + g.losses : 0;
   const run = status?.lastRun ?? null;
   const scan = run?.kind === "scan" && run.detail && !Array.isArray(run.detail) ? (run.detail as { market?: { mood?: string } }) : null;
   const mood = scan?.market?.mood ? MOOD_TEXT[scan.market.mood] : undefined;
-  const off = status ? !status.enabled : false;
+  // Пульс системи знає лише про скан; власний перемикач бота видно на його сторінці.
+  const off = id === "ai" && status ? !status.enabled : false;
   return (
     <button
       type="button"
@@ -160,7 +164,7 @@ function AiCard({ onOpen }: { onOpen: () => void }) {
       style={{ ...card, borderColor: `${c.blue}55`, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{AI_BOT.name}</span>
+        <span style={{ fontSize: 20, fontWeight: 800 }}>{info.name}</span>
         <Pill color={c.blue} style={{ fontSize: 11 }}>
           рішення за тобою
         </Pill>
@@ -168,7 +172,7 @@ function AiCard({ onOpen }: { onOpen: () => void }) {
           {off ? "вимкнено" : "працює"}
         </Pill>
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
+      <p style={{ ...dim, fontSize: 13 }}>{info.summary}</p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
         <Stat label="Ідей зараз" value={g ? String(g.open) : "—"} sub={g ? `усього ${g.ideas}` : undefined} />
         <Stat
@@ -194,6 +198,26 @@ function AiCard({ onOpen }: { onOpen: () => void }) {
       </div>
       <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
     </button>
+  );
+}
+
+/**
+ * Родина AI-ботів у списку: та сама база, різні правила й різні промпти. Перший — AI Analyst,
+ * далі три нові. Вони не торгують навіть на папері, тож у `/api/bots` їх немає й порядок тут сталий:
+ * спершу найстарший, потім нові в порядку спадання середнього R у бектесті.
+ */
+function AiFamily({ onOpen }: { onOpen: (id: string) => void }) {
+  return (
+    <>
+      <AiCard onOpen={() => onOpen(AI_BOT.id)} />
+      <p style={{ ...dim, fontSize: 12 }}>
+        Нижче — три варіації того самого асистента: однакова база, різні правила угоди й різні питання до моделі. Вони теж нічого не виставляють, а лише
+        пропонують; їх додано, щоб на живому ринку було видно, яка конфігурація чогось варта.
+      </p>
+      {AI_EXTRA_IDS.map((id) => (
+        <AiCard key={id} id={id} onOpen={() => onOpen(id)} />
+      ))}
+    </>
   );
 }
 
@@ -450,14 +474,17 @@ export function Bots({
     // Порядок задає не API, а застосунок: вимкнені вниз, прибутковіші вище (`sortBots`).
     api<{ bots: BotListItem[]; riskPct: number }>("/api/bots").then((d) => setList(sortBots(d.bots, d.riskPct ?? 0.5)), (e) => setError(String(e)));
   }, [desk, openId]);
-  // Асистент працює в обох режимах, тож його сторінка відкривається до перевірки на крипто.
+  // Асистент і решта родини працюють в обох режимах, тож їхні сторінки відкриваються до перевірки на крипто.
   if (openId === AI_BOT.id) {
     return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenReport={onOpenReport} onOpenPicks={onOpenPicks} />;
+  }
+  if (isAiExtra(openId)) {
+    return <AiBotView key={openId} id={openId} onBack={() => onOpen(null)} />;
   }
   if (desk !== "crypto") {
     return (
       <>
-        <AiCard onOpen={() => onOpen(AI_BOT.id)} />
+        <AiFamily onOpen={onOpen} />
         <section style={card}>
           <h2 style={h2}>Решта ботів — поки лише для крипто</h2>
           <p style={dim}>Паперові боти торгують ф’ючерсами крипто на Bybit. Перемкни ринок на «Крипто» вгорі, щоб побачити всіх.</p>
@@ -476,7 +503,7 @@ export function Bots({
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
   return (
     <>
-      <AiCard onOpen={() => onOpen(AI_BOT.id)} />
+      <AiFamily onOpen={onOpen} />
       <p style={{ ...p, color: c.dim }}>
         Решта ботів самі «ставлять» ордери за правилами коду й ведуть облік кожного. Поки це паперова торгівля на живих даних Bybit:
         ордери на біржу не йдуть, виконання, тейк і стоп рахує код за свічками.

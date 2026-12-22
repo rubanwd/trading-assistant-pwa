@@ -31,6 +31,8 @@ export interface PickRecord {
   /** Стиль балу й поріг фільтра імпульсу на момент ідеї: щоб історію можна було різати на однорідні періоди. */
   pick_style?: string | null;
   min_rsi_1h?: number | null;
+  /** Бот родини, якому належить ідея; у рядках до міграції 0035 завжди 'ai'. */
+  bot?: string | null;
 }
 
 /** win — ідея підтвердилась (ціль або закриття за часом у плюсі); loss — програла; open — ще триває; none — вхід не виконався. */
@@ -143,7 +145,11 @@ export interface PickSummary {
   calibration: { n: number; predicted: number | null; actual: number | null; anchor: number; hitAnchor: number };
 }
 
-export function summarize(rows: PickRecord[], fees: Fees): PickSummary {
+/**
+ * `anchors` — базові частоти бота родини з бектесту: у кожного з них своя геометрія, тож і «звичайна ідея
+ * без переваги» в кожного своя. Без них беруться числа AI Analyst.
+ */
+export function summarize(rows: PickRecord[], fees: Fees, anchors?: { anchor?: number; hitAnchor?: number }): PickSummary {
   const by = <K extends string>(keys: readonly K[], key: (r: PickRecord) => K) =>
     Object.fromEntries(keys.map((k) => [k, group(rows.filter((r) => key(r) === k), fees)])) as Record<K, PickGroup>;
   const rated = rows.filter((r) => r.verdict === "pick" && r.probability !== null && (r.status === "target" || r.status === "stop" || r.status === "expired"));
@@ -156,8 +162,8 @@ export function summarize(rows: PickRecord[], fees: Fees): PickSummary {
       n: rated.length,
       predicted: rated.length ? rated.reduce((s, r) => s + r.probability!, 0) / rated.length : null,
       actual: rated.length ? rated.filter((r) => r.status === "target").length / rated.length : null,
-      anchor: PICK_TARGET_BASE_RATE,
-      hitAnchor: PICK_HIT_BASE_RATE,
+      anchor: anchors?.anchor ?? PICK_TARGET_BASE_RATE,
+      hitAnchor: anchors?.hitAnchor ?? PICK_HIT_BASE_RATE,
     },
   };
 }

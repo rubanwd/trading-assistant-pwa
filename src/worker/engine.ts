@@ -128,7 +128,9 @@ import {
   sanitizeEventVerdict,
   type EventVerdict,
 } from "./events/review";
-import { choosePick, PICK_MIN_RSI_1H, PICK_RULES_VERSION, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
+import { choosePick, PICK_RULES_VERSION, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
+import { aiConfig, aiEnabled, AI_EXTRA_IDS, isAiBot, type AiBotConfig, type AiBotId } from "../shared/aiBots";
+import { aiSystem } from "./pickPrompts";
 import { loadStats } from "./stats";
 import { sanitizeWeekly, WEEKLY_SCHEMA, WEEKLY_SYSTEM, weeklyBody, weeklyInput, type WeeklyReview } from "./weekly";
 import { BinanceFutures } from "./market/binance";
@@ -250,6 +252,8 @@ export interface PickBody {
   /** Поріг фільтра імпульсу на момент ідеї; 0 — вимкнено, у старих ідеях поля немає. */
   minRsi1h?: number;
   marketNow?: ShortMarket | null;
+  /** Повні правила бота на момент ідеї: без них історію родини не порізати на однорідні періоди. */
+  rules?: AiBotConfig;
 }
 
 export interface SignalsSummary {
@@ -831,7 +835,9 @@ export class Engine extends DurableObject<Env> {
         // найсвіжіша новина в базі була щонайменше на 30 хвилин старша за вікно й жодна не проходила.
         ...(desk === "crypto" ? ["bot:evt:run"] : []),
         `signals:${desk}`,
+        // AI Analyst першим: його крок доводить до результату відкриті ідеї всіх чотирьох ботів родини.
         `pick:${desk}`,
+        ...AI_EXTRA_IDS.map((id) => `pick:${desk}:${id}`),
       );
     }
     steps.push("forecasts", ...active.map((d) => `reports:${d}`), ...active.map((d) => `weekly:${d}`), "cleanup");
@@ -884,9 +890,13 @@ export class Engine extends DurableObject<Env> {
       case "review":
         if (!ds) return;
         return this.reviewCandidate(state, desk, ds, Number(arg), now);
-      case "pick":
+      case "pick": {
         if (!ds) return;
-        return this.runPick(desk, ds, now);
+        // Без аргументу це AI Analyst: саме його крок закриває ідеї всієї родини.
+        const bot = arg ?? "ai";
+        if (!isAiBot(bot)) return;
+        return this.runPick(desk, ds, now, bot);
+      }
       case "forecasts":
         return this.resolveForecasts(now);
       case "reports":
@@ -1950,28 +1960,30 @@ export class Engine extends DurableObject<Env> {
    * стоп і ціль; агент «Ідея скану» вибирає один із кількох найкращих варіантів або жоден.
    * Без моделі (стеля витрат, збій) ідея лишається технічною. Спершу код закриває попередні ідеї за свічками.
    */
-  private async runPick(desk: Desk, ds: DeskState, now: number): Promise<void> {
-    await this.resolvePicks(desk, ds, now);
-    if (!ds.scan || (await this.setting("pick_enabled", "on")) === "off") return;
+  private async runPick(desk: Desk, ds: DeskState, now: number, bot: AiBotId): Promise<void> {
+    // Закриття відкритих ідей — спільне на всю родину, тож робить його лише крок AI Analyst, першого в циклі.
+    if (bot === "ai") await this.resolvePicks(desk, ds, now);
+    const values = Object.fromEntries(await this.settingsMap());
+    if (!ds.scan || !aiEnabled(bot, values)) return;
     // Акції: ідея з входом за ринком має сенс лише в основну сесію США.
     if (desk === "stocks" && !usSessionOpen(now)) return;
     const scan = ds.scan;
     const db = this.env.DB;
-    const [minStopPct, horizonHours, macro, style, minRsi1h] = await Promise.all([
-      this.setting("min_stop_pct", 1),
-      this.setting("pick_horizon_hours", 24),
-      this.setting<unknown>("macro_events", []),
-      this.setting<PickStyle>("pick_style", "swing"),
-      this.setting("pick_min_rsi_1h", PICK_MIN_RSI_1H),
-    ]);
+    const rules = aiConfig(bot, values);
+    const minStopPct = typeof values.min_stop_pct === "number" ? values.min_stop_pct : 1;
+    const macro = values.macro_events ?? [];
     const rows = await db.prepare("SELECT symbol, features FROM snapshots WHERE run_id = ?").bind(scan.runId).all<{ symbol: string; features: string }>();
     const snapshots = new Map(rows.results.map((r) => [r.symbol, JSON.parse(r.features) as Snapshot]));
-    // Інструмент з відкритою ідеєю (ще чекає входу або в позиції) не береться знову, поки та не закриється.
-    const busy = await db.prepare("SELECT DISTINCT symbol FROM picks WHERE desk = ? AND status = 'open'").bind(desk).all<{ symbol: string }>();
+    // Інструмент з відкритою ідеєю цього ж бота (ще чекає входу або в позиції) не береться знову, поки та не закриється.
+    // Ідеї інших ботів родини не заважають: вони ведуть власний облік на тих самих монетах.
+    const busy = await db.prepare("SELECT DISTINCT symbol FROM picks WHERE desk = ? AND bot = ? AND status = 'open'").bind(desk, bot).all<{ symbol: string }>();
     const exclude = new Set(busy.results.map((r) => r.symbol));
     const all = [...snapshots.values()];
-    const marketNow = style === "short" ? shortMarket(all, ds.leader) : null;
-    const options = rankPicks(all, scan.market, { minStopPct, exclude, leader: ds.leader, style, minRsi1h });
+    const marketNow = rules.style === "short" ? shortMarket(all, ds.leader) : null;
+    const options = rankPicks(all, scan.market, {
+      minStopPct, exclude, leader: ds.leader, style: rules.style, stop: { tf: rules.stopTf, atr: rules.stopAtr },
+      minRsi1h: rules.minRsi1h, targetR: rules.targetR, entry: rules.entry, regime: rules.regime, neutral: rules.neutral, minScore: rules.minScore,
+    });
     if (!options.length) return;
 
     const newsRows = await db
@@ -1997,13 +2009,14 @@ export class Engine extends DurableObject<Env> {
         btc: snapshots.get(ds.leader) ?? null,
         market: scan.market,
         news,
-        horizonHours,
+        horizonHours: rules.horizonHours,
         minutesToMacro: minutesToMacro(macro, now),
-        style,
+        style: rules.style,
         marketNow,
-        minRsi1h,
+        minRsi1h: rules.minRsi1h,
       });
-      const res = await this.llm("pick", { system: forDesk(PICK_SYSTEM, desk, ds.leader), user: JSON.stringify(input), schema: PICK_SCHEMA });
+      const system = bot === "ai" ? PICK_SYSTEM : aiSystem(bot, rules);
+      const res = await this.llm(bot === "ai" ? "pick" : bot, { system: forDesk(system, desk, ds.leader), user: JSON.stringify(input), schema: PICK_SCHEMA });
       if (!res) note = "стелю витрат вичерпано: лише технічний аналіз";
       else {
         ai = sanitizePick(res.data, options);
@@ -2014,17 +2027,20 @@ export class Engine extends DurableObject<Env> {
     }
     const choice = choosePick(options, ai)!;
     const { option, levels } = choice;
-    const body: PickBody = { v: 1, factors: option.factors, roomAtr: option.roomAtr, options, ai, note, market: scan.market, style, marketNow, minRsi1h };
+    const body: PickBody = {
+      v: 1, factors: option.factors, roomAtr: option.roomAtr, options, ai, note, market: scan.market,
+      style: rules.style, marketNow, minRsi1h: rules.minRsi1h, rules,
+    };
     await db
       .prepare(
-        `INSERT INTO picks (desk, created_at, run_id, symbol, side, entry_kind, price, entry, stop, target, score, verdict, probability, model, horizon_hours, is_repeat,
+        `INSERT INTO picks (desk, bot, created_at, run_id, symbol, side, entry_kind, price, entry, stop, target, score, verdict, probability, model, horizon_hours, is_repeat,
                             rules_version, pick_style, min_rsi_1h, body)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
-        desk, new Date(now).toISOString(), scan.runId, option.symbol, option.side, choice.entryKind, option.price,
+        desk, bot, new Date(now).toISOString(), scan.runId, option.symbol, option.side, choice.entryKind, option.price,
         levels.entry, levels.stop, levels.target, option.score, choice.verdict, ai && ai.choice >= 0 ? ai.probability : null,
-        model, horizonHours, 0, PICK_RULES_VERSION, style, minRsi1h, JSON.stringify(body),
+        model, rules.horizonHours, 0, PICK_RULES_VERSION, rules.style, rules.minRsi1h, JSON.stringify(body),
       )
       .run();
   }
@@ -2033,7 +2049,7 @@ export class Engine extends DurableObject<Env> {
   private async resolvePicks(desk: Desk, ds: DeskState, now: number): Promise<void> {
     const db = this.env.DB;
     const open = await db
-      .prepare("SELECT id, created_at, symbol, side, entry_kind, entry, stop, target, horizon_hours FROM picks WHERE desk = ? AND status = 'open' ORDER BY id LIMIT 150")
+      .prepare("SELECT id, created_at, symbol, side, entry_kind, entry, stop, target, horizon_hours FROM picks WHERE desk = ? AND status = 'open' ORDER BY id LIMIT 400")
       .bind(desk)
       .all<{ id: number; created_at: string; symbol: string; side: "long" | "short"; entry_kind: "market" | "pullback"; entry: number; stop: number; target: number; horizon_hours: number }>();
     if (!open.results.length) return;

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { BOT_DEFAULTS, botKeys, BOTS, botResultPct, sortBots, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type BotRankInput, type TubeConfig } from "../src/shared/bots";
 import { validateSettings } from "../src/shared/settings";
+import { AI_ANALYST_RULES, AI_DEFAULTS, AI_EXTRA_IDS, aiConfig, aiEnabled, aiKeys } from "../src/shared/aiBots";
+import { aiSystem } from "../src/worker/pickPrompts";
 import {
   MIN_GAP_ATR,
   movementScore,
@@ -433,5 +435,53 @@ describe("порядок ботів у списку", () => {
       r("hvb", { enabled: false, stats30: { closed: 48, totalR: -8.14 } }),
     ];
     expect(ids(list)).toEqual(["hvb", "vp", "spk"]);
+  });
+});
+
+describe("родина AI-ботів: налаштування", () => {
+  it("стартові правила трьох нових ботів — ціль 3R і горизонт 48 год", () => {
+    for (const id of AI_EXTRA_IDS) {
+      expect(AI_DEFAULTS[id].targetR).toBe(3);
+      expect(AI_DEFAULTS[id].horizonHours).toBe(48);
+      expect(AI_DEFAULTS[id].entry).toBe("market");
+    }
+    expect(AI_DEFAULTS.aim.minRsi1h).toBe(70);
+    expect(AI_DEFAULTS.ais.minRsi1h).toBe(75);
+    expect(AI_DEFAULTS.aiw.stopAtr).toBe(2.5);
+  });
+
+  it("ключі налаштувань не перетинаються між ботами", () => {
+    const keys = AI_EXTRA_IDS.flatMap((id) => Object.values(aiKeys(id)));
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys.every((k) => k.startsWith("aim_") || k.startsWith("ais_") || k.startsWith("aiw_"))).toBe(true);
+  });
+
+  it("значення з бази заміняють стартові, сміття ігнорується", () => {
+    const cfg = aiConfig("aim", { aim_min_rsi_1h: 72, aim_target_r: 2.5, aim_style: "short", aim_entry: "дурня", aim_horizon_hours: 9999 });
+    expect(cfg.minRsi1h).toBe(72);
+    expect(cfg.targetR).toBe(2.5);
+    expect(cfg.style).toBe("short");
+    // Невідоме значення й число поза межами — лишається стартове.
+    expect(cfg.entry).toBe("market");
+    expect(cfg.horizonHours).toBe(48);
+  });
+
+  it("AI Analyst читає власні ключі й лишається на своїх правилах", () => {
+    const cfg = aiConfig("ai", { pick_min_rsi_1h: 65, pick_style: "swing", pick_horizon_hours: 24 });
+    expect(cfg).toEqual(AI_ANALYST_RULES);
+    expect(aiEnabled("ai", { pick_enabled: "off" })).toBe(false);
+    expect(aiEnabled("aim", {})).toBe(true);
+  });
+
+  it("у кожного бота родини свій агент і свій промпт", () => {
+    const prompts = AI_EXTRA_IDS.map((id) => aiSystem(id));
+    expect(new Set(prompts).size).toBe(prompts.length);
+    // Бот із широким стопом питає модель про +1R, а не про ціль: ціль у нього беруть 4% ідей.
+    expect(aiSystem("aiw")).toContain("+1R");
+    expect(aiSystem("ais")).toContain("-1");
+    for (const [id, prompt] of AI_EXTRA_IDS.map((id) => [id, aiSystem(id)] as const)) {
+      expect(prompt).toContain(`ціль ${AI_DEFAULTS[id].targetR}R`);
+      expect(prompt).toContain(`горизонт ${AI_DEFAULTS[id].horizonHours} год`);
+    }
   });
 });

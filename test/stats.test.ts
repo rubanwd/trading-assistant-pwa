@@ -187,6 +187,12 @@ describe("налаштування", () => {
       spk_enabled: "off", spk_top_n: 100, spk_chunk: 8, spk_max_positions: 4, spk_vol_window: 288, spk_min_vol_mult: 20, spk_min_move_mult: 3,
       spk_max_move_mult: 10, spk_min_move_pct: 1, spk_min_turnover_m: 50, spk_stop_atr: 3, spk_min_stop_pct: 1, spk_target_r: 2,
       spk_max_hold_hours: 12, spk_cooldown_hours: 12, spk_direction: "momentum", spk_sides: "both", spk_max_age_min: 45,
+      aim_enabled: "on", aim_style: "swing", aim_min_rsi_1h: 70, aim_target_r: 3, aim_stop_atr: 1.5, aim_stop_tf: "4h",
+      aim_horizon_hours: 48, aim_entry: "market", aim_regime: "off", aim_neutral: "both", aim_min_score: 0,
+      ais_enabled: "on", ais_style: "swing", ais_min_rsi_1h: 75, ais_target_r: 3, ais_stop_atr: 1.5, ais_stop_tf: "4h",
+      ais_horizon_hours: 48, ais_entry: "market", ais_regime: "off", ais_neutral: "both", ais_min_score: 0,
+      aiw_enabled: "on", aiw_style: "swing", aiw_min_rsi_1h: 65, aiw_target_r: 3, aiw_stop_atr: 2.5, aiw_stop_tf: "4h",
+      aiw_horizon_hours: 48, aiw_entry: "market", aiw_regime: "off", aiw_neutral: "both", aiw_min_score: 0,
     };
     expect(validateSettings(defaults).errors).toEqual({});
     expect(SETTINGS.map((s) => s.key).sort()).toEqual(Object.keys(defaults).sort());

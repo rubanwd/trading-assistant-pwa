@@ -31,6 +31,7 @@ import {
   TUBE_LIMITS,
   type TubeBotId,
 } from "./bots";
+import { AI_BACKTEST, AI_DEFAULTS, AI_ENTRIES, AI_EXTRA_IDS, AI_LIMITS, AI_NEUTRALS, AI_REGIMES, AI_STOP_TFS, AI_STYLES, aiBotInfo, aiKeys, type AiExtraId } from "./aiBots";
 
 /**
  * Схема налаштувань: перевірка значень для API і підписи для екрана «Налаштування».
@@ -285,6 +286,75 @@ function counterSettings(id: CounterBotId): SettingSpec[] {
 }
 
 /** Налаштування Volume Spike. */
+/**
+ * Налаштування одного з трьох нових AI-ботів. Поля ті самі, що в AI Analyst, але власні в кожного:
+ * саме ними боти й відрізняються, тож міняти їх означає міняти бота, а не підкручувати спільну ручку.
+ */
+function aiBotSettings(id: AiExtraId): SettingSpec[] {
+  const g = "Сигнали" as const;
+  const name = aiBotInfo(id).name;
+  const keys = aiKeys(id);
+  const d = AI_DEFAULTS[id];
+  const bt = AI_BACKTEST[id];
+  const n = (field: keyof typeof AI_LIMITS) => num(AI_LIMITS[field].min, AI_LIMITS[field].max, AI_LIMITS[field].integer);
+  const oneOf = (list: readonly string[]): Check => (v) => (list.includes(v as string) ? ok(v) : fail(list.join(", ")));
+  return [
+    {
+      key: keys.enabled,
+      group: g,
+      label: name,
+      help:
+        `${aiBotInfo(id).edge} Та сама база, що в AI Analyst: код рахує бал і ціни, агент вибирає один варіант або жоден. ` +
+        `Бектест 2023-11 — 2026-11: ${bt.perDay} ідеї на добу, ${bt.avgR >= 0 ? "+" : ""}${bt.avgR}R на ідею (навчання ${bt.trainR}, тест ${bt.testR}), ` +
+        `але за останні 12 місяців окремо ДІ накриває нуль. Це не ордер: угоду відкриває користувач.`,
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    {
+      key: keys.minRsi1h,
+      group: g,
+      label: `${name}: RSI 1h у бік угоди не нижче`,
+      help: `Фільтр імпульсу (для шорта рахується 100 − RSI). Стартово ${d.minRsi1h}. Поріг на плато: 68 / 70 / 72 дають +0.079 / +0.098 / +0.134R на ідею, а 80 вже −0.048R на тесті. 0 вимикає фільтр.`,
+      kind: "number",
+      check: (v) => (v === 0 ? ok(0) : num(50, 90)(v)),
+    },
+    { key: keys.targetR, group: g, label: `${name}: ціль, R від входу`, help: `Стартово ${d.targetR}R. Далека ціль — головна зміна проти AI Analyst: гроші тут робить не влучання в неї, а дрейф ціни за горизонт.`, kind: "number", check: n("targetR") },
+    { key: keys.stopAtr, group: g, label: `${name}: стоп, ATR`, help: `Стартово ${d.stopAtr} ATR ${d.stopTf}. Ширший стоп рідше вибиває випадковим рухом, але кожна помилка коштує стільки ж — 1R. Плато: 2 / 2.5 / 3 ATR → +0.062 / +0.054 / +0.046R.`, kind: "number", check: n("stopAtr") },
+    { key: keys.stopTf, group: g, label: `${name}: таймфрейм ATR для стопа`, kind: "enum", options: [...AI_STOP_TFS], check: oneOf(AI_STOP_TFS) },
+    { key: keys.horizonHours, group: g, label: `${name}: горизонт, год`, help: `Стартово ${d.horizonHours}. Після нього код закриває ідею за ціною ринку. Коротший горизонт у бектесті гірший: 36 / 48 / 72 год → +0.077 / +0.098 / +0.084R.`, kind: "number", check: n("horizonHours") },
+    {
+      key: keys.style,
+      group: g,
+      label: `${name}: напрямок`,
+      help: "swing: за трендом 1d і 4h. short: за ринком останніх годин. У цій геометрії swing трохи кращий (+0.098R проти +0.080R).",
+      kind: "enum",
+      options: [...AI_STYLES],
+      check: oneOf(AI_STYLES),
+    },
+    {
+      key: keys.entry,
+      group: g,
+      label: `${name}: вхід`,
+      help: "market — за ринком. pullback — лише лімітка на відкаті до опори (монети без опори пропускаються). auto — лімітка, якщо є. У бектесті лімітка гірша за ринок, хоча на живому місяці була найкращою.",
+      kind: "enum",
+      options: [...AI_ENTRIES],
+      check: oneOf(AI_ENTRIES),
+    },
+    {
+      key: keys.regime,
+      group: g,
+      label: `${name}: сито настрою ринку`,
+      help: "market — брати лише бік, у який дивиться ринок. Контртрендовим ботам це сито допомогло, а тут майже нічого не дає (+0.126 проти +0.135R): бал уже враховує настрій.",
+      kind: "enum",
+      options: [...AI_REGIMES],
+      check: oneOf(AI_REGIMES),
+    },
+    { key: keys.neutral, group: g, label: `${name}: бік у змішаному ринку`, help: "Діє лише з увімкненим ситом настрою.", kind: "enum", options: [...AI_NEUTRALS], check: oneOf(AI_NEUTRALS) },
+    { key: keys.minScore, group: g, label: `${name}: бал не нижче`, help: "Нижня межа технічного балу. Перевірено й вимкнено: відбір за балом 90+ дає −0.009R на ідею, тобто сам бал переваги не дає. 0 вимикає.", kind: "number", check: n("minScore") },
+  ];
+}
+
 function spikeSettings(): SettingSpec[] {
   const g = "Боти" as const;
   const name = botInfo("spk").name;
@@ -566,6 +636,7 @@ export const SETTINGS: SettingSpec[] = [
     check: (v) => (v === 0 ? ok(0) : num(50, 90)(v)),
   },
   { key: "pick_horizon_hours", group: "Сигнали", label: "Горизонт ідеї скану, год", help: "За цей час ціна має дійти до цілі 2R раніше за стоп; інакше ідея закривається за часом. Лімітний вхід, що не виконався за цей час, скасовується.", kind: "number", check: num(4, 96) },
+  ...AI_EXTRA_IDS.flatMap((id) => aiBotSettings(id)),
   ...botSettings("hvt"),
   ...botSettings("hvb"),
   ...channelSettings(),

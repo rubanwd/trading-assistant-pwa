@@ -307,7 +307,7 @@ function IdeaList({ rows }: { rows: Row[] }) {
  * Історія й облік ідей скану: кожна рекомендація з результатом, підсумки, розріз і крива результату.
  * Результат рахує код за свічками 1h; R — після комісій.
  */
-export function PickHistory({ onBack }: { onBack?: () => void }) {
+export function PickHistory({ onBack, bot = "ai", botName }: { onBack?: () => void; bot?: string; botName?: string }) {
   const [period, setPeriod] = useState<Period>("all");
   // Стартово лише вибір ШІ: «усі разом» домішує тінь відхилених варіантів і занижує підсумок системи.
   const [filter, setFilter] = useState<Filter>("pick");
@@ -315,14 +315,14 @@ export function PickHistory({ onBack }: { onBack?: () => void }) {
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     setData(null);
-    api<Response>(`/api/picks?period=${period}&verdict=${filter}`).then(
+    api<Response>(`/api/picks?period=${period}&verdict=${filter}&bot=${bot}`).then(
       (d) => {
         setData(d);
         setError(null);
       },
       (e) => setError(String(e)),
     );
-  }, [period, filter]);
+  }, [period, filter, bot]);
   const curve = (data?.picks ?? [])
     .filter((r) => r.net_r !== null)
     .map((r) => ({ r: r.net_r!, at: r.resolved_at ?? r.created_at, symbol: r.symbol }))
@@ -334,8 +334,9 @@ export function PickHistory({ onBack }: { onBack?: () => void }) {
           ← Назад
         </button>
       )}
+      {botName && <h2 style={h2}>{botName}: історія ідей</h2>}
       <p style={{ ...p, color: c.dim }}>
-        Кожна ідея скану з результатом. Ціль — ціна пройшла 2R раніше за стоп; за часом — ідея закрилась після горизонту з тим, що було. «У плюсі» означає
+        Кожна ідея скану з результатом. Ціль — ціна дійшла до цілі раніше за стоп; за часом — ідея закрилась після горизонту з тим, що було. «У плюсі» означає
         лише плюс після комісій і включає дрібні закриття за часом, тож влучність дивись за часткою цілі й подією +1R. Результат рахує код за свічками 1h,
         R — після комісій. Повтори тієї самої ідеї в наступних сканах окремо не рахуються.
       </p>

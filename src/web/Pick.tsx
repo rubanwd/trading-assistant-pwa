@@ -56,7 +56,22 @@ export interface PickGroup {
   targetR: number;
   restR: number;
 }
-interface PickResponse { latest: Idea | null; recent: Recent[]; stats: { ai: PickGroup; all: PickGroup } }
+/** Правила бота родини, що їх віддає /api/pick: з них картка бере ціль у R і горизонт. */
+export interface PickRules { style: string; minRsi1h: number; targetR: number; stopAtr: number; stopTf: string; horizonHours: number; entry: string; regime: string; neutral: string; minScore: number }
+export interface PickBotInfo { id: string; name: string; summary: string; edge: string; ask: "target" | "hit"; baseRate: number }
+export interface PickBacktest {
+  perDay: number; avgR: number; trainR: number; testR: number; ci: [number, number];
+  lastYearR: number; lastYearCi: [number, number]; totalR: number; drawdownR: number; targetRate: number; hitRate: number; note: string;
+}
+export interface PickResponse {
+  bot: PickBotInfo;
+  enabled: boolean;
+  config: PickRules;
+  backtest: PickBacktest;
+  latest: Idea | null;
+  recent: Recent[];
+  stats: { ai: PickGroup; all: PickGroup };
+}
 
 /** Бал, нижче якого ідея слабка (як PICK_MIN_SCORE у рушії). */
 const MIN_SCORE = 60;
@@ -187,15 +202,16 @@ export function PickReasons({ pick }: { pick: Idea }) {
  * Ідея скану: одна монета, напрямок і вхід щопів години. Бал, ціни, стоп і ціль рахує код,
  * ШІ вибирає один із найкращих варіантів і пояснює вибір. Це не сигнал.
  */
-export function PickCard({ onOpenHistory }: { onOpenHistory: () => void }) {
+export function PickCard({ bot = "ai", onOpenHistory }: { bot?: string; onOpenHistory: () => void }) {
   const desk = useDesk();
   const [data, setData] = useState<PickResponse | null>(null);
   const [failed, setFailed] = useState(false);
   const [open, setOpen] = useState(false);
   const [range, setRange] = useState<ChartRange>("1d");
   useEffect(() => {
-    api<PickResponse>("/api/pick").then(setData, () => setFailed(true));
-  }, []);
+    setData(null);
+    api<PickResponse>(`/api/pick?bot=${bot}`).then(setData, () => setFailed(true));
+  }, [bot, desk]);
   const pick = data?.latest ?? null;
   const live = useLivePrice(pick?.symbol ?? null);
   const { candles } = useCandles(pick?.symbol ?? null, CHART_RANGE[range].tf, CHART_RANGE[range].limit);
@@ -260,7 +276,7 @@ export function PickCard({ onOpenHistory }: { onOpenHistory: () => void }) {
           sub={pick.entry_kind === "market" ? "біля поточної ціни" : `${Math.abs(distPct(price, pick.entry)).toFixed(2)}% від ціни`}
         />
         <Stat label="Стоп" value={fmtPrice(pick.stop)} color={c.down} sub={`${Math.abs(distPct(pick.entry, pick.stop)).toFixed(2)}% · −1R`} />
-        <Stat label="Ціль" value={fmtPrice(pick.target)} color={c.up} sub={`${Math.abs(distPct(pick.entry, pick.target)).toFixed(2)}% · +2R`} />
+        <Stat label="Ціль" value={fmtPrice(pick.target)} color={c.up} sub={`${Math.abs(distPct(pick.entry, pick.target)).toFixed(2)}% · +${data.config.targetR}R`} />
       </div>
 
       <div style={{ display: "flex", gap: 14, alignItems: "center" }}>
@@ -270,7 +286,11 @@ export function PickCard({ onOpenHistory }: { onOpenHistory: () => void }) {
         </Ring>
         <div style={{ display: "flex", flexDirection: "column", gap: 6, flex: 1, minWidth: 0 }}>
           <span style={{ fontSize: 12, color: c.dim }}>
-            {pick.probability === null ? "ШІ не оцінював цей варіант." : `Імовірність, що ціль буде раніше за стоп протягом ${pick.horizon_hours} год.`}
+            {pick.probability === null
+              ? "ШІ не оцінював цей варіант."
+              : data.bot.ask === "hit"
+                ? `Імовірність, що ціна пройде +1R раніше за стоп протягом ${pick.horizon_hours} год. Ціль у цього бота стоїть далеко й спрацьовує рідко, тож оцінюється проміжна подія.`
+                : `Імовірність, що ціль буде раніше за стоп протягом ${pick.horizon_hours} год.`}
           </span>
           <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <span style={{ fontSize: 12, color: c.dim, flex: "none" }}>Технічний бал</span>

@@ -4,7 +4,7 @@
  * Спільне для рушія (виклики), API (перевірка) і застосунку (форма).
  */
 
-export const AGENT_IDS = ["news", "report", "analyst", "skeptic", "pick", "weekly", "event"] as const;
+export const AGENT_IDS = ["news", "report", "analyst", "skeptic", "pick", "aim", "ais", "aiw", "weekly", "event"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
 
 /** Рівні міркування OpenRouter. "default" означає не передавати параметр: модель вирішує сама. */
@@ -74,6 +74,42 @@ export const AGENTS: AgentSpec[] = [
     defaultMaxTokens: 4000,
     typicalTokens: { input: 5000, output: 600 },
     callsPerMonth: 1440,
+  },
+  {
+    id: "aim",
+    name: "Ідея: AI Momentum",
+    role:
+      "Той самий вибір однієї ідеї серед варіантів коду, але для бота, який бере лише сильний імпульс із ціллю 3R на дві доби. " +
+      "Його питання — чи має рух запас ходу, чи вже видихнувся.",
+    defaultModel: "anthropic/claude-haiku-5.5",
+    defaultEffort: "low",
+    defaultMaxTokens: 4000,
+    typicalTokens: { input: 5000, output: 600 },
+    callsPerMonth: 300,
+  },
+  {
+    id: "ais",
+    name: "Ідея: AI Select",
+    role:
+      "Найсуворіший із родини: приблизно дві ідеї на добу, і він має право мовчати. " +
+      "Відхиляє все, де аргументи за і проти приблизно рівні.",
+    defaultModel: "anthropic/claude-sonnet-5.5",
+    defaultEffort: "medium",
+    defaultMaxTokens: 4000,
+    typicalTokens: { input: 5000, output: 600 },
+    callsPerMonth: 120,
+  },
+  {
+    id: "aiw",
+    name: "Ідея: AI Wide",
+    role:
+      "Бот із широким стопом і горизонтом дві доби: ціль спрацьовує рідко, майже все закриває час. " +
+      "Тому оцінює не влучання в ціль, а напрямок дрейфу й імовірність пройти +1R.",
+    defaultModel: "anthropic/claude-haiku-5.5",
+    defaultEffort: "low",
+    defaultMaxTokens: 4000,
+    typicalTokens: { input: 5000, output: 600 },
+    callsPerMonth: 360,
   },
   {
     id: "event",

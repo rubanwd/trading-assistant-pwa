@@ -14,6 +14,7 @@ import { PIPELINE_AGENT } from "./llm";
 import { PLAYBOOK_DEFAULT } from "./signals/review";
 import { calibration, hit, loadStats } from "./stats";
 import { netR, outcome, summarize, type PickRecord } from "./pickStats";
+import { AI_BACKTEST, AI_BOT_IDS, aiBotInfo, aiConfig, aiEnabled, aiKeys, isAiBot, type AiBotId } from "../shared/aiBots";
 import type { Fees } from "../shared/risk";
 import { CRYPTO_LEADER, parseDesk, STOCKS_LEADER_DEFAULT, type Desk } from "../shared/desk";
 import {
@@ -485,10 +486,16 @@ interface PickRow {
 /** Ідеї без повторів за період, кожна з кількістю повторів поспіль. */
 const PICK_LIST = `
   SELECT p.id, p.created_at, p.symbol, p.side, p.entry_kind, p.entry, p.stop, p.target, p.score, p.verdict, p.probability,
-         p.status, p.result_r, p.resolved_at, p.hit, p.rules_version, p.pick_style, p.min_rsi_1h,
+         p.status, p.result_r, p.resolved_at, p.hit, p.rules_version, p.pick_style, p.min_rsi_1h, p.bot,
          (SELECT COUNT(*) FROM picks r WHERE r.is_repeat = 1 AND r.id > p.id
             AND r.id < COALESCE((SELECT MIN(n.id) FROM picks n WHERE n.is_repeat = 0 AND n.id > p.id), 9e18)) AS repeats
-  FROM picks p WHERE p.desk = ? AND p.is_repeat = 0 AND p.created_at >= ? ORDER BY p.id DESC LIMIT ?`;
+  FROM picks p WHERE p.desk = ? AND p.bot = ? AND p.is_repeat = 0 AND p.created_at >= ? ORDER BY p.id DESC LIMIT ?`;
+
+/** Бот родини з ?bot=; без параметра — AI Analyst, як було до появи родини. */
+const aiBotOf = (c: { req: { query: (k: string) => string | undefined } }): AiBotId | null => {
+  const v = c.req.query("bot") ?? "ai";
+  return isAiBot(v) ? v : null;
+};
 
 async function pickFees(db: D1Database): Promise<Fees> {
   const rows = await db.prepare("SELECT key, value FROM settings WHERE key IN ('fee_maker_pct', 'fee_taker_pct')").all<{ key: string; value: string }>();
@@ -503,14 +510,22 @@ async function pickFees(db: D1Database): Promise<Fees> {
 app.get("/api/pick", async (c) => {
   const db = c.env.DB;
   const desk = deskOf(c);
+  const bot = aiBotOf(c);
+  if (!bot) return c.json({ error: `bot must be one of ${AI_BOT_IDS.join(", ")}` }, 400);
   const since = new Date(Date.now() - 30 * 24 * 3_600_000).toISOString();
-  const [latest, list, fees] = await Promise.all([
-    db.prepare("SELECT * FROM picks WHERE desk = ? ORDER BY id DESC LIMIT 1").bind(desk).first<PickRow>(),
-    db.prepare(PICK_LIST).bind(desk, since, 1000).all<PickRecord>(),
+  const info = aiBotInfo(bot);
+  const [latest, list, fees, values] = await Promise.all([
+    db.prepare("SELECT * FROM picks WHERE desk = ? AND bot = ? ORDER BY id DESC LIMIT 1").bind(desk, bot).first<PickRow>(),
+    db.prepare(PICK_LIST).bind(desk, bot, since, 1000).all<PickRecord>(),
     pickFees(db),
+    settingValues(c.env.DB, Object.values(aiKeys(bot))),
   ]);
-  const summary = summarize(list.results, fees);
+  const summary = summarize(list.results, fees, { anchor: info.baseRate });
   return c.json({
+    bot: info,
+    enabled: aiEnabled(bot, values),
+    config: aiConfig(bot, values),
+    backtest: AI_BACKTEST[bot],
     latest: latest ? { ...latest, body: JSON.parse(latest.body) } : null,
     recent: list.results.slice(0, 12),
     stats: { ai: summary.byVerdict.pick, all: summary.all },
@@ -530,13 +545,16 @@ app.get("/api/picks", async (c) => {
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
   const verdict = c.req.query("verdict") ?? "all";
   if (!["all", "pick", "pass", "none"].includes(verdict)) return c.json({ error: "verdict must be all, pick, pass or none" }, 400);
-  const [list, fees] = await Promise.all([db.prepare(PICK_LIST).bind(deskOf(c), since, 2000).all<PickRecord>(), pickFees(db)]);
+  const bot = aiBotOf(c);
+  if (!bot) return c.json({ error: `bot must be one of ${AI_BOT_IDS.join(", ")}` }, 400);
+  const [list, fees] = await Promise.all([db.prepare(PICK_LIST).bind(deskOf(c), bot, since, 2000).all<PickRecord>(), pickFees(db)]);
   const rows = verdict === "all" ? list.results : list.results.filter((r) => r.verdict === verdict);
   const brief = c.req.query("summary") === "1";
   return c.json({
     from: since || null,
     fees,
-    summary: summarize(rows, fees),
+    bot,
+    summary: summarize(rows, fees, { anchor: aiBotInfo(bot).baseRate }),
     picks: brief ? [] : rows.map((r) => ({ ...r, outcome: outcome(r), net_r: netR(r, fees) })),
   });
 });

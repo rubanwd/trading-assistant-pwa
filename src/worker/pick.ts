@@ -87,14 +87,35 @@ export interface PickOption {
 const TREND_NAME: Record<Trend, string> = { up: "вгору", down: "вниз", range: "боковик" };
 const MOOD_NAME = { risk_on: "ризик-он", risk_off: "ризик-оф", mixed: "змішаний" } as const;
 
-/** Рівні для входу: стоп за `stopAtr` ATR (не ближче min_stop_pct), ціль 2R. */
-export function pickLevels(side: Side, entry: number, atr: number, minStopPct: number, stopAtr = PICK_STOP.atr): PickLevels {
+/** Рівні для входу: стоп за `stopAtr` ATR (не ближче min_stop_pct), ціль `targetR` R (типово 2R). */
+export function pickLevels(side: Side, entry: number, atr: number, minStopPct: number, stopAtr = PICK_STOP.atr, targetR = PICK_TARGET_R): PickLevels {
   const dir = side === "long" ? 1 : -1;
   const risk = Math.max(stopAtr * atr, (entry * minStopPct) / 100);
   const stop = round(entry - dir * risk)!;
-  const target = round(entry + dir * PICK_TARGET_R * risk)!;
+  const target = round(entry + dir * targetR * risk)!;
   return { entry: round(entry)!, stop, target, stopPct: Number(stopDistancePct(entry, stop).toFixed(2)) };
 }
+
+/**
+ * Сито настрою ринку для ідеї: бере лише бік, у який дивиться ринок (`marketRegime`: тренд орієнтира 4h
+ * і частка монет вище EMA200 4h). Те саме сито, що єдиним серед перевірених змін допомогло контртрендовим ботам.
+ * Для ідей воно потрібне з іншої причини: за перший місяць форвард-тесту лонгів було 44 з 479 і вони дали +0.04R,
+ * а шорти +0.22R — напрямок вибирав ринок, а не бал, тож варто або заборонити слабший бік, або не торгувати взагалі.
+ * `neutral` — що робити в змішаному ринку (mixed).
+ */
+export function pickRegimeAllows(side: Side, mood: MarketMood, cfg: { regime?: PickRegime; neutral?: PickNeutral }): boolean {
+  if ((cfg.regime ?? "off") === "off") return true;
+  const allowed = mood === "risk_on" ? "long" : mood === "risk_off" ? "short" : (cfg.neutral ?? "both");
+  if (allowed === "none") return false;
+  return allowed === "both" || allowed === side;
+}
+
+/** Сито настрою: off — немає; market — лише в бік настрою ринку. */
+export type PickRegime = "off" | "market";
+/** Бік, дозволений у змішаному ринку, коли сито ввімкнене. */
+export type PickNeutral = "long" | "short" | "both" | "none";
+/** Як входити: market — за ринком; pullback — лише лімітка на відкаті (без опори ідеї немає); auto — лімітка, якщо є. */
+export type PickEntryMode = "market" | "pullback" | "auto";
 
 /** Лімітний вхід: найближча до ціни опора 1h (рівень або EMA20 1h) на відстані 0.3–1.5 ATR 1h у бік відкату. */
 export function pullbackEntry(s: Snapshot, side: Side): number | null {
@@ -343,32 +364,47 @@ export function rankPicks(
     stop?: { tf: "1h" | "4h"; atr: number };
     /** Фільтр імпульсу: RSI 1h у бік угоди не нижче цього; 0 або без нього фільтр вимкнено. Див. PICK_MIN_RSI_1H. */
     minRsi1h?: number;
+    /** Ціль у R від входу; типово PICK_TARGET_R. */
+    targetR?: number;
+    /** Як входити. market і auto поводяться як раніше; pullback відкидає монету без опори поруч. */
+    entry?: PickEntryMode;
+    /** Сито настрою ринку й бік у змішаному ринку. */
+    regime?: PickRegime;
+    neutral?: PickNeutral;
+    /** Нижня межа балу: слабші варіанти не пропонуються. 0 або без нього — вимкнено. */
+    minScore?: number;
   },
 ): PickOption[] {
   const style = opts.style ?? "short";
   const stop = opts.stop ?? PICK_STOP;
   const now = style === "short" ? shortMarket(snapshots, opts.leader) : null;
+  // Настрій, за яким працює сито: у стилі short — ринок «зараз» (1h), у swing — загальний режим (4h).
+  const mood = now ? now.mood : market.mood;
+  const entry = opts.entry ?? "auto";
   const out: PickOption[] = [];
   for (const s of snapshots) {
     if (opts.exclude?.has(s.symbol)) continue;
     const atr = s.tf[stop.tf].atr14;
     if (!atr || atr <= 0 || !(s.price > 0)) continue;
-    const sides = (["long", "short"] as const).map((side) => ({
-      side,
-      ...(now ? scoreShort(s, side, now, opts.leader) : scoreSide(s, side, market, opts.leader)),
-    }));
-    const best = sides[0]!.score >= sides[1]!.score ? sides[0]! : sides[1]!;
+    const sides = (["long", "short"] as const)
+      .filter((side) => pickRegimeAllows(side, mood, opts))
+      .map((side) => ({ side, ...(now ? scoreShort(s, side, now, opts.leader) : scoreSide(s, side, market, opts.leader)) }));
+    if (!sides.length) continue;
+    const best = sides.reduce((a, b) => (a.score >= b.score ? a : b));
+    if (opts.minScore && best.score < opts.minScore) continue;
     if (opts.minRsi1h && !hasMomentum(s, best.side, opts.minRsi1h)) continue;
-    // З фільтром імпульсу лише вхід за ринком: відкат після сильного руху частіше означає розворот (див. PICK_MIN_RSI_1H).
-    const pb = opts.minRsi1h ? null : pullbackEntry(s, best.side);
+    // Типово з фільтром імпульсу лише вхід за ринком: відкат після сильного руху частіше означає розворот
+    // (див. PICK_MIN_RSI_1H). Бот, якому лімітка потрібна завжди, просить entry: "pullback".
+    const pb = entry === "market" || (entry === "auto" && opts.minRsi1h) ? null : pullbackEntry(s, best.side);
+    if (entry === "pullback" && pb === null) continue;
     out.push({
       symbol: s.symbol,
       side: best.side,
       score: best.score,
       factors: best.factors,
       price: s.price,
-      market: pickLevels(best.side, s.price, atr, opts.minStopPct, stop.atr),
-      pullback: pb === null ? null : pickLevels(best.side, pb, atr, opts.minStopPct, stop.atr),
+      market: pickLevels(best.side, s.price, atr, opts.minStopPct, stop.atr, opts.targetR),
+      pullback: pb === null ? null : pickLevels(best.side, pb, atr, opts.minStopPct, stop.atr, opts.targetR),
       roomAtr: best.roomAtr,
     });
   }

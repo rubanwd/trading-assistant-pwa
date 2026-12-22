@@ -28,6 +28,7 @@ const HELP = `Бектест ідеї скану без моделі: swing бе
   --maker N          комісія maker, % (0.02)
   --taker N          комісія taker, % (0.05)
   --months           підсумок за кожен місяць
+  --grid             сітка варіантів замість трьох стандартних: кожен рядок — одна конфігурація
 `;
 
 const num = (v: string | undefined, fallback: number) => (v === undefined ? fallback : Number(v));
@@ -36,7 +37,8 @@ async function main() {
   const { values } = parseArgs({
     options: {
       from: { type: "string" }, to: { type: "string" }, split: { type: "string" }, symbols: { type: "string" }, horizon: { type: "string" },
-      "min-stop": { type: "string" }, "min-rsi": { type: "string" }, maker: { type: "string" }, taker: { type: "string" }, months: { type: "boolean" }, help: { type: "boolean", short: "h" },
+      "min-stop": { type: "string" }, "min-rsi": { type: "string" }, maker: { type: "string" }, taker: { type: "string" }, months: { type: "boolean" },
+      grid: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
   if (values.help) return console.log(HELP);
@@ -53,11 +55,13 @@ async function main() {
     horizonHours: num(values.horizon, 24), minStopPct: num(values["min-stop"], 1), makerPct: num(values.maker, 0.02), takerPct: num(values.taker, 0.05),
   };
   const minRsi = num(values["min-rsi"], PICK_MIN_RSI_1H);
-  const variants: [string, PickBacktestConfig][] = [
-    ["swing без фільтра", { ...base, style: "swing" }],
-    [`swing, RSI 1h ≥ ${minRsi}`, { ...base, style: "swing", minRsi1h: minRsi }],
-    ["short без фільтра", { ...base, style: "short" }],
-  ];
+  const variants: [string, PickBacktestConfig][] = values.grid
+    ? grid(values.grid, base)
+    : [
+        ["swing без фільтра", { ...base, style: "swing" }],
+        [`swing, RSI 1h ≥ ${minRsi}`, { ...base, style: "swing", minRsi1h: minRsi }],
+        ["short без фільтра", { ...base, style: "short" }],
+      ];
   const configs = variants.map(([, c]) => c);
   process.stderr.write(`Симуляція: ${data.length} монет, ${from} — ${to}, крок 30 хв\n`);
   const t0 = Date.now();
@@ -65,7 +69,7 @@ async function main() {
   process.stderr.write(`  готово за ${((Date.now() - t0) / 1000).toFixed(0)} с\n\n`);
 
   const line = (s: PickSummary) =>
-    `${String(s.closed).padStart(6)} ідей · у плюсі ${((s.winRate ?? 0) * 100).toFixed(0)}% · ціль ${((s.targetRate ?? 0) * 100).toFixed(0)}% · +1R ${((s.hitRate ?? 0) * 100).toFixed(0)}% · середнє ${fmt(s.avgR)}R · разом ${s.totalR}R · просадка ${s.maxDrawdownR}R · лонги ${s.longs} (${fmt(s.longAvgR)}R) · шорти ${s.shorts} (${fmt(s.shortAvgR)}R)`;
+    `${String(s.closed).padStart(6)} ідей · у плюсі ${((s.winRate ?? 0) * 100).toFixed(0)}% · ціль ${((s.targetRate ?? 0) * 100).toFixed(0)}% · +1R ${((s.hitRate ?? 0) * 100).toFixed(0)}% · середнє ${fmt(s.avgR)}R (ДІ ${s.ciR ? `${fmt(s.ciR[0])}…${fmt(s.ciR[1])}` : "—"}) · разом ${s.totalR}R · просадка ${s.maxDrawdownR}R · лонги ${s.longs} (${fmt(s.longAvgR)}R) · шорти ${s.shorts} (${fmt(s.shortAvgR)}R)`;
   const days = (end - start) / 86_400_000;
   for (const [i, [name]] of variants.entries()) {
     const tr = results[i]!;
@@ -85,6 +89,38 @@ async function main() {
 }
 
 const fmt = (v: number | null) => (v === null ? "—" : `${v >= 0 ? "+" : ""}${v.toFixed(3)}`);
+
+/**
+ * Сітка варіантів: `--grid "ім'я: ключ=значення, ключ=значення; ім'я2: ..."`.
+ * Ключі: style, rsi, target, stop (ATR 4h), stopTf, horizon, entry, regime, neutral, score.
+ * Так одна симуляція рахує знімки один раз на всі конфігурації.
+ */
+function grid(spec: string, base: Omit<PickBacktestConfig, "style">): [string, PickBacktestConfig][] {
+  return spec.split(";").map((part) => {
+    const [name, body = ""] = part.includes(":") ? [part.slice(0, part.indexOf(":")), part.slice(part.indexOf(":") + 1)] : [part, ""];
+    const cfg: PickBacktestConfig = { ...base, style: "swing" };
+    let stopAtr: number | undefined;
+    let stopTf: "1h" | "4h" | undefined;
+    for (const pair of body.split(",").map((x) => x.trim()).filter(Boolean)) {
+      const [k, v = ""] = pair.split("=").map((x) => x.trim());
+      switch (k) {
+        case "style": cfg.style = v as PickBacktestConfig["style"]; break;
+        case "rsi": cfg.minRsi1h = Number(v); break;
+        case "target": cfg.targetR = Number(v); break;
+        case "stop": stopAtr = Number(v); break;
+        case "stopTf": stopTf = v as "1h" | "4h"; break;
+        case "horizon": cfg.horizonHours = Number(v); break;
+        case "entry": cfg.entry = v as PickBacktestConfig["entry"]; break;
+        case "regime": cfg.regime = v as PickBacktestConfig["regime"]; break;
+        case "neutral": cfg.neutral = v as PickBacktestConfig["neutral"]; break;
+        case "score": cfg.minScore = Number(v); break;
+        default: throw new Error(`невідомий ключ сітки: ${k}`);
+      }
+    }
+    if (stopAtr !== undefined || stopTf !== undefined) cfg.stop = { tf: stopTf ?? "4h", atr: stopAtr ?? 1.5 };
+    return [name.trim() || body.trim(), cfg];
+  });
+}
 
 main().catch((e) => {
   console.error(e);
