@@ -1091,7 +1091,8 @@ async function spikePage(db: D1Database, days: number | null) {
 app.get("/api/bots", async (c) => {
   const db = c.env.DB;
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
-  const opts = await settingValues(db, BOTS.map((b) => botEnabledKey(b.id)));
+  // Ризик на угоду потрібен застосунку, щоб звести ботів в R і ботів у % капіталу до одного вимірника для порядку списку.
+  const opts = await settingValues(db, [...BOTS.map((b) => botEnabledKey(b.id)), "risk_per_trade_pct"]);
   const bots = await Promise.all(
     BOTS.map(async (b) => {
       if (b.id === "trend") {
@@ -1185,7 +1186,7 @@ app.get("/api/bots", async (c) => {
       };
     }),
   );
-  return c.json({ bots });
+  return c.json({ bots, riskPct: typeof opts.risk_per_trade_pct === "number" ? opts.risk_per_trade_pct : 0.5 });
 });
 
 /**

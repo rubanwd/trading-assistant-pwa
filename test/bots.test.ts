@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BOT_DEFAULTS, botKeys, BOTS, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type TubeConfig } from "../src/shared/bots";
+import { BOT_DEFAULTS, botKeys, BOTS, botResultPct, sortBots, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type BotRankInput, type TubeConfig } from "../src/shared/bots";
 import { validateSettings } from "../src/shared/settings";
 import {
   MIN_GAP_ATR,
@@ -381,5 +381,57 @@ describe("налаштування бота", () => {
       "Counter Trend", "Counter Trend Bull", "Counter Trend Short", "Counter Trend Short Raw", "Counter Trend Dual", "Counter Trend Dual Raw",
       "Event Driven", "Volume Spike",
     ]);
+  });
+});
+
+describe("порядок ботів у списку", () => {
+  const r = (id: string, over: Partial<BotRankInput>): BotRankInput & { id: string } => ({ id, enabled: true, ...over });
+  const ids = (list: (BotRankInput & { id: string })[]) => sortBots(list, 0.5).map((b) => b.id);
+
+  it("переводить R у % капіталу ризиком на угоду", () => {
+    expect(botResultPct({ enabled: true, stats30: { closed: 239, totalR: -17.71 } }, 0.5)).toBeCloseTo(-8.855, 6);
+    expect(botResultPct({ enabled: true, event: { trades: 5, netR: -2.74 } }, 1)).toBeCloseTo(-2.74, 6);
+    expect(botResultPct({ enabled: true, counter: { days: 17, netPct: 33.6 } }, 0.5)).toBe(33.6);
+  });
+
+  it("без закритих угод і без днів обліку результату немає", () => {
+    expect(botResultPct({ enabled: true, stats30: { closed: 0, totalR: 0 } }, 0.5)).toBeNull();
+    expect(botResultPct({ enabled: true, carry: { days: 0, netPct: 0 } }, 0.5)).toBeNull();
+    expect(botResultPct({ enabled: true, trend: { days: 30, netPct: 0 } }, 0.5)).toBe(0);
+  });
+
+  it("вимкнені завжди внизу, хай навіть вони в плюсі", () => {
+    const list = [
+      r("off-plus", { enabled: false, stats30: { closed: 10, totalR: 40 } }),
+      r("on-minus", { stats30: { closed: 10, totalR: -4 } }),
+    ];
+    expect(ids(list)).toEqual(["on-minus", "off-plus"]);
+  });
+
+  it("прибутковіші вище збиткових, в одній групі порівнюються R і відсотки", () => {
+    const list = [
+      r("hvt", { stats30: { closed: 239, totalR: -17.71 } }),
+      r("ctr", { counter: { days: 17, netPct: 33.6 } }),
+      r("evt", { event: { trades: 5, netR: -2.74 } }),
+    ];
+    expect(ids(list)).toEqual(["ctr", "evt", "hvt"]);
+  });
+
+  it("боти без результату йдуть після тих, у кого він є, у своєму порядку", () => {
+    const list = [
+      r("carry", { carry: { days: 0, netPct: 0 } }),
+      r("trend", { trend: { days: 0, netPct: 0 } }),
+      r("hvt", { stats30: { closed: 2, totalR: -1 } }),
+    ];
+    expect(ids(list)).toEqual(["hvt", "carry", "trend"]);
+  });
+
+  it("вимкнені між собою теж за результатом", () => {
+    const list = [
+      r("vp", { enabled: false, stats30: { closed: 73, totalR: -8.74 } }),
+      r("spk", { enabled: false, spike: { trades: 0, netR: 0 } }),
+      r("hvb", { enabled: false, stats30: { closed: 48, totalR: -8.14 } }),
+    ];
+    expect(ids(list)).toEqual(["hvb", "vp", "spk"]);
   });
 });
