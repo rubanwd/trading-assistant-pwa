@@ -787,8 +787,13 @@ export const dualKeys = (prefix: string): Record<keyof DualConfig, string> => ({
   hardHoldHours: `${prefix}_hard_hold_hours`,
 });
 
-/** Ключі двох нових ботів. У Counter Trend власні COUNTER_KEYS: сит режиму в нього немає. */
-export const DUAL_KEYS: Record<"cts" | "ctd", Record<keyof DualConfig, string>> = {
+/**
+ * Ключі всіх трьох контртрендових ботів. Counter Trend дістав сито режиму пізніше (міграція 0033), коли
+ * бектест показав, що воно допомагає й одностороннього бота: ключі `ctr_*` ті самі, що в COUNTER_KEYS,
+ * плюс три нові поля.
+ */
+export const DUAL_KEYS: Record<CounterBotId, Record<keyof DualConfig, string>> = {
+  ctr: dualKeys("ctr"),
   cts: dualKeys("cts"),
   ctd: dualKeys("ctd"),
 };
@@ -800,7 +805,7 @@ export const DUAL_LIMITS: Record<Exclude<keyof DualConfig, "sides" | "regime" | 
 };
 
 /**
- * Стартові значення двох нових ботів. Від Counter Trend відрізняються лише тим, що бектест 2023-11 — 2026-11
+ * Стартові значення трьох контртрендових ботів. Відрізняються лише тим, що бектест 2023-11 — 2026-11
  * показав інакшим (докладні числа — у DUAL_BACKTEST):
  *
  *   regime = market — головна зміна. Контртрендовий вхід береться лише в бік настрою ринку: падіння
@@ -821,13 +826,19 @@ export const DUAL_LIMITS: Record<Exclude<keyof DualConfig, "sides" | "regime" | 
  * Жорсткий горизонт (hardHoldHours) перевірено й вимкнено: закриття в мінусі псує підсумок у кожному
  * варіанті (−93…−7% річних), бо ріже саме ті позиції, які система виводить у плюс відкатом.
  */
-export const DUAL_DEFAULTS: Record<"cts" | "ctd", DualConfig> = {
+export const DUAL_DEFAULTS: Record<CounterBotId, DualConfig> = {
+  /**
+   * Counter Trend: сито режиму додано за бектестом (міграція 0033). На тій самій геометрії воно міняє
+   * −25% капіталу на рік на плюс і єдине з усього перебраного тримає знак на обох половинах вибірки;
+   * neutral = long для одностороннього бота те саме, що both — шорти все одно відсікає sides.
+   */
+  ctr: { ...COUNTER_DEFAULTS, regime: "market", neutral: "long", hardHoldHours: 0 },
   cts: { ...COUNTER_DEFAULTS, sides: "short", regime: "market", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
   ctd: { ...COUNTER_DEFAULTS, sides: "both", regime: "market", neutral: "long", hardHoldHours: 0 },
 };
 
-/** Налаштування контртрендового бота з шортами з таблиці settings; непридатне значення замінюється стартовим. */
-export function dualConfig(id: "cts" | "ctd", values: Record<string, unknown>): DualConfig {
+/** Налаштування контртрендового бота з таблиці settings; непридатне значення замінюється стартовим. */
+export function dualConfig(id: CounterBotId, values: Record<string, unknown>): DualConfig {
   const keys = DUAL_KEYS[id];
   const out = { ...DUAL_DEFAULTS[id] };
   for (const [field, l] of Object.entries(DUAL_LIMITS) as [keyof typeof DUAL_LIMITS, { min: number; max: number; integer?: boolean }][]) {
@@ -847,9 +858,8 @@ export function dualConfig(id: "cts" | "ctd", values: Record<string, unknown>): 
   return out;
 }
 
-/** Налаштування будь-якого з трьох контртрендових ботів: у Counter Trend своя схема, у двох молодших спільна. */
-export const counterCfg = (id: CounterBotId, values: Record<string, unknown>): CounterConfig & Partial<DualExtras> =>
-  id === "ctr" ? counterConfig(values) : dualConfig(id, values);
+/** Налаштування будь-якого з трьох контртрендових ботів: схема в них спільна. */
+export const counterCfg = (id: CounterBotId, values: Record<string, unknown>): DualConfig => dualConfig(id, values);
 
 /**
  * Ключ вікна профілю обсягу: ознаки з однаковим вікном і числом смуг однакові, тож крок bot:data рахує їх

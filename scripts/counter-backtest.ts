@@ -123,7 +123,7 @@ async function main() {
 
   const bot = (values.bot ?? "ctr") as CounterBotId;
   if (!(COUNTER_BOT_IDS as readonly string[]).includes(bot)) throw new Error(`--bot: ${COUNTER_BOT_IDS.join(" | ")}`);
-  const B: Cfg = bot === "ctr" ? COUNTER_DEFAULTS : DUAL_DEFAULTS[bot];
+  const B: Cfg = DUAL_DEFAULTS[bot];
   const pick = <T extends string>(flag: string, v: string | undefined, allowed: readonly T[], fallback: T | undefined): T | undefined => {
     if (v === undefined) return fallback;
     if ((allowed as readonly string[]).includes(v)) return v as T;
@@ -195,15 +195,15 @@ async function main() {
     period("full", "Увесь період", `${from} — ${to}`, hours),
     period("train", "До тесту", `${from} — ${shiftMonth(testFrom, -1)}`, train),
     period("test", "Тест", `${testFrom} — ${to}`, test),
+    // Сито режиму — головна зміна в усіх трьох ботів, тож його ціна рахується окремо.
+    period("noregime", "Без сита режиму", "regime = off, решта як є", hours, { cfg: { ...cfg, regime: "off" } }),
     ...(bot === "ctr"
       ? [
-          period("old", "Перші правила", "обидва боки, вихід через 4 год", hours, { cfg: { ...cfg, sides: "both", maxHoldHours: 4 } }),
+          period("old", "Перші правила", "обидва боки, вихід через 4 год, без сита", hours, { cfg: { ...cfg, sides: "both", maxHoldHours: 4, regime: "off" } }),
           period("both", "Обидва боки", `вихід через ${cfg.maxHoldHours} год`, hours, { cfg: { ...cfg, sides: "both" } }),
           period("hold4", "Вихід через 4 год", `боки: ${cfg.sides}`, hours, { cfg: { ...cfg, maxHoldHours: 4 } }),
         ]
       : [
-          // Сито режиму — головна відмінність обох нових ботів, тож його ціна рахується окремо.
-          period("noregime", "Без сита режиму", "regime = off, решта як є", hours, { cfg: { ...cfg, regime: "off" } }),
           period("wide", "Тейк 25 / стоп 62", "вершина сітки, сусідні значення стопа в мінусі", hours, { cfg: { ...cfg, takePct: 25, stopPct: 62 } }),
           period("hard", "Жорсткий горизонт 24 год", "закриття за часом і в мінусі", hours, { cfg: { ...cfg, hardHoldHours: 24 } }),
         ]),

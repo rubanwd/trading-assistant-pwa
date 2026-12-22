@@ -409,11 +409,21 @@ describe("налаштування Counter Trend Short і Dual", () => {
     }
   });
 
-  it("ключі налаштувань у кожного бота свої, а Counter Trend лишається на ctr_*", () => {
+  it("ключі налаштувань у кожного бота свої, схема полів спільна", () => {
     expect(DUAL_KEYS.cts.regime).toBe("cts_regime");
     expect(DUAL_KEYS.ctd.sides).toBe("ctd_sides");
-    expect(COUNTER_KEYS.sides).toBe("ctr_sides");
-    expect(counterCfg("ctr", {})).toEqual(COUNTER_DEFAULTS);
+    expect(DUAL_KEYS.ctr.regime).toBe("ctr_regime");
+    // Старі ключі Counter Trend лишились тими самими, нових три.
+    for (const [field, key] of Object.entries(COUNTER_KEYS)) expect(DUAL_KEYS.ctr[field as keyof typeof COUNTER_KEYS]).toBe(key);
+    expect(counterCfg("ctr", {})).toEqual({ ...COUNTER_DEFAULTS, regime: "market", neutral: "long", hardHoldHours: 0 });
+  });
+
+  it("Counter Trend теж має сито режиму: у ведмежому ринку лонгів немає", () => {
+    const cfg = counterCfg("ctr", {});
+    expect(planCounterCycle(withMarket("down", false), cfg).orders).toEqual([]);
+    expect(planCounterCycle(withMarket("up", true), cfg).orders.map((o) => o.side)).toEqual(["long", "long"]);
+    // Нейтральний ринок лишається за лонгами — інакше бот мовчав би більшість часу.
+    expect(planCounterCycle(withMarket("range", true), cfg).orders.map((o) => o.side)).toEqual(["long", "long"]);
   });
 
   it("непридатне значення замінюється стартовим, придатне береться", () => {

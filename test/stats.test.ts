@@ -164,7 +164,7 @@ describe("налаштування", () => {
       vp_max_hold_hours: 24, vp_max_positions: 6, vp_trend_only: "off", vp_skip_neutral: "off",
       ctr_enabled: "on", ctr_top_n: 50, ctr_parts: 4, ctr_pick_n: 4, ctr_leverage: 5, ctr_take_pct: 10, ctr_stop_pct: 25, ctr_add_loss_pct: 20,
       ctr_add_after_hours: 1, ctr_add_take_pct: 1, ctr_max_adds: 1, ctr_max_hold_hours: 24, ctr_profile_hours: 240, ctr_bins: 50, ctr_sides: "long",
-      ctr_min_entry_atr: 1, ctr_max_entry_atr: 4, ctr_trend_factor: 0.5,
+      ctr_min_entry_atr: 1, ctr_max_entry_atr: 4, ctr_trend_factor: 0.5, ctr_regime: "market", ctr_neutral: "long", ctr_hard_hold_hours: 0,
       cts_enabled: "on", cts_top_n: 50, cts_parts: 4, cts_pick_n: 4, cts_leverage: 5, cts_take_pct: 10, cts_stop_pct: 25, cts_add_loss_pct: 20,
       cts_add_after_hours: 1, cts_add_take_pct: 1, cts_max_adds: 1, cts_max_hold_hours: 48, cts_profile_hours: 240, cts_bins: 50, cts_sides: "short",
       cts_min_entry_atr: 1, cts_max_entry_atr: 4, cts_trend_factor: 0.5, cts_regime: "market", cts_neutral: "both", cts_hard_hold_hours: 0,

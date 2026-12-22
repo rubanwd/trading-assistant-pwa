@@ -13,7 +13,6 @@ import {
   CARRY_LIMITS,
   CHANNEL_KEYS,
   CHANNEL_LIMITS,
-  COUNTER_KEYS,
   COUNTER_LIMITS,
   COUNTER_SIDES,
   EVENT_DIRECTIONS,
@@ -202,50 +201,47 @@ function profileSettings(): SettingSpec[] {
 }
 
 /**
- * Налаштування контртрендового бота: ті самі поля в усіх трьох (ctr, cts, ctd), з власним префіксом ключів.
- * Два молодші боти мають ще сито режиму, бік нейтрального ринку й жорсткий горизонт.
+ * Налаштування контртрендового бота: ті самі поля в усіх трьох (ctr, cts, ctd), з власним префіксом ключів,
+ * сито режиму, бік нейтрального ринку й жорсткий горизонт включно.
  */
 function counterSettings(id: CounterBotId): SettingSpec[] {
   const g = "Боти" as const;
   const name = botInfo(id).name;
-  const KEYS: Record<keyof DualConfig, string> = id === "ctr" ? { ...DUAL_KEYS.ctd, ...COUNTER_KEYS } : DUAL_KEYS[id];
+  const KEYS: Record<keyof DualConfig, string> = DUAL_KEYS[id];
   const n = (field: keyof typeof DUAL_LIMITS) => num(DUAL_LIMITS[field].min, DUAL_LIMITS[field].max, DUAL_LIMITS[field].integer);
-  const dual: SettingSpec[] =
-    id === "ctr"
-      ? []
-      : [
-          {
-            key: KEYS.regime,
-            group: g,
-            label: `${name}: сито режиму`,
-            help:
-              "З яким трендом має збігатися бік угоди. market: падіння докуповуються лише в бичачому ринку, ривки продаються лише у ведмежому (настрій — тренд BTC 4h і частка монет вище EMA200 4h). " +
-              "coin: те саме, але за трендом самої монети (у бектесті гірше за market). both: обидві умови разом. off: сита немає — у бектесті це −88% капіталу на рік на обох боках.",
-            kind: "enum",
-            options: [...DUAL_REGIMES],
-            check: (v) => ((DUAL_REGIMES as readonly unknown[]).includes(v) ? ok(v) : fail(DUAL_REGIMES.join(", "))),
-          },
-          {
-            key: KEYS.neutral,
-            group: g,
-            label: `${name}: нейтральний ринок`,
-            help:
-              "Який бік дозволено, поки ринок не бичачий і не ведмежий. long: лише докупівля падінь — вона спирається на зростаючий дрейф, а продаж ривків ні. both: обидва боки. none: не торгувати зовсім.",
-            kind: "enum",
-            options: [...DUAL_NEUTRALS],
-            check: (v) => ((DUAL_NEUTRALS as readonly unknown[]).includes(v) ? ok(v) : fail(DUAL_NEUTRALS.join(", "))),
-          },
-          {
-            key: KEYS.hardHoldHours,
-            group: g,
-            label: `${name}: жорсткий вихід, год`,
-            help:
-              "Закривати позицію за ринком через стільки годин навіть у мінусі. 0 — вимкнено, і тоді позицію в мінусі тримає лише стоп. " +
-              "Бектест: будь-яке ненульове значення псує підсумок (−93…−7% річних), бо ріже саме ті позиції, які система виводить у плюс відкатом.",
-            kind: "number",
-            check: n("hardHoldHours"),
-          },
-        ];
+  const dual: SettingSpec[] = [
+    {
+      key: KEYS.regime,
+      group: g,
+      label: `${name}: сито режиму`,
+      help:
+        "З яким трендом має збігатися бік угоди. market: падіння докуповуються лише в бичачому ринку, ривки продаються лише у ведмежому (настрій — тренд BTC 4h і частка монет вище EMA200 4h). " +
+        "coin: те саме, але за трендом самої монети (у бектесті гірше за market). both: обидві умови разом. off: сита немає — у бектесті це −88% капіталу на рік на обох боках.",
+      kind: "enum",
+      options: [...DUAL_REGIMES],
+      check: (v) => ((DUAL_REGIMES as readonly unknown[]).includes(v) ? ok(v) : fail(DUAL_REGIMES.join(", "))),
+    },
+    {
+      key: KEYS.neutral,
+      group: g,
+      label: `${name}: нейтральний ринок`,
+      help:
+        "Який бік дозволено, поки ринок не бичачий і не ведмежий. long: лише докупівля падінь — вона спирається на зростаючий дрейф, а продаж ривків ні. both: обидва боки. none: не торгувати зовсім.",
+      kind: "enum",
+      options: [...DUAL_NEUTRALS],
+      check: (v) => ((DUAL_NEUTRALS as readonly unknown[]).includes(v) ? ok(v) : fail(DUAL_NEUTRALS.join(", "))),
+    },
+    {
+      key: KEYS.hardHoldHours,
+      group: g,
+      label: `${name}: жорсткий вихід, год`,
+      help:
+        "Закривати позицію за ринком через стільки годин навіть у мінусі. 0 — вимкнено, і тоді позицію в мінусі тримає лише стоп. " +
+        "Бектест: будь-яке ненульове значення псує підсумок (−93…−7% річних), бо ріже саме ті позиції, які система виводить у плюс відкатом.",
+      kind: "number",
+      check: n("hardHoldHours"),
+    },
+  ];
   return [
     {
       key: botEnabledKey(id),
