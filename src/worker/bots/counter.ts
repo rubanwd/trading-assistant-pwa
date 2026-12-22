@@ -1,9 +1,9 @@
-import type { CounterConfig } from "../../shared/bots";
+import type { CounterConfig, DualExtras } from "../../shared/bots";
 import type { Fees, Side } from "../../shared/risk";
 import type { Candle } from "../market/types";
 import { round, type TimeframeFeatures } from "../snapshot";
 import { volumeProfile, type VolumeProfile } from "./profile";
-import { tubeFeatures, type TubeFeatures } from "./tube";
+import { tubeFeatures, tubeMarket, type TubeBias, type TubeFeatures } from "./tube";
 
 /**
  * Бот Counter Trend. Чисті функції: їх викликають і рушій (паперова торгівля щогодини), і бектест.
@@ -266,7 +266,7 @@ export function replayCounter(
     position: CounterPosition | null;
     candles: Map<string, Candle[]>;
     now: number;
-    cfg: CounterConfig;
+    cfg: CounterConfig & Partial<DualExtras>;
     /** Свічки, що закрились не пізніше, вже пораховані минулими циклами. */
     trackedTo?: number | null;
   },
@@ -342,7 +342,10 @@ export function replayCounter(
         continue;
       }
       // 4. Щогодинне рішення: позиція прожила своє й зараз у плюсі — закриваємо за ринком.
-      if (endsHour(c) && c.closeTime >= position.filledAt + cfg.maxHoldHours * HOUR && counterRoiPct(position, c.close) > 0) {
+      //    Жорсткий горизонт (боти з шортами, hardHoldHours > 0) закриває і в мінусі.
+      const lived = c.closeTime - position.filledAt;
+      const hard = (cfg.hardHoldHours ?? 0) > 0 && lived >= cfg.hardHoldHours! * HOUR;
+      if (endsHour(c) && (hard || (lived >= cfg.maxHoldHours * HOUR && counterRoiPct(position, c.close) > 0))) {
         close(c.close, c.closeTime, "timeout");
         pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
       }
@@ -384,9 +387,13 @@ export function needsAdd(p: CounterPosition, price: number, now: number, cfg: Co
   return counterRoiPct(p, price) <= -cfg.addLossPct;
 }
 
-/** Чи час закривати за ринком: позиція прожила maxHoldHours, у плюсі й не дійшла до тейка. */
-export const needsTimeoutExit = (p: CounterPosition, price: number, now: number, cfg: CounterConfig) =>
-  now >= p.filledAt + cfg.maxHoldHours * HOUR && counterRoiPct(p, price) > 0;
+/**
+ * Чи час закривати за ринком: позиція прожила maxHoldHours, у плюсі й не дійшла до тейка.
+ * Жорсткий горизонт hardHoldHours (боти з шортами) закриває позицію й у мінусі.
+ */
+export const needsTimeoutExit = (p: CounterPosition, price: number, now: number, cfg: CounterConfig & Partial<DualExtras>) =>
+  ((cfg.hardHoldHours ?? 0) > 0 && now >= p.filledAt + cfg.hardHoldHours! * HOUR) ||
+  (now >= p.filledAt + cfg.maxHoldHours * HOUR && counterRoiPct(p, price) > 0);
 
 export interface CounterOrderPlan {
   symbol: string;
@@ -407,27 +414,65 @@ export interface CounterCyclePlan {
   ranked: CounterFeatures[];
   chosen: string[];
   orders: CounterOrderPlan[];
-  /** Монети, які цикл пропустив: side — бік заборонений налаштуванням, level — не вдалося порахувати рівень. */
-  skipped: { symbol: string; reason: "level" | "side" }[];
+  /**
+   * Монети, які цикл пропустив: side — бік заборонений налаштуванням sides, regime — бік не збігається
+   * зі старшим трендом (лише боти з шортами), level — не вдалося порахувати рівень лімітки.
+   */
+  skipped: { symbol: string; reason: "level" | "side" | "regime" }[];
+  /** Настрій ринку, за яким працювало сито режиму; null — сита немає. */
+  bias: TubeBias | null;
 }
 
 /** Чи бот бере цей бік: налаштування sides (both — обидва, long — лише купівля падінь, short — лише продаж ривків). */
 export const sideAllowed = (side: Side, cfg: Pick<CounterConfig, "sides">): boolean => cfg.sides === "both" || cfg.sides === side;
 
 /**
+ * Сито режиму ботів Counter Trend Short і Counter Trend Dual: контртрендовий вхід береться лише в бік
+ * старшого тренду, тобто бот купує падіння у зростаючому ринку й продає ривки в падаючому.
+ *
+ * Навіщо: без сита «обидва боки» гірші за кожен окремо. Ціна частіше вище EMA20 1h, тож шортових ліміток
+ * удвічі більше, вони першими займають єдине місце й витісняють лонги. Сито лишає ботові лише дозволений бік,
+ * тож витіснення немає зовсім: у бичачому ринку шортових ліміток просто не існує.
+ *
+ * market — настрій ринку (тренд BTC 4h і частка монет вище EMA200 4h, той самий marketRegime, що в застосунку);
+ * coin — тренд самої монети (ціна вище чи нижче EMA200 4h); both — обидві умови; off — сита немає.
+ * Нейтральний ринок (mixed) віддається налаштуванню neutral; монета без ознак 4h сито не проходить.
+ */
+export function regimeAllows(side: Side, f: Pick<CounterFeatures, "above200">, bias: TubeBias, cfg: Partial<DualExtras>): boolean {
+  const regime = cfg.regime ?? "off";
+  if (regime === "off") return true;
+  if (regime === "market" || regime === "both") {
+    const neutral = cfg.neutral ?? "both";
+    const allowed = bias === "bull" ? "long" : bias === "bear" ? "short" : neutral;
+    if (allowed === "none") return false;
+    if (allowed !== "both" && allowed !== side) return false;
+  }
+  if (regime === "coin" || regime === "both") {
+    if (f.above200 === null) return false;
+    if (f.above200 !== (side === "long")) return false;
+  }
+  return true;
+}
+
+/**
  * План години, коли позиції немає: pickN найрухливіших монет і по одній лімітці проти тренду для кожної.
  * Монети з забороненим боком пропускаються, а не замінюють собою порядок: список спершу впорядкований за балом руху.
  */
-export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig): CounterCyclePlan {
+export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig & Partial<DualExtras>): CounterCyclePlan {
   const ranked = rankCounter(features);
   const orders: CounterOrderPlan[] = [];
   const skipped: CounterCyclePlan["skipped"] = [];
   const chosen: string[] = [];
+  const bias = (cfg.regime ?? "off") === "off" ? null : tubeMarket(features).bias;
   for (const f of ranked) {
     if (orders.length >= cfg.pickN) break;
     const side = counterSide(f);
     if (!sideAllowed(side, cfg)) {
       skipped.push({ symbol: f.symbol, reason: "side" });
+      continue;
+    }
+    if (bias !== null && !regimeAllows(side, f, bias, cfg)) {
+      skipped.push({ symbol: f.symbol, reason: "regime" });
       continue;
     }
     const level = counterLevel(f, side, cfg);
@@ -451,5 +496,5 @@ export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig
       rank: orders.length + 1,
     });
   }
-  return { ranked, chosen, orders, skipped };
+  return { ranked, chosen, orders, skipped, bias };
 }

@@ -10,7 +10,19 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { botInfo, COUNTER_DEFAULTS, COUNTER_SIDES, TUBE_FALLBACK, type CounterConfig } from "../src/shared/bots";
+import {
+  botInfo,
+  COUNTER_BOT_IDS,
+  COUNTER_DEFAULTS,
+  COUNTER_SIDES,
+  DUAL_DEFAULTS,
+  DUAL_NEUTRALS,
+  DUAL_REGIMES,
+  TUBE_FALLBACK,
+  type CounterBotId,
+  type CounterConfig,
+  type DualExtras,
+} from "../src/shared/bots";
 import { months, shiftMonth } from "../src/backtest/data";
 import { loadSymbols, pool, ROOT } from "../src/backtest/load";
 import { fundingMonth } from "../src/research/load";
@@ -29,12 +41,15 @@ import {
 import type { Candle } from "../src/worker/market/types";
 import type { SymbolCandles } from "../src/backtest/simulate";
 
+type Cfg = CounterConfig & Partial<DualExtras>;
+
 const D = COUNTER_DEFAULTS;
 
 const HELP = `Бектест бота Counter Trend: лімітки проти тренду на рівнях обсягу, одна позиція з плечем, добір замість стопа.
 
   npm run backtest:counter -- [параметри]
 
+  --bot ID            ctr (лише лонги), cts (лише шорти) або ctd (обидва боки); стартові значення бота (ctr)
   --from YYYY-MM      перший місяць (2023-11)
   --to YYYY-MM        останній місяць (попередній повний місяць)
   --symbols A,B       монети (топ-20 на листопад 2026, TUBE_FALLBACK)
@@ -48,7 +63,10 @@ const HELP = `Бектест бота Counter Trend: лімітки проти �
   --add-take N        тейк після добору, % (${D.addTakePct})
   --max-adds N        доборів не більше (${D.maxAdds})
   --hold N            закривати в плюсі через, год (${D.maxHoldHours})
-  --sides S           боки: both | long | short (${D.sides})
+  --sides S           боки: both | long | short (стартово — як у бота)
+  --regime S          сито режиму: off | market | coin | both (лише cts і ctd)
+  --neutral S         що брати в нейтральному ринку: both | long | short | none (лише cts і ctd)
+  --hard-hold N       закривати за ринком через N год навіть у мінусі; 0 — лише в плюсі (лише cts і ctd)
   --window N          вікно профілю обсягу, свічок 1h (${D.profileHours})
   --bins N            смуг у профілі (${D.bins})
   --min-entry N       лімітка не ближче, ATR 1h (${D.minEntryAtr})
@@ -93,7 +111,7 @@ async function main() {
       leverage: { type: "string" }, take: { type: "string" }, stop: { type: "string" }, "add-loss": { type: "string" }, "add-after": { type: "string" },
       "add-take": { type: "string" }, "max-adds": { type: "string" }, hold: { type: "string" }, window: { type: "string" },
       bins: { type: "string" }, "min-entry": { type: "string" }, "max-entry": { type: "string" }, "trend-factor": { type: "string" },
-      sides: { type: "string" }, "no-funding": { type: "boolean" }, maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" },
+      sides: { type: "string" }, regime: { type: "string" }, neutral: { type: "string" }, "hard-hold": { type: "string" }, bot: { type: "string" }, "no-funding": { type: "boolean" }, maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" },
       grid: { type: "boolean" }, "train-to": { type: "string" }, "test-from": { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
@@ -103,29 +121,35 @@ async function main() {
   if (!/^\d{4}-\d{2}$/.test(from) || !/^\d{4}-\d{2}$/.test(to) || from > to) throw new Error("--from і --to у форматі YYYY-MM, from не пізніше to");
   const symbols = values.symbols ? values.symbols.split(",").map((s) => s.trim().toUpperCase()).filter(Boolean) : TUBE_FALLBACK;
 
-  const cfg: CounterConfig = {
+  const bot = (values.bot ?? "ctr") as CounterBotId;
+  if (!(COUNTER_BOT_IDS as readonly string[]).includes(bot)) throw new Error(`--bot: ${COUNTER_BOT_IDS.join(" | ")}`);
+  const B: Cfg = DUAL_DEFAULTS[bot];
+  const pick = <T extends string>(flag: string, v: string | undefined, allowed: readonly T[], fallback: T | undefined): T | undefined => {
+    if (v === undefined) return fallback;
+    if ((allowed as readonly string[]).includes(v)) return v as T;
+    throw new Error(`--${flag}: ${allowed.join(" | ")}`);
+  };
+  const cfg: Cfg = {
     topN: symbols.length,
-    parts: num(values.parts, D.parts),
-    pickN: num(values.pick, D.pickN),
-    leverage: num(values.leverage, D.leverage),
-    takePct: num(values.take, D.takePct),
-    stopPct: num(values.stop, D.stopPct),
-    addLossPct: num(values["add-loss"], D.addLossPct),
-    addAfterHours: num(values["add-after"], D.addAfterHours),
-    addTakePct: num(values["add-take"], D.addTakePct),
-    maxAdds: num(values["max-adds"], D.maxAdds),
-    maxHoldHours: num(values.hold, D.maxHoldHours),
-    profileHours: num(values.window, D.profileHours),
-    bins: num(values.bins, D.bins),
-    minEntryAtr: num(values["min-entry"], D.minEntryAtr),
-    maxEntryAtr: num(values["max-entry"], D.maxEntryAtr),
-    trendFactor: num(values["trend-factor"], D.trendFactor),
-    sides: (() => {
-      const v = values.sides;
-      if (v === undefined) return D.sides;
-      if ((COUNTER_SIDES as readonly string[]).includes(v)) return v as CounterConfig["sides"];
-      throw new Error(`--sides: ${COUNTER_SIDES.join(" | ")}`);
-    })(),
+    parts: num(values.parts, B.parts),
+    pickN: num(values.pick, B.pickN),
+    leverage: num(values.leverage, B.leverage),
+    takePct: num(values.take, B.takePct),
+    stopPct: num(values.stop, B.stopPct),
+    addLossPct: num(values["add-loss"], B.addLossPct),
+    addAfterHours: num(values["add-after"], B.addAfterHours),
+    addTakePct: num(values["add-take"], B.addTakePct),
+    maxAdds: num(values["max-adds"], B.maxAdds),
+    maxHoldHours: num(values.hold, B.maxHoldHours),
+    profileHours: num(values.window, B.profileHours),
+    bins: num(values.bins, B.bins),
+    minEntryAtr: num(values["min-entry"], B.minEntryAtr),
+    maxEntryAtr: num(values["max-entry"], B.maxEntryAtr),
+    trendFactor: num(values["trend-factor"], B.trendFactor),
+    sides: pick("sides", values.sides, COUNTER_SIDES, B.sides)!,
+    regime: pick("regime", values.regime, DUAL_REGIMES, B.regime),
+    neutral: pick("neutral", values.neutral, DUAL_NEUTRALS, B.neutral),
+    hardHoldHours: values["hard-hold"] === undefined ? B.hardHoldHours : num(values["hard-hold"], 0),
   };
   // Комісії Bybit VIP 0: maker 0.02%, taker 0.055%. Проковзування — на ринкових виходах і ліквідації.
   const fees = { makerPct: num(values.maker, 0.02), takerPct: num(values.taker, 0.055) };
@@ -137,7 +161,7 @@ async function main() {
   const start = monthStart(from);
   const end = monthStart(shiftMonth(to, 1)) - 3_600_000;
   const m15 = new Map<string, Candle[]>(data.map((d) => [d.symbol, d["15m"]]));
-  const out = values.out ?? join(ROOT, "out", `ctr_${from}_${to}`);
+  const out = values.out ?? join(ROOT, "out", `${bot}_${from}_${to}`);
   await mkdir(out, { recursive: true });
   const bt: CounterBacktestConfig = { cfg, fees, slippagePct, funding };
 
@@ -150,7 +174,7 @@ async function main() {
 
   const result = simulateCounter(hours, m15, bt);
   const report = counterReport(result, start, end);
-  const text = formatCounterReport(report, { name: botInfo("ctr").name, from, to, symbols: data.length, cfg, extra: funding ? "з фандингом" : "без фандингу" });
+  const text = formatCounterReport(report, { name: botInfo(bot).name, from, to, symbols: data.length, cfg, extra: funding ? "з фандингом" : "без фандингу" });
   console.log(text);
 
   // Періоди: навчання, тест (параметри його не бачили) і стрес-тести — цифри для картки бектесту в застосунку.
@@ -171,9 +195,18 @@ async function main() {
     period("full", "Увесь період", `${from} — ${to}`, hours),
     period("train", "До тесту", `${from} — ${shiftMonth(testFrom, -1)}`, train),
     period("test", "Тест", `${testFrom} — ${to}`, test),
-    period("old", "Перші правила", "обидва боки, вихід через 4 год", hours, { cfg: { ...cfg, sides: "both", maxHoldHours: 4 } }),
-    period("both", "Обидва боки", `вихід через ${cfg.maxHoldHours} год`, hours, { cfg: { ...cfg, sides: "both" } }),
-    period("hold4", "Вихід через 4 год", `боки: ${cfg.sides}`, hours, { cfg: { ...cfg, maxHoldHours: 4 } }),
+    // Сито режиму — головна зміна молодших ботів, тож його ціна рахується окремо (у ctr його немає).
+    ...(cfg.regime === "off" ? [] : [period("noregime", "Без сита режиму", "regime = off, решта як є", hours, { cfg: { ...cfg, regime: "off" } })]),
+    ...(cfg.sides === "long"
+      ? [
+          period("old", "Перші правила", "обидва боки, вихід через 4 год, без сита", hours, { cfg: { ...cfg, sides: "both", maxHoldHours: 4, regime: "off" } }),
+          period("both", "Обидва боки", `вихід через ${cfg.maxHoldHours} год`, hours, { cfg: { ...cfg, sides: "both" } }),
+          period("hold4", "Вихід через 4 год", `боки: ${cfg.sides}`, hours, { cfg: { ...cfg, maxHoldHours: 4 } }),
+        ]
+      : [
+          period("wide", "Тейк 25 / стоп 62", "вершина сітки, сусідні значення стопа в мінусі", hours, { cfg: { ...cfg, takePct: 25, stopPct: 62 } }),
+          period("hard", "Жорсткий горизонт 24 год", "закриття за часом і в мінусі", hours, { cfg: { ...cfg, hardHoldHours: 24 } }),
+        ]),
     period("nostop", "Без стопа", "позицію закриває лише ліквідація", hours, { cfg: { ...cfg, stopPct: 0 } }),
     period("noadd", "Без доборів", "увесь період, maxAdds = 0", hours, { cfg: { ...cfg, maxAdds: 0 } }),
     period("lev3", "Плече ×3", "увесь період", hours, { cfg: { ...cfg, leverage: 3 } }),
@@ -201,7 +234,7 @@ async function grid(
   o: { trainTo: string; bt: CounterBacktestConfig; start: number; end: number; out: string; log: (l: string) => void },
 ) {
   const split = monthStart(shiftMonth(o.trainTo, 1));
-  const combos: CounterConfig[] = [];
+  const combos: Cfg[] = [];
   for (const profileHours of [120, 240])
     for (const leverage of [3, 5])
       for (const takePct of [5, 10, 20])
@@ -211,9 +244,9 @@ async function grid(
               for (const maxHoldHours of [4, 12])
                 for (const minEntryAtr of [0.5, 1, 2])
                   combos.push({ ...o.bt.cfg, profileHours, leverage, takePct, stopPct, addLossPct, maxAdds, maxHoldHours, minEntryAtr });
-  const key = (c: CounterConfig) => `${c.profileHours}:${c.bins}`;
+  const key = (c: Cfg) => `${c.profileHours}:${c.bins}`;
   const groups = [...new Set(combos.map(key))];
-  const rows: { cfg: CounterConfig; train: ReturnType<typeof counterSummary>; test: ReturnType<typeof counterSummary> | null }[] = [];
+  const rows: { cfg: Cfg; train: ReturnType<typeof counterSummary>; test: ReturnType<typeof counterSummary> | null }[] = [];
   const cache = new Map<string, { train: CounterHour[]; test: CounterHour[] }>();
   const t0 = Date.now();
   let done = 0;
@@ -234,7 +267,7 @@ async function grid(
     const hs = cache.get(key(r.cfg))!.test;
     r.test = counterSummary(simulateCounter(hs, m15, { ...o.bt, cfg: r.cfg }), hs[0]!.t, hs[hs.length - 1]!.t);
   }
-  const name = (c: CounterConfig) =>
+  const name = (c: Cfg) =>
     `${c.sides} ×${c.leverage} тейк ${c.takePct}% стоп ${c.stopPct ? `${c.stopPct}%` : "—"} добір −${c.addLossPct}%×${c.maxAdds} ${c.maxHoldHours}год ${c.minEntryAtr}ATR ${c.profileHours}h`;
   const text = [
     `Сітка Counter Trend: ${combos.length} комбінацій, навчання до ${o.trainTo}`,

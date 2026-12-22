@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import type { BotId, BotInfo, ChannelConfig } from "../shared/bots";
+import type { BotId, BotInfo, ChannelConfig, CounterBotId } from "../shared/bots";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
@@ -334,7 +334,7 @@ function Journal({ cycles }: { cycles: Cycle[] }) {
   );
 }
 
-export function ChannelView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | "ctr">; onBack: () => void }) {
+export function ChannelView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | CounterBotId>; onBack: () => void }) {
   const [period, setPeriod] = useState<Period>("all");
   const [data, setData] = useState<Page | null>(null);
   const [error, setError] = useState<string | null>(null);

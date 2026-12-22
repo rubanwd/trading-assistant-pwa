@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { BotId, BotMode } from "../shared/bots";
+import type { BotId, BotMode, CounterBotId } from "../shared/bots";
 import { BOT_BACKTESTS } from "../shared/tubeBacktest";
 import { c, card, dim, h2, num, p, pct, signed, tone } from "./ui";
 import { Stat } from "./viz";
@@ -80,7 +80,7 @@ export function GroupLine({ name, g }: { name: string; g: Group }) {
 }
 
 /** Бектест стратегії на історії: ті самі правила й код виконання, що в боті (npm run backtest:tube, backtest:channel). */
-export function Backtest({ id, mode }: { id: Exclude<BotId, "carry" | "trend" | "ctr">; mode: BotMode }) {
+export function Backtest({ id, mode }: { id: Exclude<BotId, "carry" | "trend" | CounterBotId>; mode: BotMode }) {
   const b = BOT_BACKTESTS[id];
   const [open, setOpen] = useState(false);
   const row = (s: (typeof b.periods)[number]) => (

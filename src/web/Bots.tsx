@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AI_BOT, sortBots, type BotId, type BotInfo, type BotMode, type TubeConfig } from "../shared/bots";
+import { AI_BOT, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type CounterBotId, type TubeConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
@@ -429,7 +429,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
  * Першим іде асистент (огляд ринку, ідея скану й сигнали), далі паперові боти — вони лише для крипто.
  * Порядок паперових ботів — за результатом (`sortBots`): увімкнені вище вимкнених, прибутковіші вище збиткових.
  */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "evt"];
+const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "ctb", "cts", "ctd", "evt"];
 
 export function Bots({
   openId,
@@ -470,7 +470,7 @@ export function Bots({
   if (bot === "carry") return <CarryView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "trend") return <TrendView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "vp") return <ProfileView key={bot} onBack={() => onOpen(null)} />;
-  if (bot === "ctr") return <CounterView key={bot} onBack={() => onOpen(null)} />;
+  if (isCounterBot(bot)) return <CounterView key={bot} id={bot} onBack={() => onOpen(null)} />;
   if (bot === "evt") return <EventView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "spk") return <SpikeView key={bot} onBack={() => onOpen(null)} />;
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
@@ -879,7 +879,7 @@ function Cycles({ cycles, mode }: { cycles: Cycle[]; mode: BotMode }) {
 }
 
 /** Сторінка бота: що він робить зараз, як торгував, бектест і кожна угода. */
-function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | "ctr">; onBack: () => void }) {
+function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | CounterBotId>; onBack: () => void }) {
   const [period, setPeriod] = useState<Period>("all");
   const [data, setData] = useState<BotPage | null>(null);
   const [error, setError] = useState<string | null>(null);

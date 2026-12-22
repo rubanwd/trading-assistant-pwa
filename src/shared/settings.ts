@@ -1,4 +1,11 @@
 import {
+  type DualConfig,
+  type CounterBotId,
+  DUAL_REGIMES,
+  DUAL_NEUTRALS,
+  DUAL_LIMITS,
+  DUAL_KEYS,
+  COUNTER_BOT_IDS,
   botEnabledKey,
   botInfo,
   botKeys,
@@ -6,7 +13,6 @@ import {
   CARRY_LIMITS,
   CHANNEL_KEYS,
   CHANNEL_LIMITS,
-  COUNTER_KEYS,
   COUNTER_LIMITS,
   COUNTER_SIDES,
   EVENT_DIRECTIONS,
@@ -194,14 +200,51 @@ function profileSettings(): SettingSpec[] {
   ];
 }
 
-/** Налаштування Counter Trend. */
-function counterSettings(): SettingSpec[] {
+/**
+ * Налаштування контртрендового бота: ті самі поля в усіх трьох (ctr, cts, ctd), з власним префіксом ключів,
+ * сито режиму, бік нейтрального ринку й жорсткий горизонт включно.
+ */
+function counterSettings(id: CounterBotId): SettingSpec[] {
   const g = "Боти" as const;
-  const name = botInfo("ctr").name;
-  const n = (field: keyof typeof COUNTER_LIMITS) => num(COUNTER_LIMITS[field].min, COUNTER_LIMITS[field].max, COUNTER_LIMITS[field].integer);
+  const name = botInfo(id).name;
+  const KEYS: Record<keyof DualConfig, string> = DUAL_KEYS[id];
+  const n = (field: keyof typeof DUAL_LIMITS) => num(DUAL_LIMITS[field].min, DUAL_LIMITS[field].max, DUAL_LIMITS[field].integer);
+  const dual: SettingSpec[] = [
+    {
+      key: KEYS.regime,
+      group: g,
+      label: `${name}: сито режиму`,
+      help:
+        "З яким трендом має збігатися бік угоди. market: падіння докуповуються лише в бичачому ринку, ривки продаються лише у ведмежому (настрій — тренд BTC 4h і частка монет вище EMA200 4h). " +
+        "coin: те саме, але за трендом самої монети (у бектесті гірше за market). both: обидві умови разом. off: сита немає — у бектесті це −88% капіталу на рік на обох боках.",
+      kind: "enum",
+      options: [...DUAL_REGIMES],
+      check: (v) => ((DUAL_REGIMES as readonly unknown[]).includes(v) ? ok(v) : fail(DUAL_REGIMES.join(", "))),
+    },
+    {
+      key: KEYS.neutral,
+      group: g,
+      label: `${name}: нейтральний ринок`,
+      help:
+        "Який бік дозволено, поки ринок не бичачий і не ведмежий. long: лише докупівля падінь — вона спирається на зростаючий дрейф, а продаж ривків ні. both: обидва боки. none: не торгувати зовсім.",
+      kind: "enum",
+      options: [...DUAL_NEUTRALS],
+      check: (v) => ((DUAL_NEUTRALS as readonly unknown[]).includes(v) ? ok(v) : fail(DUAL_NEUTRALS.join(", "))),
+    },
+    {
+      key: KEYS.hardHoldHours,
+      group: g,
+      label: `${name}: жорсткий вихід, год`,
+      help:
+        "Закривати позицію за ринком через стільки годин навіть у мінусі. 0 — вимкнено, і тоді позицію в мінусі тримає лише стоп. " +
+        "Бектест: будь-яке ненульове значення псує підсумок (−93…−7% річних), бо ріже саме ті позиції, які система виводить у плюс відкатом.",
+      kind: "number",
+      check: n("hardHoldHours"),
+    },
+  ];
   return [
     {
-      key: botEnabledKey("ctr"),
+      key: botEnabledKey(id),
       group: g,
       label: name,
       help:
@@ -212,31 +255,32 @@ function counterSettings(): SettingSpec[] {
       check: onOff,
     },
     {
-      key: COUNTER_KEYS.sides,
+      key: KEYS.sides,
       group: g,
       label: `${name}: сторони`,
       help:
-        "long: бот купує падіння, але ривки вгору не продає. both: перші правила, обидва боки — у бектесті −92% капіталу на рік проти −14%, бо угод удвічі більше, а очікування кожної від'ємне. short: лише продаж ривків.",
+        "long: бот купує падіння, але ривки вгору не продає. short: лише продаж ривків. both: обидва боки — без сита режиму це −88% капіталу на рік проти −25% на самих лонгах, бо шортових ліміток удвічі більше й вони витісняють лонги.",
       kind: "enum",
       options: [...COUNTER_SIDES],
       check: (v) => ((COUNTER_SIDES as readonly unknown[]).includes(v) ? ok(v) : fail(COUNTER_SIDES.join(", "))),
     },
-    { key: COUNTER_KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за капіталізацією (CoinGecko) з контрактом на Bybit. Список спільний з іншими ботами, але цей бот бере найглибшу його частину.", kind: "number", check: n("topN") },
-    { key: COUNTER_KEYS.parts, group: g, label: `${name}: на скільки частин ділиться капітал`, help: "Маржа однієї позиції — 1/частин капіталу бота. 4 частини: 25% капіталу на позицію, решта тримається на добори.", kind: "number", check: n("parts") },
-    { key: COUNTER_KEYS.pickN, group: g, label: `${name}: ліміток щогодини`, help: "Скільки найрухливіших монет отримує лімітку, поки позиції немає. Не більше за кількість частин.", kind: "number", check: n("pickN") },
-    { key: COUNTER_KEYS.leverage, group: g, label: `${name}: плече`, help: "Обсяг позиції = маржа × плече. Чим більше плече, тим ближча ліквідація: при ×5 це рух ціни приблизно на 19.5% проти позиції.", kind: "number", check: n("leverage") },
-    { key: COUNTER_KEYS.takePct, group: g, label: `${name}: тейк, % від суми позиції`, help: "Як показує біржа: при плечі 5 тейк 10% — це рух ціни на 2%.", kind: "number", check: n("takePct") },
-    { key: COUNTER_KEYS.stopPct, group: g, label: `${name}: стоп, % від суми позиції`, help: "При плечі 5 стоп 25% — це рух ціни на 5% проти позиції. Стоп має стояти далі за поріг добору, інакше добір не встигне спрацювати; 0 вимикає стоп, і тоді позицію закриває лише ліквідація (−97.5% маржі при плечі 5).", kind: "number", check: n("stopPct") },
-    { key: COUNTER_KEYS.addLossPct, group: g, label: `${name}: добір при збитку, % від суми позиції`, help: "При плечі 5 збиток 20% — це рух ціни на 4% проти позиції.", kind: "number", check: n("addLossPct") },
-    { key: COUNTER_KEYS.addAfterHours, group: g, label: `${name}: добір не раніше, год`, help: "Скільки позиція має прожити, перш ніж бот почне добирати.", kind: "number", check: n("addAfterHours") },
-    { key: COUNTER_KEYS.addTakePct, group: g, label: `${name}: тейк після добору, % від суми позиції`, help: "Мета добору — вийти в беззбиток або дрібний плюс, тому тейк переставляється близько до нового середнього входу.", kind: "number", check: n("addTakePct") },
-    { key: COUNTER_KEYS.maxAdds, group: g, label: `${name}: доборів не більше`, help: "Кожен добір — ще одна частина капіталу. Разом з першою частиною не більше, ніж частин усього. 0 вимикає добори.", kind: "number", check: n("maxAdds") },
-    { key: COUNTER_KEYS.maxHoldHours, group: g, label: `${name}: закривати в плюсі через, год`, help: "Позиція, що прожила стільки й зараз у плюсі, закривається за ринком. У мінусі — лишається до стопа. Перші правила мали 4 години: за бектестом це ріже переможців, бо корекція приходить пізніше, а всі значення від 16 до 120 год дають той самий знак.", kind: "number", check: n("maxHoldHours") },
-    { key: COUNTER_KEYS.profileHours, group: g, label: `${name}: вікно профілю обсягу, свічок 1h`, help: "За скільки останніх годин шукається рівень з найбільшим обсягом: 240 — 10 діб.", kind: "number", check: n("profileHours") },
-    { key: COUNTER_KEYS.bins, group: g, label: `${name}: смуг у профілі`, help: "На скільки смуг діляться ціни вікна. Більше смуг — точніший рівень, але більше шуму.", kind: "number", check: n("bins") },
-    { key: COUNTER_KEYS.minEntryAtr, group: g, label: `${name}: лімітка не ближче, ATR 1h`, help: "Ближча лімітка виконається одразу, як ринковий ордер, і корекції не дочекається.", kind: "number", check: n("minEntryAtr") },
-    { key: COUNTER_KEYS.maxEntryAtr, group: g, label: `${name}: лімітка не далі, ATR 1h`, help: "Лімітка живе годину: далі ціна до неї не дійде.", kind: "number", check: n("maxEntryAtr") },
-    { key: COUNTER_KEYS.trendFactor, group: g, label: `${name}: наскільки тренд відсуває лімітку`, help: "До мінімальної відстані додається (відхилення ціни від EMA20 1h в ATR) × це число: у сильному русі лімітка стоїть далі. 0 — відстань не залежить від тренду.", kind: "number", check: n("trendFactor") },
+    { key: KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за капіталізацією (CoinGecko) з контрактом на Bybit. Список спільний з іншими ботами, але цей бот бере найглибшу його частину.", kind: "number", check: n("topN") },
+    { key: KEYS.parts, group: g, label: `${name}: на скільки частин ділиться капітал`, help: "Маржа однієї позиції — 1/частин капіталу бота. 4 частини: 25% капіталу на позицію, решта тримається на добори.", kind: "number", check: n("parts") },
+    { key: KEYS.pickN, group: g, label: `${name}: ліміток щогодини`, help: "Скільки найрухливіших монет отримує лімітку, поки позиції немає. Не більше за кількість частин.", kind: "number", check: n("pickN") },
+    { key: KEYS.leverage, group: g, label: `${name}: плече`, help: "Обсяг позиції = маржа × плече. Чим більше плече, тим ближча ліквідація: при ×5 це рух ціни приблизно на 19.5% проти позиції.", kind: "number", check: n("leverage") },
+    { key: KEYS.takePct, group: g, label: `${name}: тейк, % від суми позиції`, help: "Як показує біржа: при плечі 5 тейк 10% — це рух ціни на 2%.", kind: "number", check: n("takePct") },
+    { key: KEYS.stopPct, group: g, label: `${name}: стоп, % від суми позиції`, help: "При плечі 5 стоп 25% — це рух ціни на 5% проти позиції. Стоп має стояти далі за поріг добору, інакше добір не встигне спрацювати; 0 вимикає стоп, і тоді позицію закриває лише ліквідація (−97.5% маржі при плечі 5).", kind: "number", check: n("stopPct") },
+    { key: KEYS.addLossPct, group: g, label: `${name}: добір при збитку, % від суми позиції`, help: "При плечі 5 збиток 20% — це рух ціни на 4% проти позиції.", kind: "number", check: n("addLossPct") },
+    { key: KEYS.addAfterHours, group: g, label: `${name}: добір не раніше, год`, help: "Скільки позиція має прожити, перш ніж бот почне добирати.", kind: "number", check: n("addAfterHours") },
+    { key: KEYS.addTakePct, group: g, label: `${name}: тейк після добору, % від суми позиції`, help: "Мета добору — вийти в беззбиток або дрібний плюс, тому тейк переставляється близько до нового середнього входу.", kind: "number", check: n("addTakePct") },
+    { key: KEYS.maxAdds, group: g, label: `${name}: доборів не більше`, help: "Кожен добір — ще одна частина капіталу. Разом з першою частиною не більше, ніж частин усього. 0 вимикає добори.", kind: "number", check: n("maxAdds") },
+    { key: KEYS.maxHoldHours, group: g, label: `${name}: закривати в плюсі через, год`, help: "Позиція, що прожила стільки й зараз у плюсі, закривається за ринком. У мінусі — лишається до стопа. Перші правила мали 4 години: за бектестом це ріже переможців, бо корекція приходить пізніше, а всі значення від 16 до 120 год дають той самий знак.", kind: "number", check: n("maxHoldHours") },
+    { key: KEYS.profileHours, group: g, label: `${name}: вікно профілю обсягу, свічок 1h`, help: "За скільки останніх годин шукається рівень з найбільшим обсягом: 240 — 10 діб.", kind: "number", check: n("profileHours") },
+    { key: KEYS.bins, group: g, label: `${name}: смуг у профілі`, help: "На скільки смуг діляться ціни вікна. Більше смуг — точніший рівень, але більше шуму.", kind: "number", check: n("bins") },
+    { key: KEYS.minEntryAtr, group: g, label: `${name}: лімітка не ближче, ATR 1h`, help: "Ближча лімітка виконається одразу, як ринковий ордер, і корекції не дочекається.", kind: "number", check: n("minEntryAtr") },
+    { key: KEYS.maxEntryAtr, group: g, label: `${name}: лімітка не далі, ATR 1h`, help: "Лімітка живе годину: далі ціна до неї не дійде.", kind: "number", check: n("maxEntryAtr") },
+    { key: KEYS.trendFactor, group: g, label: `${name}: наскільки тренд відсуває лімітку`, help: "До мінімальної відстані додається (відхилення ціни від EMA20 1h в ATR) × це число: у сильному русі лімітка стоїть далі. 0 — відстань не залежить від тренду.", kind: "number", check: n("trendFactor") },
+    ...dual,
   ];
 }
 
@@ -528,7 +572,7 @@ export const SETTINGS: SettingSpec[] = [
   ...carrySettings(),
   ...trendSettings(),
   ...profileSettings(),
-  ...counterSettings(),
+  ...COUNTER_BOT_IDS.flatMap((id) => counterSettings(id)),
   ...eventSettings(),
   ...spikeSettings(),
   { key: "signal_cooldown_hours", group: "Сигнали", label: "Пауза для того самого сетапу по монеті, год", kind: "number", check: num(0, 72) },

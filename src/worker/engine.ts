@@ -18,13 +18,20 @@ import {
   type Transport,
 } from "./llm";
 import {
+  type DualRegime,
+  type DualNeutral,
+  type DualExtras,
+  type CounterBotId,
+  isCounterBot,
+  counterWindowKey,
+  counterCfg,
+  COUNTER_BOT_IDS,
   BOT_IDS,
   BOT_FALLBACK,
   botEnabledKey,
   botInfo,
   carryConfig,
   channelConfig,
-  counterConfig,
   EVENT_IMPACTS,
   eventConfig,
   isTubeBot,
@@ -513,7 +520,8 @@ interface BotPart {
   /** Профілі обсягу для бота Volume Profile; у частинах старих циклів поля немає. */
   profiles?: ProfileFeatures[];
   /** Ознаки з профілем і рівнями для бота Counter Trend; у частинах старих циклів поля немає. */
-  counters?: CounterFeatures[];
+  /** Ознаки контртрендових ботів за ключем вікна профілю («240:50»); масив — старий формат одного вікна. */
+  counters?: Record<string, CounterFeatures[]> | CounterFeatures[];
   errors: string[];
 }
 
@@ -642,10 +650,15 @@ export interface CounterOrderBody {
   basis: CounterBasis;
   offsetAtr: number;
   volumeShare: number | null;
-  cfg: Pick<CounterConfig, "parts" | "leverage" | "takePct" | "stopPct" | "addLossPct" | "addTakePct" | "maxAdds" | "maxHoldHours" | "profileHours" | "bins" | "minEntryAtr" | "maxEntryAtr" | "trendFactor" | "sides">;
+  cfg: Pick<CounterConfig, "parts" | "leverage" | "takePct" | "stopPct" | "addLossPct" | "addTakePct" | "maxAdds" | "maxHoldHours" | "profileHours" | "bins" | "minEntryAtr" | "maxEntryAtr" | "trendFactor" | "sides"> & {
+    /** Сита ботів із шортами; null — у Counter Trend їх немає. */
+    regime: DualRegime | null;
+    neutral: DualNeutral | null;
+    hardHoldHours: number | null;
+  };
 }
 
-/** Рядок відкритої позиції Counter Trend. */
+/** Рядок відкритої позиції контртрендового бота. */
 interface CounterPositionRow {
   id: number;
   opened_at: string;
@@ -687,7 +700,7 @@ export interface CounterPositionBody {
 
 /** Підсумок години Counter Trend у runs.detail (kind = 'bot'). Поля bias, chosen, placed, open — як у інших ботів. */
 export interface CounterCycleDetail {
-  bot: "ctr";
+  bot: CounterBotId;
   universe: { source: string; at: string | null; size: number; error: string | null };
   /** Монети в порядку сили руху з боком, у який бот входив би. */
   ranked: (Pick<TubeFeatures, "symbol" | "price" | "atrPct" | "volRatio" | "score" | "trend4h" | "change24hPct" | "ema20"> & { side: "long" | "short" })[];
@@ -702,7 +715,10 @@ export interface CounterCycleDetail {
   pnlPct: number;
   feePct: number;
   fundingPct: number;
-  bias: null;
+  /** Настрій ринку, за яким працювало сито режиму; null — сита немає (Counter Trend). */
+  bias: TubeBias | null;
+  /** Монети, які цикл пропустив, і чому. */
+  skipped: { symbol: string; reason: "level" | "side" | "regime" }[];
   chosen: string[];
   placed: number;
   open: number;
@@ -2075,8 +2091,8 @@ export class Engine extends DurableObject<Env> {
   private async botUniverseSize(): Promise<number> {
     const values = Object.fromEntries(await this.settingsMap());
     const vp = values[botEnabledKey("vp")] !== "off" ? profileConfig(values).topN : 0;
-    const ctr = values[botEnabledKey("ctr")] !== "off" ? counterConfig(values).topN : 0;
-    return Math.max(0, vp, ctr, ...TUBE_BOT_IDS.filter((id) => values[botEnabledKey(id)] !== "off").map((id) => tubeConfig(values, id).topN));
+    const counter = COUNTER_BOT_IDS.filter((id) => values[botEnabledKey(id)] !== "off").map((id) => counterCfg(id, values).topN);
+    return Math.max(0, vp, ...counter, ...TUBE_BOT_IDS.filter((id) => values[botEnabledKey(id)] !== "off").map((id) => tubeConfig(values, id).topN));
   }
 
   /** Скільки монет має бути у спільному списку: боти «труби» і Funding Carry (йому свічки не потрібні). */
@@ -2123,7 +2139,7 @@ export class Engine extends DurableObject<Env> {
     if (a === "carry" && b === "run") return this.carryRun(now);
     if (a === "trend" && b === "run") return this.trendRun(now);
     if (a === "vp" && b === "run") return this.profileRun(now);
-    if (a === "ctr" && b === "run") return this.counterRun(now);
+    if (isCounterBot(a) && b === "run") return this.counterRun(a, now);
     if (a === "evt" && b === "run") return this.eventRun(now);
     if (a === "spk" && b === "data") return this.spikeData(Number(step.split(":")[3]), now);
     if (a === "spk" && b === "run") return this.spikeRun(now);
@@ -2157,11 +2173,19 @@ export class Engine extends DurableObject<Env> {
     const values = Object.fromEntries(await this.settingsMap());
     const size = await this.botUniverseSize();
     const vpCfg = values[botEnabledKey("vp")] !== "off" ? profileConfig(values) : null;
-    const ctrCfg = values[botEnabledKey("ctr")] !== "off" ? counterConfig(values) : null;
+    // Контртрендових ботів троє, і кожен має власне вікно профілю. Ознаки рахуються один раз на кожне
+    // вікно (стартово воно в усіх однакове, тож набір один) і лежать у частині за ключем «години:смуги».
+    const ctrCfgs = new Map<string, CounterConfig>();
+    for (const id of COUNTER_BOT_IDS) {
+      if (values[botEnabledKey(id)] === "off") continue;
+      const c = counterCfg(id, values);
+      ctrCfgs.set(counterWindowKey(c), c);
+    }
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
     const symbols = (universe?.symbols ?? BOT_FALLBACK).slice(0, size).slice(index * BOT_CHUNK, (index + 1) * BOT_CHUNK);
     const market = this.botMarket();
-    const part: BotPart = { features: [], profiles: [], counters: [], errors: [] };
+    const counters: Record<string, CounterFeatures[]> = {};
+    const part: BotPart = { features: [], profiles: [], counters, errors: [] };
     // Не більше трьох монет одночасно, як у скані: спільні IP Cloudflare легко впираються в ліміт частоти Bybit.
     for (let i = 0; i < symbols.length; i += 3) {
       await Promise.all(
@@ -2176,7 +2200,7 @@ export class Engine extends DurableObject<Env> {
             // Свіжа свічка 1h: інакше торги контрактом зупинено.
             if (f && f.closedAt >= now - 2 * HOUR) {
               part.features.push(f);
-              if (ctrCfg) part.counters!.push(counterFrom(f, h1, ctrCfg));
+              for (const [key, c] of ctrCfgs) (counters[key] ??= []).push(counterFrom(f, h1, c));
             } else part.errors.push(`${symbol}: немає свіжих свічок 1h`);
             if (vpCfg) {
               const pf = profileFeatures(symbol, h1, h4f, vpCfg);
@@ -2437,12 +2461,12 @@ export class Engine extends DurableObject<Env> {
    * Ордери паперові: на біржу нічого не йде. Запитів: свічки 15m монет з ордерами (до 5), історія фандингу на
    * виході (один) і свічки 1h монети позиції, якщо її вже немає в списку (один).
    */
-  private async counterRun(now: number): Promise<void> {
-    const id = "ctr" as const;
+  private async counterRun(id: CounterBotId, now: number): Promise<void> {
     const started = Date.now();
     const db = this.env.DB;
     const values = Object.fromEntries(await this.settingsMap());
-    const cfg = counterConfig(values);
+    // Counter Trend має власні налаштування без сит режиму; два молодші боти — спільну схему з ними.
+    const cfg: CounterConfig & Partial<DualExtras> = counterCfg(id, values);
     const enabled = values[botEnabledKey(id)] !== "off";
     const fees = botFees(values);
     await this.ctx.storage.put(`bot-last:${id}`, now);
@@ -2455,9 +2479,12 @@ export class Engine extends DurableObject<Env> {
     // 1. Стан: відкрита позиція (вона одна) і лімітки, що чекають.
     const [row, pendingRows] = await Promise.all([
       db
-        .prepare("SELECT id, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body FROM ctr_positions WHERE status = 'open' ORDER BY id DESC LIMIT 1")
+        .prepare(
+          "SELECT id, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body FROM ctr_positions WHERE bot = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
+        )
+        .bind(id)
         .first<CounterPositionRow>(),
-      db.prepare("SELECT id, symbol, side, kind, entry, created_at, expires_at, rank, body FROM ctr_orders WHERE status = 'pending' ORDER BY rank, id").all<CounterOrderRow>(),
+      db.prepare("SELECT id, symbol, side, kind, entry, created_at, expires_at, rank, body FROM ctr_orders WHERE bot = ? AND status = 'pending' ORDER BY rank, id").bind(id).all<CounterOrderRow>(),
     ]);
     const orders: CounterOrder[] = pendingRows.results.map((r) => ({
       id: r.id,
@@ -2525,10 +2552,10 @@ export class Engine extends DurableObject<Env> {
         };
         const inserted = await db
           .prepare(
-            `INSERT INTO ctr_positions (opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
+            `INSERT INTO ctr_positions (bot, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
           )
-          .bind(iso(ev.at), ev.symbol, ev.side, cfg.leverage, legShare, ev.price, target, stop, liq, iso(ev.at), r4(fee), JSON.stringify(body))
+          .bind(id, iso(ev.at), ev.symbol, ev.side, cfg.leverage, legShare, ev.price, target, stop, liq, iso(ev.at), r4(fee), JSON.stringify(body))
           .first<{ id: number }>();
         posId = inserted?.id ?? null;
         statements.push(markFilled.bind(iso(ev.at), posId, ev.orderId));
@@ -2589,11 +2616,14 @@ export class Engine extends DurableObject<Env> {
     const universe = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
     const mine = new Set((universe?.symbols ?? BOT_FALLBACK).slice(0, cfg.topN));
     const parts = await this.ctx.storage.get<BotPart>(Array.from({ length: BOT_PARTS }, (_, i) => `bot-part:${i}`));
-    const features = [...parts.values()].flatMap((x) => x.counters ?? []).filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
+    const window = counterWindowKey(cfg);
+    const features = [...parts.values()]
+      .flatMap((x) => (Array.isArray(x.counters) ? x.counters : ((x.counters ?? {})[window] ?? [])))
+      .filter((f) => f.closedAt >= now - 2 * HOUR && mine.has(f.symbol));
     errors.push(...[...parts.values()].flatMap((x) => x.errors));
     const insertOrder = db.prepare(
-      `INSERT INTO ctr_orders (created_at, symbol, side, kind, position_id, rank, price, atr, entry, target, stop, basis, offset_atr, expires_at, body)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO ctr_orders (bot, created_at, symbol, side, kind, position_id, rank, price, atr, entry, target, stop, basis, offset_atr, expires_at, body)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
     const orderBody = (f: CounterFeatures, basis: CounterBasis, offsetAtr: number, volumeShare: number | null): CounterOrderBody => {
       const { profile, ...rest } = f;
@@ -2610,7 +2640,7 @@ export class Engine extends DurableObject<Env> {
         cfg: {
           parts: cfg.parts, leverage: cfg.leverage, takePct: cfg.takePct, stopPct: cfg.stopPct, addLossPct: cfg.addLossPct, addTakePct: cfg.addTakePct, maxAdds: cfg.maxAdds,
           maxHoldHours: cfg.maxHoldHours, profileHours: cfg.profileHours, bins: cfg.bins, minEntryAtr: cfg.minEntryAtr, maxEntryAtr: cfg.maxEntryAtr, trendFactor: cfg.trendFactor,
-          sides: cfg.sides,
+          sides: cfg.sides, regime: cfg.regime ?? null, neutral: cfg.neutral ?? null, hardHoldHours: cfg.hardHoldHours ?? null,
         },
       };
     };
@@ -2641,7 +2671,7 @@ export class Engine extends DurableObject<Env> {
           note = `збиток ${counterRoiPct(live, price).toFixed(0)}% від суми позиції: поставлено добір ще на 1/${cfg.parts} капіталу`;
           statements.push(
             insertOrder.bind(
-              iso(now), live.symbol, live.side, "add", posId, 1, f.price, f.atr, level.entry,
+              id, iso(now), live.symbol, live.side, "add", posId, 1, f.price, f.atr, level.entry,
               counterTarget(level.entry, live.side, cfg.addTakePct, live.leverage),
               counterStop(level.entry, live.side, cfg.stopPct, live.leverage), level.basis, level.offsetAtr, null,
               JSON.stringify(orderBody(f, level.basis, level.offsetAtr, level.volumeShare)),
@@ -2666,7 +2696,7 @@ export class Engine extends DurableObject<Env> {
           const f = byCoin.get(o.symbol)!;
           statements.push(
             insertOrder.bind(
-              iso(now), o.symbol, o.side, "entry", null, o.rank, o.price, o.atr, o.entry, o.target, o.stop, o.basis, o.offsetAtr, iso(now + ORDER_TTL_MS),
+              id, iso(now), o.symbol, o.side, "entry", null, o.rank, o.price, o.atr, o.entry, o.target, o.stop, o.basis, o.offsetAtr, iso(now + ORDER_TTL_MS),
               JSON.stringify(orderBody(f, o.basis, o.offsetAtr, o.volumeShare)),
             ),
           );
@@ -2677,11 +2707,11 @@ export class Engine extends DurableObject<Env> {
     statements.push(
       db
         .prepare(
-          `INSERT INTO ctr_days (day, pnl_pct, fee_pct, funding_pct, trades, open) VALUES (?, ?, ?, ?, ?, ?)
-           ON CONFLICT (day) DO UPDATE SET pnl_pct = pnl_pct + excluded.pnl_pct, fee_pct = fee_pct + excluded.fee_pct,
+          `INSERT INTO ctr_days (bot, day, pnl_pct, fee_pct, funding_pct, trades, open) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (bot, day) DO UPDATE SET pnl_pct = pnl_pct + excluded.pnl_pct, fee_pct = fee_pct + excluded.fee_pct,
              funding_pct = funding_pct + excluded.funding_pct, trades = trades + excluded.trades, open = excluded.open`,
         )
-        .bind(iso(now).slice(0, 10), r4(cyclePnl), r4(cycleFee), r4(cycleFunding), closedTrades, live ? 1 : 0),
+        .bind(id, iso(now).slice(0, 10), r4(cyclePnl), r4(cycleFee), r4(cycleFunding), closedTrades, live ? 1 : 0),
     );
     if (statements.length) await db.batch(statements);
 
@@ -2703,7 +2733,8 @@ export class Engine extends DurableObject<Env> {
       pnlPct: r4(cyclePnl),
       feePct: r4(cycleFee),
       fundingPct: r4(cycleFunding),
-      bias: null,
+      bias: plan?.bias ?? null,
+      skipped: plan?.skipped ?? [],
       chosen: plan?.chosen ?? (live ? [live.symbol] : []),
       placed: plan?.orders.length ?? 0,
       open: live ? 1 : 0,
