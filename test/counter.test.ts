@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COUNTER_DEFAULTS, COUNTER_KEYS, counterConfig, type CounterConfig } from "../src/shared/bots";
+import { COUNTER_DEFAULTS, COUNTER_KEYS, counterCfg, counterConfig, DUAL_DEFAULTS, DUAL_KEYS, dualConfig, type CounterConfig } from "../src/shared/bots";
 import { validateSettings } from "../src/shared/settings";
 import {
   counterFeatures,
@@ -11,7 +11,9 @@ import {
   counterStop,
   counterTarget,
   needsAdd,
+  needsTimeoutExit,
   planCounterCycle,
+  regimeAllows,
   sideAllowed,
   replayCounter,
   type CounterFeatures,
@@ -377,5 +379,154 @@ describe("ознаки монети", () => {
     expect(f.lows).toContain(96.7);
     expect(f.highs).toContain(104.3);
     expect(f.profile).not.toBeNull();
+  });
+});
+
+// ── Два молодші боти: Counter Trend Short і Counter Trend Dual ──────────────
+
+/**
+ * Монети для сита режиму: BTC задає настрій ринку (тренд 4h і частка монет вище EMA200 4h),
+ * решта — два шорти й два лонги за балом руху.
+ */
+const withMarket = (btcTrend: "up" | "down" | "range", above: boolean): CounterFeatures[] => [
+  feat({ symbol: "BTCUSDT", price: 100, ema20: 100, score: 0, trend4h: btcTrend, above200: above }),
+  feat({ symbol: "AUSDT", price: 104, ema20: 100, score: 5, above200: above }),
+  feat({ symbol: "BUSDT", price: 96, ema20: 100, score: 4, above200: above }),
+  feat({ symbol: "CUSDT", price: 102, ema20: 100, score: 3, above200: above }),
+  feat({ symbol: "DUSDT", price: 98, ema20: 100, score: 2, above200: above }),
+];
+
+describe("налаштування Counter Trend Short і Dual", () => {
+  it("стартові значення: ті самі правила, що в материнського бота, плюс сито режиму", () => {
+    expect(DUAL_DEFAULTS.cts).toMatchObject({ sides: "short", regime: "market", neutral: "both", maxHoldHours: 48, hardHoldHours: 0 });
+    expect(DUAL_DEFAULTS.ctd).toMatchObject({ sides: "both", regime: "market", neutral: "long", maxHoldHours: 24, hardHoldHours: 0 });
+    // Геометрія виходу лишилась материнською: тейк 25 / стоп 62 на сітці кращі, але це вершина, а не плато.
+    for (const id of ["cts", "ctd"] as const) {
+      expect(DUAL_DEFAULTS[id].takePct).toBe(COUNTER_DEFAULTS.takePct);
+      expect(DUAL_DEFAULTS[id].stopPct).toBe(COUNTER_DEFAULTS.stopPct);
+      expect(DUAL_DEFAULTS[id].parts).toBe(COUNTER_DEFAULTS.parts);
+      expect(DUAL_DEFAULTS[id].leverage).toBe(COUNTER_DEFAULTS.leverage);
+    }
+  });
+
+  it("ключі налаштувань у кожного бота свої, а Counter Trend лишається на ctr_*", () => {
+    expect(DUAL_KEYS.cts.regime).toBe("cts_regime");
+    expect(DUAL_KEYS.ctd.sides).toBe("ctd_sides");
+    expect(COUNTER_KEYS.sides).toBe("ctr_sides");
+    expect(counterCfg("ctr", {})).toEqual(COUNTER_DEFAULTS);
+  });
+
+  it("непридатне значення замінюється стартовим, придатне береться", () => {
+    const c = dualConfig("ctd", { ctd_regime: "coin", ctd_neutral: "хибне", ctd_hard_hold_hours: 36, ctd_take_pct: 999 });
+    expect(c.regime).toBe("coin");
+    expect(c.neutral).toBe(DUAL_DEFAULTS.ctd.neutral);
+    expect(c.hardHoldHours).toBe(36);
+    expect(c.takePct).toBe(DUAL_DEFAULTS.ctd.takePct);
+  });
+
+  it("схема налаштувань приймає сита обох ботів і відкидає хибні значення", () => {
+    const { values, errors } = validateSettings({ cts_regime: "market", ctd_neutral: "long", ctd_regime: "ніяке", cts_hard_hold_hours: 999 });
+    expect(values).toEqual({ cts_regime: "market", ctd_neutral: "long" });
+    expect(Object.keys(errors).sort()).toEqual(["ctd_regime", "cts_hard_hold_hours"]);
+  });
+});
+
+describe("сито режиму", () => {
+  const f = (above200: boolean | null) => ({ above200 });
+
+  it("off пускає будь-який бік", () => {
+    expect(regimeAllows("short", f(true), "bull", { regime: "off" })).toBe(true);
+    expect(regimeAllows("short", f(null), "bull", {})).toBe(true);
+  });
+
+  it("market: у бичачому ринку лише лонги, у ведмежому лише шорти", () => {
+    expect(regimeAllows("long", f(null), "bull", { regime: "market" })).toBe(true);
+    expect(regimeAllows("short", f(null), "bull", { regime: "market" })).toBe(false);
+    expect(regimeAllows("short", f(null), "bear", { regime: "market" })).toBe(true);
+    expect(regimeAllows("long", f(null), "bear", { regime: "market" })).toBe(false);
+  });
+
+  it("нейтральний ринок віддається налаштуванню neutral", () => {
+    const at = (neutral: "both" | "long" | "short" | "none", side: "long" | "short") => regimeAllows(side, f(null), "neutral", { regime: "market", neutral });
+    expect([at("both", "long"), at("both", "short")]).toEqual([true, true]);
+    expect([at("long", "long"), at("long", "short")]).toEqual([true, false]);
+    expect([at("short", "long"), at("short", "short")]).toEqual([false, true]);
+    expect([at("none", "long"), at("none", "short")]).toEqual([false, false]);
+  });
+
+  it("coin: бік має збігатися з трендом монети, а без ознак 4h монета не проходить", () => {
+    expect(regimeAllows("long", f(true), "bear", { regime: "coin" })).toBe(true);
+    expect(regimeAllows("short", f(true), "bear", { regime: "coin" })).toBe(false);
+    expect(regimeAllows("short", f(false), "bull", { regime: "coin" })).toBe(true);
+    expect(regimeAllows("long", f(null), "bull", { regime: "coin" })).toBe(false);
+  });
+
+  it("both: обидві умови разом", () => {
+    expect(regimeAllows("long", f(true), "bull", { regime: "both", neutral: "both" })).toBe(true);
+    expect(regimeAllows("long", f(false), "bull", { regime: "both", neutral: "both" })).toBe(false);
+    expect(regimeAllows("short", f(false), "bull", { regime: "both", neutral: "both" })).toBe(false);
+  });
+
+  it("план години з ситом: у бичачому ринку лишаються самі лонги, решта пропускається як regime", () => {
+    const plan = planCounterCycle(withMarket("up", true), { ...DUAL_DEFAULTS.ctd, pickN: 4 });
+    expect(plan.bias).toBe("bull");
+    expect(plan.orders.map((o) => o.side)).toEqual(["long", "long"]);
+    expect(plan.chosen).toEqual(["BUSDT", "DUSDT"]);
+    // BTC у фікстурі стоїть рівно на EMA20, тож він теж шортовий кандидат і теж відсіюється ситом.
+    expect(plan.skipped.filter((x) => x.reason === "regime").map((x) => x.symbol)).toEqual(["AUSDT", "CUSDT", "BTCUSDT"]);
+  });
+
+  it("план години у ведмежому ринку: лишаються самі шорти", () => {
+    const plan = planCounterCycle(withMarket("down", false), { ...DUAL_DEFAULTS.ctd, pickN: 4 });
+    expect(plan.bias).toBe("bear");
+    expect(plan.orders.map((o) => o.side)).toEqual(["short", "short", "short"]);
+    expect(plan.chosen).toEqual(["AUSDT", "CUSDT", "BTCUSDT"]);
+  });
+
+  it("Counter Trend сита не має: bias лишається null, а боки відсіює лише sides", () => {
+    const plan = planCounterCycle(withMarket("up", true), COUNTER_DEFAULTS);
+    expect(plan.bias).toBeNull();
+    expect(plan.skipped.every((x) => x.reason === "side")).toBe(true);
+  });
+});
+
+describe("жорсткий горизонт", () => {
+  const position = (over: Partial<CounterPosition> = {}): CounterPosition => ({
+    symbol: "AUSDT",
+    side: "long",
+    share: 0.25,
+    leverage: 5,
+    entry: 100,
+    target: 102,
+    stop: 95,
+    liq: counterLiq(100, "long", 5),
+    adds: 0,
+    filledAt: T0,
+    ...over,
+  });
+
+  it("0 — позиція в мінусі за часом не закривається, її тримає лише стоп", () => {
+    const p = position();
+    expect(needsTimeoutExit(p, 97, T0 + 40 * HOUR, { ...COUNTER_DEFAULTS, maxHoldHours: 24 })).toBe(false);
+    expect(needsTimeoutExit(p, 101, T0 + 40 * HOUR, { ...COUNTER_DEFAULTS, maxHoldHours: 24 })).toBe(true);
+  });
+
+  it("ненульовий — позиція закривається й у мінусі", () => {
+    const p = position();
+    const cfgHard = { ...DUAL_DEFAULTS.ctd, hardHoldHours: 24 };
+    expect(needsTimeoutExit(p, 97, T0 + 23 * HOUR, cfgHard)).toBe(false);
+    expect(needsTimeoutExit(p, 97, T0 + 24 * HOUR, cfgHard)).toBe(true);
+  });
+
+  it("паперове виконання закриває позицію в мінусі на останній свічці години", () => {
+    // Ціна тримається між стопом і тейком, тож закрити позицію може лише час.
+    const candles = new Map([["AUSDT", Array.from({ length: 8 }, (_, i) => m15(i, 96, 99, 97))]]);
+    const open = position({ filledAt: T0 - HOUR });
+    const soft = replayCounter({ orders: [], position: open, candles, now: T0 + 8 * M15, cfg: { ...DUAL_DEFAULTS.ctd, hardHoldHours: 0 } });
+    expect(soft.events).toEqual([]);
+    const hard = replayCounter({ orders: [], position: open, candles, now: T0 + 8 * M15, cfg: { ...DUAL_DEFAULTS.ctd, hardHoldHours: 1 } });
+    expect(hard.events.map((e) => e.type)).toEqual(["close"]);
+    expect(hard.events[0]).toMatchObject({ type: "close", reason: "timeout" });
+    expect(hard.position).toBeNull();
   });
 });

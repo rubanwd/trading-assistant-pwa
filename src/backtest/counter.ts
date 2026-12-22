@@ -1,4 +1,4 @@
-import type { CounterConfig } from "../shared/bots";
+import type { CounterConfig, DualExtras } from "../shared/bots";
 import type { Fees } from "../shared/risk";
 import {
   COUNTER_H1_LIMIT,
@@ -85,7 +85,7 @@ export function counterHours(symbols: SymbolCandles[], from: number, to: number,
 }
 
 export interface CounterBacktestConfig {
-  cfg: CounterConfig;
+  cfg: CounterConfig & Partial<DualExtras>;
   fees: Fees;
   /** Проковзування на ринкових виконаннях (закриття за часом, ліквідація), % від ціни. */
   slippagePct: number;
@@ -353,7 +353,10 @@ export function counterReport(result: CounterResult, from: number, to: number) {
   };
 }
 
-export function formatCounterReport(r: ReturnType<typeof counterReport>, meta: { name: string; from: string; to: string; symbols: number; cfg: CounterConfig; extra?: string }): string {
+export function formatCounterReport(
+  r: ReturnType<typeof counterReport>,
+  meta: { name: string; from: string; to: string; symbols: number; cfg: CounterConfig & Partial<DualExtras>; extra?: string },
+): string {
   const o = r.overall;
   const rows = (title: string, g: Record<string, { trades: number; winRate: number; netPct: number; liquidations: number }>) => [
     "",
@@ -362,7 +365,9 @@ export function formatCounterReport(r: ReturnType<typeof counterReport>, meta: {
   ];
   return [
     `${meta.name}: ${meta.from} — ${meta.to}, ${meta.symbols} монет${meta.extra ? ` · ${meta.extra}` : ""}`,
-    `Налаштування: боки ${meta.cfg.sides} · ${meta.cfg.parts} частини × плече ${meta.cfg.leverage} · тейк ${meta.cfg.takePct}% · добір на −${meta.cfg.addLossPct}% (до ${meta.cfg.maxAdds}) з тейком ${meta.cfg.addTakePct}% · ` +
+    `Налаштування: боки ${meta.cfg.sides}${meta.cfg.regime && meta.cfg.regime !== "off" ? ` · сито ${meta.cfg.regime}/${meta.cfg.neutral ?? "both"}` : ""}` +
+      `${meta.cfg.hardHoldHours ? ` · жорсткий вихід ${meta.cfg.hardHoldHours} год` : ""} · ${meta.cfg.parts} частини × плече ${meta.cfg.leverage} · тейк ${meta.cfg.takePct}% · ` +
+      `добір на −${meta.cfg.addLossPct}% (до ${meta.cfg.maxAdds}) з тейком ${meta.cfg.addTakePct}% · ` +
       `закриття в плюсі через ${meta.cfg.maxHoldHours} год · лімітка ${meta.cfg.minEntryAtr}–${meta.cfg.maxEntryAtr} ATR, тренд ×${meta.cfg.trendFactor} · профіль ${meta.cfg.profileHours}h/${meta.cfg.bins}`,
     "",
     `Разом: ${sign(o.aprPct, 1)} річних, ${sign(o.totalPct, 1)} за ${o.days} днів · просадка ${o.maxDrawdownPct}% · зайнято ${Math.round(o.utilization * 100)}% годин`,

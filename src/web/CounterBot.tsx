@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import type { BotInfo, CounterConfig } from "../shared/bots";
-import { COUNTER_BACKTEST } from "../shared/tubeBacktest";
+import type { BotInfo, CounterBotId, CounterConfig, DualExtras } from "../shared/bots";
+import { COUNTER_BACKTEST, DUAL_BACKTEST } from "../shared/tubeBacktest";
 import { PERIODS, SIDE, type Period, type Side } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice } from "./live";
@@ -29,6 +29,9 @@ interface Detail {
   chosen: string[];
   placed: number;
   open: number;
+  /** Настрій ринку, за яким працювало сито режиму; null — сита немає. */
+  bias?: "bull" | "bear" | "neutral" | null;
+  skipped?: { symbol: string; reason: "level" | "side" | "regime" }[];
   note: string | null;
   errors: string[];
 }
@@ -75,7 +78,8 @@ interface Order {
 interface Page {
   bot: BotInfo;
   enabled: boolean;
-  config: CounterConfig;
+  /** Поля сит є лише у двох молодших ботів (Counter Trend Short і Dual). */
+  config: CounterConfig & Partial<DualExtras>;
   fees: { makerPct: number; takerPct: number };
   depositUsd: number | null;
   last: { at: string; status: string; error: string | null; detail: Detail } | null;
@@ -90,6 +94,7 @@ interface Page {
 }
 
 const pctText = (v: number | null, digits = 2) => (v === null ? "—" : `${signed(v, digits)}%`);
+const BIAS: Record<"bull" | "bear" | "neutral", string> = { bull: "бичачий", bear: "ведмежий", neutral: "нейтральний" };
 const BASIS: Record<Basis, string> = { profile: "рівень обсягу", level: "підтримка/опір", trend: "відстань за трендом" };
 const REASON: Record<Reason, { text: string; color: string }> = {
   target: { text: "тейк ✓", color: c.up },
@@ -119,8 +124,7 @@ function Header({ d }: { d: Page }) {
       <p style={{ ...p, fontSize: 13 }}>
         {cfg.sides === "long" ? (
           <>
-            Бот бере <b>лише лонги</b>: купує падіння, а ривки вгору не продає. Монета, що стоїть вище EMA20 1h, цієї години пропускається. За бектестом обидва боки разом дають
-            −92% капіталу на рік проти −14% в одного боку: угод удвічі більше, а очікування кожної від'ємне.
+            Бот бере <b>лише лонги</b>: купує падіння, а ривки вгору не продає. Монета, що стоїть вище EMA20 1h, цієї години пропускається.
           </>
         ) : cfg.sides === "short" ? (
           <>
@@ -128,8 +132,20 @@ function Header({ d }: { d: Page }) {
           </>
         ) : (
           <>
-            Бот бере <b>обидва боки</b> — перші правила. У бектесті це найгірший варіант: −92% капіталу на рік проти −14%, бо угод удвічі більше, а очікування кожної від'ємне.
+            Бот бере <b>обидва боки</b>: падіння докуповує, ривки продає.
           </>
+        )}{" "}
+        {cfg.regime && cfg.regime !== "off" ? (
+          <>
+            Понад це стоїть <b>сито режиму</b>: {cfg.regime === "coin" ? "бік має збігатися з трендом самої монети (EMA200 4h)" : "бік має збігатися з настроєм ринку"}
+            {cfg.regime === "both" ? " і з трендом самої монети" : ""} — падіння докуповуються лише в бичачому ринку, ривки продаються лише у ведмежому.
+            {cfg.regime !== "coin" &&
+              ` У нейтральному ринку бот ${cfg.neutral === "none" ? "не торгує зовсім" : cfg.neutral === "both" ? "бере обидва боки" : `бере лише ${cfg.neutral === "long" ? "лонги" : "шорти"}`}.`}{" "}
+            Без цього сита той самий код дає −88% капіталу на рік: ціна частіше вище EMA20 1h, тож шортових ліміток удвічі більше, вони першими займають єдине місце й витісняють
+            лонги.
+          </>
+        ) : (
+          <>Сита режиму немає: бік залежить лише від того, де ціна відносно EMA20 1h.</>
         )}
       </p>
       <p style={{ ...p, fontSize: 13 }}>
@@ -152,10 +168,12 @@ function Header({ d }: { d: Page }) {
           <>Стопа немає: збиткову позицію закриває лише ліквідація.</>
         )}{" "}
         Позиція в плюсі, що прожила {cfg.maxHoldHours} год, закривається за ринком{cfg.maxHoldHours <= 8 ? " — за бектестом такий короткий горизонт ріже саме переможців" : ""}.
+        {cfg.hardHoldHours ? ` Через ${cfg.hardHoldHours} год позиція закривається за ринком і в мінусі.` : ""}
       </p>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Остання година: {day(d.last.at)}, {time(d.last.at)}
+          {d.last.detail.bias ? ` · ринок ${BIAS[d.last.detail.bias]}` : ""}
           {stale ? " · давно не було циклу" : ""}
           {d.last.detail.note ? ` · ${d.last.detail.note}` : ""}
         </span>
@@ -382,19 +400,20 @@ function Journal({ cycles }: { cycles: Page["cycles"] }) {
   );
 }
 
-export function CounterView({ onBack }: { onBack: () => void }) {
+/** Сторінка будь-якого з трьох контртрендових ботів: різняться лише ідентифікатором і карткою бектесту. */
+export function CounterView({ id, onBack }: { id: CounterBotId; onBack: () => void }) {
   const [period, setPeriod] = useState<Period>("all");
   const [data, setData] = useState<Page | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    api<Page>(`/api/bots/ctr?period=${period}`).then(
+    api<Page>(`/api/bots/${id}?period=${period}`).then(
       (d) => {
         setData(d);
         setError(null);
       },
       (e) => setError(String(e)),
     );
-  }, [period]);
+  }, [id, period]);
   return (
     <>
       <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
@@ -416,7 +435,7 @@ export function CounterView({ onBack }: { onBack: () => void }) {
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <Summary d={data} />
           <Risk d={data} />
-          <PctBacktest b={COUNTER_BACKTEST} />
+          <PctBacktest b={id === "ctr" ? COUNTER_BACKTEST : DUAL_BACKTEST[id]} />
           <section style={card}>
             <h2 style={h2}>Закриті позиції</h2>
             {data.closed.length ? data.closed.map((x) => <PositionRow key={x.id} x={x} cfg={data.config} />) : <p style={dim}>Закритих позицій за період немає.</p>}

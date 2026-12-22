@@ -80,7 +80,7 @@ export function GroupLine({ name, g }: { name: string; g: Group }) {
 }
 
 /** Бектест стратегії на історії: ті самі правила й код виконання, що в боті (npm run backtest:tube, backtest:channel). */
-export function Backtest({ id, mode }: { id: Exclude<BotId, "carry" | "trend" | "ctr">; mode: BotMode }) {
+export function Backtest({ id, mode }: { id: Exclude<BotId, "carry" | "trend" | "ctr" | "cts" | "ctd">; mode: BotMode }) {
   const b = BOT_BACKTESTS[id];
   const [open, setOpen] = useState(false);
   const row = (s: (typeof b.periods)[number]) => (
