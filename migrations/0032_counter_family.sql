@@ -32,7 +32,8 @@ CREATE INDEX ctr_positions_bot ON ctr_positions (bot, opened_at DESC);
 -- Денний облік тепер по ботах: первинний ключ (bot, day) замість day. SQLite не вміє міняти ключ, тож таблиця
 -- створюється заново, а наявні рядки стають рядками Counter Trend.
 CREATE TABLE ctr_days_new (
-  bot TEXT NOT NULL CHECK (bot IN ('ctr', 'ctb', 'cts', 'ctd')),
+  -- DEFAULT 'ctr' навмисно: міграція йде перед деплоєм нового коду, і старий код пише ctr_days без колонки bot.
+  bot TEXT NOT NULL DEFAULT 'ctr' CHECK (bot IN ('ctr', 'ctb', 'cts', 'ctd')),
   day TEXT NOT NULL,                     -- YYYY-MM-DD UTC
   pnl_pct REAL NOT NULL,                 -- закриті позиції доби до комісій
   fee_pct REAL NOT NULL,
