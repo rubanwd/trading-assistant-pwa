@@ -3,9 +3,9 @@ import type { BotInfo, CounterBotId, CounterConfig, DualExtras } from "../shared
 import { COUNTER_BACKTEST, DUAL_BACKTEST } from "../shared/tubeBacktest";
 import { PERIODS, SIDE, type Period, type Side } from "./botParts";
 import { PctBacktest } from "./CarryBot";
-import { fmtPrice } from "./live";
+import { fmtPrice, useLivePrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
-import { Meter, Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
+import { LiveDot, Meter, Pill, PriceChart, Segmented, Skeleton, Spark, Stat, useCandles } from "./viz";
 
 /**
  * Сторінка бота Counter Trend: контртренд з плечем, одна позиція, добір на просадці й стоп за ним.
@@ -288,30 +288,93 @@ function OpenPosition({ d }: { d: Page }) {
   );
 }
 
+/**
+ * Графік монети з ліміткою: де стоїть лімітка, тейк і стоп відносно ціни за дві доби.
+ * Монета вибирається перемикачем, бо ціни різних монет на одній шкалі не поміщаються.
+ */
+function PendingChart({ rows, selected, onSelect }: { rows: Order[]; selected: string; onSelect: (s: string) => void }) {
+  const o = rows.find((x) => x.symbol === selected) ?? rows[0]!;
+  const live = useLivePrice(o.symbol);
+  const { candles } = useCandles(o.symbol, "1h", 48);
+  const price = live ?? o.price;
+  const levels = [
+    { price: o.entry, color: c.blue, label: `лімітка ${fmtPrice(o.entry)}` },
+    { price: o.target, color: c.up, label: `тейк ${fmtPrice(o.target)}` },
+    ...(o.stop === null ? [] : [{ price: o.stop, color: c.down, label: `стоп ${fmtPrice(o.stop)}` }]),
+  ];
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      {rows.length > 1 && <Segmented options={rows.map((x) => [x.symbol, coin(x.symbol)] as [string, string])} value={o.symbol} onChange={onSelect} size="sm" />}
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 18, fontWeight: 800 }}>{coin(o.symbol)}</span>
+        <span style={{ color: SIDE[o.side].color, fontSize: 13, fontWeight: 600 }}>
+          {SIDE[o.side].icon} {SIDE[o.side].text}
+        </span>
+        <span style={{ ...num, marginLeft: "auto", fontSize: 15, fontWeight: 600 }}>{fmtPrice(price)}</span>
+        {live !== null && <LiveDot />}
+      </div>
+      {candles?.length ? <PriceChart candles={candles} live={live} height={170} levels={levels} /> : <Skeleton height={190} />}
+      <span style={{ ...num, fontSize: 12, color: c.dim }}>
+        лімітка на {Math.abs(((o.entry - price) / price) * 100).toFixed(2)}% {o.entry < price ? "нижче" : "вище"} ціни · {BASIS[o.basis]}
+        {o.stop === null ? " · стопа немає" : ` · від лімітки до стопа ${Math.abs(((o.stop - o.entry) / o.entry) * 100).toFixed(2)}%`}
+      </span>
+    </div>
+  );
+}
+
 /** Лімітки, що чекають виконання. */
 function Pending({ d }: { d: Page }) {
   const rows = d.pending.filter((o) => o.kind === "entry");
+  const [sel, setSel] = useState<string | null>(null);
   if (d.open.length) return null;
+  const selected = sel && rows.some((o) => o.symbol === sel) ? sel : (rows[0]?.symbol ?? "");
   return (
-    <section style={card}>
+    <section style={{ ...card, gap: 12 }}>
       <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
         <h2 style={h2}>Лімітки</h2>
         <span style={{ fontSize: 12, color: c.dim, marginLeft: "auto" }}>проти тренду · перша виконана скасує решту</span>
       </div>
       {rows.length === 0 && <p style={dim}>Зараз ліміток немає: або бот вимкнено, або цієї години не було придатних монет.</p>}
-      {rows.map((o) => (
-        <div key={o.id} style={{ display: "flex", flexDirection: "column", gap: 3, padding: "8px 0", borderBottom: `1px solid ${c.line}` }}>
-          <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14 }}>
-            <span style={{ fontWeight: 600 }}>
-              {coin(o.symbol)} <span style={{ color: SIDE[o.side].color }}>{SIDE[o.side].icon} {SIDE[o.side].text}</span>
-            </span>
-            <span style={{ ...num }}>{fmtPrice(o.entry)}</span>
-          </div>
-          <span style={{ ...num, fontSize: 12, color: c.dim }}>
-            ціна {fmtPrice(o.price)} · {o.offset_atr} ATR від ціни ({(((o.entry - o.price) / o.price) * 100).toFixed(2)}%) · {BASIS[o.basis]} · тейк {fmtPrice(o.target)}
-          </span>
-        </div>
-      ))}
+      {rows.length > 0 && <PendingChart rows={rows} selected={selected} onSelect={setSel} />}
+      <div>
+        {rows.map((o) => {
+          const on = o.symbol === selected;
+          return (
+            <button
+              key={o.id}
+              type="button"
+              onClick={() => setSel(o.symbol)}
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: 3,
+                width: "100%",
+                textAlign: "left",
+                padding: "8px 6px",
+                margin: 0,
+                border: 0,
+                borderBottom: `1px solid ${c.line}`,
+                borderRadius: 8,
+                background: on ? c.card2 : "transparent",
+                color: c.ink,
+                font: "inherit",
+                cursor: "pointer",
+              }}
+              aria-pressed={on}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14, width: "100%" }}>
+                <span style={{ fontWeight: 600 }}>
+                  {coin(o.symbol)} <span style={{ color: SIDE[o.side].color }}>{SIDE[o.side].icon} {SIDE[o.side].text}</span>
+                </span>
+                <span style={{ ...num }}>{fmtPrice(o.entry)}</span>
+              </div>
+              <span style={{ ...num, fontSize: 12, color: c.dim }}>
+                ціна {fmtPrice(o.price)} · {o.offset_atr} ATR від ціни ({(((o.entry - o.price) / o.price) * 100).toFixed(2)}%) · {BASIS[o.basis]} · тейк {fmtPrice(o.target)}
+              </span>
+            </button>
+          );
+        })}
+      </div>
     </section>
   );
 }
