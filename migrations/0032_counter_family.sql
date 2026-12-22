@@ -19,9 +19,12 @@
 --
 -- Обидва боти вмикаються одразу — паперово, як решта: перевіряти їх треба живим ринком, бо бектест бачив
 -- лише один повний цикл ринку й жодного періоду, коли ринок росте.
+--
+-- У CHECK колонки bot є ще 'ctb' — четвертий бот родини (Counter Trend Bull), який додає міграція 0033.
+-- Значення перелічені тут, бо в SQLite CHECK не міняється без перестворення таблиці.
 
-ALTER TABLE ctr_orders ADD COLUMN bot TEXT NOT NULL DEFAULT 'ctr' CHECK (bot IN ('ctr', 'cts', 'ctd'));
-ALTER TABLE ctr_positions ADD COLUMN bot TEXT NOT NULL DEFAULT 'ctr' CHECK (bot IN ('ctr', 'cts', 'ctd'));
+ALTER TABLE ctr_orders ADD COLUMN bot TEXT NOT NULL DEFAULT 'ctr' CHECK (bot IN ('ctr', 'ctb', 'cts', 'ctd'));
+ALTER TABLE ctr_positions ADD COLUMN bot TEXT NOT NULL DEFAULT 'ctr' CHECK (bot IN ('ctr', 'ctb', 'cts', 'ctd'));
 
 CREATE INDEX ctr_orders_bot ON ctr_orders (bot, created_at DESC);
 CREATE INDEX ctr_positions_bot ON ctr_positions (bot, opened_at DESC);
@@ -29,7 +32,7 @@ CREATE INDEX ctr_positions_bot ON ctr_positions (bot, opened_at DESC);
 -- Денний облік тепер по ботах: первинний ключ (bot, day) замість day. SQLite не вміє міняти ключ, тож таблиця
 -- створюється заново, а наявні рядки стають рядками Counter Trend.
 CREATE TABLE ctr_days_new (
-  bot TEXT NOT NULL CHECK (bot IN ('ctr', 'cts', 'ctd')),
+  bot TEXT NOT NULL CHECK (bot IN ('ctr', 'ctb', 'cts', 'ctd')),
   day TEXT NOT NULL,                     -- YYYY-MM-DD UTC
   pnl_pct REAL NOT NULL,                 -- закриті позиції доби до комісій
   fee_pct REAL NOT NULL,

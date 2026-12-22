@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "cts", "ctd", "evt", "spk"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "ctb", "cts", "ctd", "evt", "spk"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -89,12 +89,20 @@ export const BOTS: BotInfo[] = [
       "Капітал ділиться на 4 частини. Щогодини 4 найрухливіші монети з топ-50 отримують по лімітці проти тренду — на рівні, де наторгували найбільше обсягу. Стартово бот бере лише лонги: купує падіння, а ривки вгору не продає. Перша лімітка, що виконалась, скасовує решту: позиція одна, з плечем, тейк 10% і стоп 25% від суми позиції. На просадці бот один раз добирає, щоб вийти майже в нуль; у плюсі виходить за ринком через добу.",
   },
   {
+    id: "ctb",
+    name: "Counter Trend Bull",
+    desk: "crypto",
+    mode: "counter",
+    summary:
+      "Той самий контртренд, що в Counter Trend, з тими самими рівнями, тейком і стопом, але з одним ситом: бот докуповує падіння лише тоді, коли настрій ринку бичачий або нейтральний, а у ведмежому не ставить ліміток зовсім. У бектесті це єдина зміна, яка вивела стратегію в плюс: +13.4% капіталу на рік замість −25.4%, бо у ведмежому ринку падіння не відкочуються. Counter Trend лишився без сита, щоб було з чим порівняти на живому ринку.",
+  },
+  {
     id: "cts",
     name: "Counter Trend Short",
     desk: "crypto",
     mode: "counter",
     summary:
-      "Та сама механіка, що в Counter Trend, але дзеркальна: бот продає ривки вгору й не купує падінь. Лімітка в шорт ставиться над ціною на рівні, де наторгували найбільше обсягу. Щоб шорти не працювали проти зростаючого ринку, бот мовчить, поки настрій ринку бичачий, і торгує лише в нейтральному та ведмежому. Тейк і стоп ширші за материнський бот: 25% і 62% від суми позиції.",
+      "Та сама механіка, що в Counter Trend, але дзеркальна: бот продає ривки вгору й не купує падінь. Лімітка в шорт ставиться над ціною на рівні, де наторгували найбільше обсягу. Щоб шорти не працювали проти зростаючого ринку, бот мовчить, поки настрій ринку бичачий, і торгує лише в нейтральному та ведмежому. Решта правил і розмір позиції — як у Counter Trend: тейк 10% і стоп 25% від суми позиції. Горизонт довший, 48 год: шортам він за бектестом допомагає.",
   },
   {
     id: "ctd",
@@ -102,7 +110,7 @@ export const BOTS: BotInfo[] = [
     desk: "crypto",
     mode: "counter",
     summary:
-      "Контртренд в обидва боки: у бичачому ринку бот купує падіння, у ведмежому продає ривки, у нейтральному бере обидва боки. Сито настрою тут головне — без нього шортових ліміток удвічі більше, вони першими займають єдине місце й витісняють лонги. Решта правил і розмір позиції — як у Counter Trend, тейк 25% і стоп 62% від суми позиції.",
+      "Контртренд в обидва боки: у бичачому ринку бот купує падіння, у ведмежому продає ривки, у нейтральному бере обидва боки. Сито настрою тут головне — без нього шортових ліміток удвічі більше, вони першими займають єдине місце й витісняють лонги. Решта правил і розмір позиції — як у Counter Trend: тейк 10% і стоп 25% від суми позиції.",
   },
   {
     id: "evt",
@@ -233,7 +241,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", cts: "cts", ctd: "ctd", evt: "evt", spk: "spk" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", ctb: "ctb", cts: "cts", ctd: "ctd", evt: "evt", spk: "spk" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -759,7 +767,7 @@ export interface DualExtras {
 export interface DualConfig extends CounterConfig, DualExtras {}
 
 /** Контртрендові боти: ті самі правила й той самий код, різні боки й сита. */
-export const COUNTER_BOT_IDS = ["ctr", "cts", "ctd"] as const;
+export const COUNTER_BOT_IDS = ["ctr", "ctb", "cts", "ctd"] as const;
 export type CounterBotId = (typeof COUNTER_BOT_IDS)[number];
 export const isCounterBot = (v: unknown): v is CounterBotId => typeof v === "string" && (COUNTER_BOT_IDS as readonly string[]).includes(v);
 
@@ -788,12 +796,13 @@ export const dualKeys = (prefix: string): Record<keyof DualConfig, string> => ({
 });
 
 /**
- * Ключі всіх трьох контртрендових ботів. Counter Trend дістав сито режиму пізніше (міграція 0033), коли
- * бектест показав, що воно допомагає й одностороннього бота: ключі `ctr_*` ті самі, що в COUNTER_KEYS,
- * плюс три нові поля.
+ * Ключі всіх чотирьох контртрендових ботів: схема полів у них спільна, префікс у кожного свій.
+ * У Counter Trend три нові поля теж є, але сито в нього вимкнене (`ctr_regime` = off): бот лишився
+ * рівно таким, яким його запустили у форвард-тест, а версія із ситом — це окремий бот ctb.
  */
 export const DUAL_KEYS: Record<CounterBotId, Record<keyof DualConfig, string>> = {
   ctr: dualKeys("ctr"),
+  ctb: dualKeys("ctb"),
   cts: dualKeys("cts"),
   ctd: dualKeys("ctd"),
 };
@@ -828,11 +837,18 @@ export const DUAL_LIMITS: Record<Exclude<keyof DualConfig, "sides" | "regime" | 
  */
 export const DUAL_DEFAULTS: Record<CounterBotId, DualConfig> = {
   /**
-   * Counter Trend: сито режиму додано за бектестом (міграція 0033). На тій самій геометрії воно міняє
-   * −25% капіталу на рік на плюс і єдине з усього перебраного тримає знак на обох половинах вибірки;
-   * neutral = long для одностороннього бота те саме, що both — шорти все одно відсікає sides.
+   * Counter Trend лишається без сита: він уже місяць на паперовому форвард-тесті, і міняти правила
+   * під ним означало б порізати історію надвоє. Версія із ситом — окремий бот ctb, щоб обидві
+   * конфігурації йшли поруч на тому самому живому ринку.
    */
-  ctr: { ...COUNTER_DEFAULTS, regime: "market", neutral: "long", hardHoldHours: 0 },
+  ctr: { ...COUNTER_DEFAULTS, regime: "off", neutral: "long", hardHoldHours: 0 },
+  /**
+   * Counter Trend Bull: Counter Trend плюс сито режиму, більше нічого. На тій самій геометрії воно
+   * міняє −25.4% капіталу на рік на +13.4% і єдине з усього перебраного тримає знак на обох половинах
+   * вибірки (навчання +12.5%, тест +15.5%). neutral = long для одностороннього бота те саме, що both:
+   * шорти однаково відсікає sides.
+   */
+  ctb: { ...COUNTER_DEFAULTS, regime: "market", neutral: "long", hardHoldHours: 0 },
   cts: { ...COUNTER_DEFAULTS, sides: "short", regime: "market", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
   ctd: { ...COUNTER_DEFAULTS, sides: "both", regime: "market", neutral: "long", hardHoldHours: 0 },
 };

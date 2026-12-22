@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AI_BOT, isCounterBot, type BotId, type BotInfo, type BotMode, type TubeConfig } from "../shared/bots";
+import { AI_BOT, isCounterBot, type BotId, type BotInfo, type BotMode, type CounterBotId, type TubeConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
@@ -428,7 +428,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
  * Розділ «Боти» — головний екран: список ботів, а вибраний бот відкривається окремою сторінкою.
  * Першим іде асистент (огляд ринку, ідея скану й сигнали), далі паперові боти — вони лише для крипто.
  */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "cts", "ctd", "evt"];
+const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "ctb", "cts", "ctd", "evt"];
 
 export function Bots({
   openId,
@@ -877,7 +877,7 @@ function Cycles({ cycles, mode }: { cycles: Cycle[]; mode: BotMode }) {
 }
 
 /** Сторінка бота: що він робить зараз, як торгував, бектест і кожна угода. */
-function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | "ctr" | "cts" | "ctd">; onBack: () => void }) {
+function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | CounterBotId>; onBack: () => void }) {
   const [period, setPeriod] = useState<Period>("all");
   const [data, setData] = useState<BotPage | null>(null);
   const [error, setError] = useState<string | null>(null);

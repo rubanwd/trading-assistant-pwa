@@ -195,9 +195,9 @@ async function main() {
     period("full", "Увесь період", `${from} — ${to}`, hours),
     period("train", "До тесту", `${from} — ${shiftMonth(testFrom, -1)}`, train),
     period("test", "Тест", `${testFrom} — ${to}`, test),
-    // Сито режиму — головна зміна в усіх трьох ботів, тож його ціна рахується окремо.
-    period("noregime", "Без сита режиму", "regime = off, решта як є", hours, { cfg: { ...cfg, regime: "off" } }),
-    ...(bot === "ctr"
+    // Сито режиму — головна зміна молодших ботів, тож його ціна рахується окремо (у ctr його немає).
+    ...(cfg.regime === "off" ? [] : [period("noregime", "Без сита режиму", "regime = off, решта як є", hours, { cfg: { ...cfg, regime: "off" } })]),
+    ...(cfg.sides === "long"
       ? [
           period("old", "Перші правила", "обидва боки, вихід через 4 год, без сита", hours, { cfg: { ...cfg, sides: "both", maxHoldHours: 4, regime: "off" } }),
           period("both", "Обидва боки", `вихід через ${cfg.maxHoldHours} год`, hours, { cfg: { ...cfg, sides: "both" } }),
