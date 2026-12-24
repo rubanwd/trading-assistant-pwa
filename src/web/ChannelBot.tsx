@@ -7,17 +7,24 @@ import { EquityCurve } from "./Stats";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
 import { LiveDot, Pill, PriceChart, Ring, Segmented, Skeleton, Stat, useCandles } from "./viz";
 
-/** Сторінка бота Channel 20/10: денний пробій каналу BTC, одна позиція, стоп підтягується щодня, без тейка. */
+/**
+ * Сторінка ботів родини Channel: денний пробій каналу (Channel 20/10 на BTC, Channel Multi на кількох монетах).
+ * Стоп підтягується щодня, тейка немає; з пірамідингом у монеті може бути кілька позицій.
+ */
 
-type Action = "placed" | "ignored" | "expired" | "disabled" | "none";
+type Action = "placed" | "ignored" | "expired" | "disabled" | "none" | "no_slot";
 interface Levels { upper: number; lower: number; longStop: number | null; shortStop: number | null }
 interface SignalInfo { day: string; side: Side | null; close: number; upper: number; lower: number; action: Action; note: string | null }
-interface Detail {
+interface PositionInfo { id: number; side: Side; status: "pending" | "open"; entry: number; stop: number; initialStop: number; filledAt: string | null; r: number | null }
+interface CoinState {
   symbol: string;
   price: number | null;
   levels: Levels | null;
   signal: SignalInfo | null;
-  position: { id: number; side: Side; status: "pending" | "open"; entry: number; stop: number; initialStop: number; filledAt: string | null; r: number | null } | null;
+  positions: PositionInfo[];
+}
+interface Detail {
+  coins: CoinState[];
   note: string | null;
   errors: string[];
 }
@@ -47,7 +54,7 @@ interface Order {
   fee_r: number | null;
 }
 interface Trade extends Order { outcome: Outcome; net_r: number | null }
-interface Cycle { at: string; status: string; error: string | null; placed: number; open: number; note: string | null; signal: SignalInfo | null; trailed: { day: string; stop: number }[]; errors: string[] }
+interface Cycle { at: string; status: string; error: string | null; placed: number; open: number; note: string | null; coins: CoinState[]; trailed: { symbol: string; day: string; stop: number }[]; errors: string[] }
 interface Page {
   bot: BotInfo;
   enabled: boolean;
@@ -63,7 +70,8 @@ interface Page {
 
 const ACTION: Record<Action, string> = {
   placed: "вхід за ринком",
-  ignored: "проігноровано: позиція вже відкрита",
+  ignored: "проігноровано: у монеті вже стеля позицій",
+  no_slot: "пропущено: усі місця бота зайняті",
   expired: "прострочено",
   disabled: "бот вимкнено",
   none: "пробою немає",
@@ -83,6 +91,7 @@ function untilClose(now = Date.now()): string {
 function Header({ d }: { d: Page }) {
   const cfg = d.config;
   const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
+  const list = cfg.symbols.map(coin);
   return (
     <section style={card} className="rise">
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -96,57 +105,84 @@ function Header({ d }: { d: Page }) {
       {!d.last && <p style={dim}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</p>}
       {stale && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Остання година бота понад 2 години тому: цикл, схоже, не запускався.</p>}
       <p style={{ ...dim, fontSize: 12 }}>
-        {coin(cfg.symbol)} · свічки 1d UTC · вхід: закриття доби за каналом {cfg.entryDays} діб · стоп: канал {cfg.exitDays} діб, лише в бік зменшення ризику · без тейка · одна позиція · вікно входу {cfg.entryWindowHours} год ·
+        {list.length === 1 ? list[0] : `${list.length} монет: ${list.join(", ")}`} · свічки 1d UTC · вхід: закриття доби за каналом {cfg.entryDays} діб · стоп: канал {cfg.exitDays} діб, лише в бік
+        зменшення ризику · без тейка · {cfg.maxUnits === 1 ? "одна позиція на монету" : `до ${cfg.maxUnits} позицій на монету`}, разом до {cfg.maxPositions} · вікно входу {cfg.entryWindowHours} год ·
         ризик {d.riskPct}% на угоду
       </p>
+      {cfg.maxUnits > 1 && (
+        <p style={{ ...dim, fontSize: 11 }}>
+          Пірамідинг: кожен наступний пробій того самого тренду додає позицію зі своїм входом, стопом і своїм R. Стопи стоять близько один до одного, тож спрацьовують разом — ризик
+          множиться на кількість позицій (до {(cfg.maxPositions * d.riskPct).toFixed(1)}% депозиту одночасно).
+        </p>
+      )}
     </section>
   );
 }
 
-/** Зараз: позиція або межі каналу, з якими порівнюватиметься наступне закриття доби. */
-function Now({ d }: { d: Page }) {
-  const symbol = d.config.symbol;
+/** Одна монета: позиції або межі каналу, з якими порівнюватиметься наступне закриття доби. */
+function CoinCard({ d, state, orders }: { d: Page; state: CoinState; orders: (Order & { body: Body })[] }) {
+  const symbol = state.symbol;
   const live = useLivePrice(symbol);
   const { candles } = useCandles(symbol, "1d", 60);
-  const det = d.last?.detail ?? null;
-  const pos = d.active[0] ?? null;
-  const price = live ?? det?.price ?? null;
-  const lv = det?.levels ?? null;
-  const stop = pos ? (pos.trail_stop ?? pos.stop) : null;
+  const price = live ?? state.price ?? null;
+  const lv = state.levels;
   const levels: { price: number; color: string; label: string }[] = [];
-  if (pos && stop !== null) {
-    if (pos.status === "open") levels.push({ price: pos.entry, color: c.blue, label: `вхід ${fmtPrice(pos.entry)}` });
-    levels.push({ price: stop, color: c.down, label: `стоп ${fmtPrice(stop)}` });
-  } else if (lv) {
+  for (const [i, o] of orders.entries()) {
+    const stop = o.trail_stop ?? o.stop;
+    if (o.status === "open") levels.push({ price: o.entry, color: c.blue, label: `вхід ${i + 1} ${fmtPrice(o.entry)}` });
+    levels.push({ price: stop, color: c.down, label: `стоп ${orders.length > 1 ? i + 1 : ""} ${fmtPrice(stop)}`.replace("  ", " ") });
+  }
+  if (!orders.length && lv) {
     levels.push({ price: lv.upper, color: c.up, label: `лонг вище ${fmtPrice(lv.upper)}` }, { price: lv.lower, color: c.down, label: `шорт нижче ${fmtPrice(lv.lower)}` });
   }
-  const risk = pos ? Math.abs(pos.entry - pos.stop) : 0;
-  const r = pos?.status === "open" && price !== null && risk > 0 ? ((price - pos.entry) / risk) * (pos.side === "long" ? 1 : -1) : null;
-  const locked = pos?.status === "open" && stop !== null && risk > 0 ? ((stop - pos.entry) / risk) * (pos.side === "long" ? 1 : -1) : null;
-  const size = pos && d.depositUsd ? positionSize(d.depositUsd, d.riskPct, pos.entry, pos.stop) : null;
+  const openR = orders.reduce((sum, o) => {
+    const risk = Math.abs(o.entry - o.stop);
+    return o.status === "open" && price !== null && risk > 0 ? sum + ((price - o.entry) / risk) * (o.side === "long" ? 1 : -1) : sum;
+  }, 0);
+  const anyOpen = orders.some((o) => o.status === "open");
   return (
-    <section style={{ ...card, gap: 12 }} className="rise">
-      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
-        <h2 style={h2}>Зараз</h2>
-        <span style={{ fontSize: 12, color: c.dim, marginLeft: "auto" }}>закриття доби {untilClose()}</span>
-      </div>
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <span style={{ fontSize: 22, fontWeight: 800 }}>{coin(symbol)}</span>
-        {pos && (
-          <Pill color={SIDE[pos.side].color}>
-            {SIDE[pos.side].icon} {SIDE[pos.side].text} · {pos.status === "open" ? "позиція" : "вхід за ринком"}
+    <div style={{ display: "flex", flexDirection: "column", gap: 10, paddingTop: 10, borderTop: `1px solid ${c.line}` }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 18, fontWeight: 800 }}>{coin(symbol)}</span>
+        {orders.map((o) => (
+          <Pill key={o.id} color={SIDE[o.side].color}>
+            {SIDE[o.side].icon} {SIDE[o.side].text} · {o.status === "open" ? "позиція" : "вхід за ринком"}
           </Pill>
-        )}
+        ))}
         <span style={{ ...num, marginLeft: "auto", fontSize: 16, fontWeight: 600 }}>{price === null ? "—" : fmtPrice(price)}</span>
         {live !== null && <LiveDot />}
       </div>
-      {candles?.length ? <PriceChart candles={candles} live={live} height={180} levels={levels} /> : <Skeleton height={200} />}
-      {pos ? (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-          <Stat label="Зараз" value={r === null ? "—" : `${signed(r)}R`} color={r === null ? undefined : tone(r)} sub={pos.filled_at ? `з ${day(pos.filled_at)}` : "чекає входу"} />
-          <Stat label="Стоп" value={stop === null ? "—" : fmtPrice(stop)} color={c.down} sub={locked === null ? undefined : `гарантує ${signed(locked)}R`} />
-          <Stat label="Вхід" value={fmtPrice(pos.entry)} sub={size ? `розмір $${Math.round(size.notionalUsd).toLocaleString("uk-UA")}` : pos.status === "open" ? `${days(pos.filled_at!, null).toFixed(0)} дн` : "за ринком"} />
-        </div>
+      {candles?.length ? <PriceChart candles={candles} live={live} height={150} levels={levels} /> : <Skeleton height={160} />}
+      {orders.length ? (
+        <>
+          {anyOpen && orders.length > 1 && (
+            <p style={{ ...num, fontSize: 13 }}>
+              Разом <span style={{ color: tone(openR), fontWeight: 700 }}>{signed(openR)}R</span> у {orders.length} позиціях
+            </p>
+          )}
+          {orders.map((o, i) => {
+            const stop = o.trail_stop ?? o.stop;
+            const risk = Math.abs(o.entry - o.stop);
+            const r = o.status === "open" && price !== null && risk > 0 ? ((price - o.entry) / risk) * (o.side === "long" ? 1 : -1) : null;
+            const locked = o.status === "open" && risk > 0 ? ((stop - o.entry) / risk) * (o.side === "long" ? 1 : -1) : null;
+            const size = d.depositUsd ? positionSize(d.depositUsd, d.riskPct, o.entry, o.stop) : null;
+            return (
+              <div key={o.id} style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
+                <Stat
+                  label={orders.length > 1 ? `Позиція ${i + 1}` : "Зараз"}
+                  value={r === null ? "—" : `${signed(r)}R`}
+                  color={r === null ? undefined : tone(r)}
+                  sub={o.filled_at ? `з ${day(o.filled_at)}` : "чекає входу"}
+                />
+                <Stat label="Стоп" value={fmtPrice(stop)} color={c.down} sub={locked === null ? undefined : `гарантує ${signed(locked)}R`} />
+                <Stat label="Вхід" value={fmtPrice(o.entry)} sub={size ? `розмір $${Math.round(size.notionalUsd).toLocaleString("uk-UA")}` : o.status === "open" ? `${days(o.filled_at!, null).toFixed(0)} дн` : "за ринком"} />
+              </div>
+            );
+          })}
+          {orders.some((o) => o.body.trailed.length > 0) && (
+            <p style={{ ...dim, fontSize: 12 }}>Стоп підтягується після кожного закриття доби й діє з наступної доби.</p>
+          )}
+        </>
       ) : lv && price !== null ? (
         <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
           <span style={{ ...num, fontSize: 13 }}>
@@ -159,11 +195,42 @@ function Now({ d }: { d: Page }) {
       ) : (
         <p style={dim}>Межі каналу з'являться після першої години бота.</p>
       )}
-      {pos && pos.body.trailed.length > 0 && (
-        <p style={{ ...dim, fontSize: 12 }}>
-          Стоп підтягнуто {pos.body.trailed.length} раз: {fmtPrice(pos.stop)} → {fmtPrice(stop!)}. Новий рівень діє з наступної доби після закриття.
-        </p>
+    </div>
+  );
+}
+
+/** Зараз: по монеті на картку, з позиціями або межами каналу. У багатомонетних ботів монета вибирається перемикачем. */
+function Now({ d }: { d: Page }) {
+  const coins = d.last?.detail.coins?.length ? d.last.detail.coins : d.config.symbols.map((symbol) => ({ symbol, price: null, levels: null, signal: null, positions: [] }));
+  const withPos = coins.filter((x) => d.active.some((o) => o.symbol === x.symbol));
+  const [pick, setPick] = useState<string>(withPos[0]?.symbol ?? coins[0]?.symbol ?? "");
+  const many = coins.length > 1;
+  const shown = many ? coins.filter((x) => x.symbol === pick) : coins;
+  const taken = d.active.length;
+  return (
+    <section style={{ ...card, gap: 12 }} className="rise">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8, flexWrap: "wrap" }}>
+        <h2 style={h2}>Зараз</h2>
+        {many && (
+          <span style={{ fontSize: 12, color: c.dim }}>
+            {taken} з {d.config.maxPositions} місць зайнято
+          </span>
+        )}
+        <span style={{ fontSize: 12, color: c.dim, marginLeft: "auto" }}>закриття доби {untilClose()}</span>
+      </div>
+      {many && (
+        <Segmented
+          options={coins.map((x): [string, string] => {
+            const n = d.active.filter((o) => o.symbol === x.symbol).length;
+            return [x.symbol, `${coin(x.symbol)}${n ? ` ·${n}` : ""}`];
+          })}
+          value={pick}
+          onChange={setPick}
+        />
       )}
+      {shown.map((x) => (
+        <CoinCard key={x.symbol} d={d} state={x} orders={d.active.filter((o) => o.symbol === x.symbol)} />
+      ))}
       <p style={{ ...dim, fontSize: 11 }}>
         Межі — найбільший High і найменший Low останніх {d.config.entryDays} діб; сигнал дає лише закриття доби за ними, не дотик. Виконання паперове: вхід за першою ціною 15m після
         закриття доби, стоп за свічками 15m Bybit.
@@ -203,7 +270,36 @@ function SummaryCard({ d }: { d: Page }) {
   );
 }
 
-function TradeRow({ t, id }: { t: Trade; id: BotId }) {
+/** Підсумок по монетах: у багатомонетних ботів видно, чи тримається результат на одній монеті. */
+function ByCoin({ trades }: { trades: Trade[] }) {
+  const rows = [...new Set(trades.map((t) => t.symbol))]
+    .map((symbol) => {
+      const own = trades.filter((t) => t.symbol === symbol && t.net_r !== null);
+      const total = own.reduce((s, t) => s + t.net_r!, 0);
+      return { symbol, closed: own.length, total, avg: own.length ? total / own.length : null, wins: own.filter((t) => t.net_r! > 0).length };
+    })
+    .filter((x) => x.closed > 0)
+    .sort((a, b) => b.total - a.total);
+  if (rows.length < 2) return null;
+  return (
+    <section style={card}>
+      <h2 style={h2}>По монетах</h2>
+      {rows.map((x) => (
+        <div key={x.symbol} style={{ display: "flex", alignItems: "baseline", gap: 8, padding: "6px 0", borderTop: `1px solid ${c.line}`, fontSize: 13 }}>
+          <span style={{ fontWeight: 700, minWidth: 56 }}>{coin(x.symbol)}</span>
+          <span style={{ ...num, color: c.dim, fontSize: 12 }}>
+            {x.closed} угод · у плюсі {pct(x.closed ? x.wins / x.closed : null)}
+          </span>
+          <span style={{ ...num, marginLeft: "auto", color: c.dim, fontSize: 12 }}>{x.avg === null ? "" : `${signed(x.avg, 3)}R на угоду`}</span>
+          <span style={{ ...num, fontWeight: 700, color: tone(x.total), minWidth: 60, textAlign: "right" }}>{signed(x.total)}R</span>
+        </div>
+      ))}
+      <p style={{ ...dim, fontSize: 11 }}>У бектесті підсумок часто тримався на одній-двох монетах. Якщо так само вийде й тут, ширина списку переваги не дає.</p>
+    </section>
+  );
+}
+
+function TradeRow({ t, id, many }: { t: Trade; id: BotId; many: boolean }) {
   const [open, setOpen] = useState(false);
   const [detail, setDetail] = useState<(Order & { body: Body }) | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -224,6 +320,7 @@ function TradeRow({ t, id }: { t: Trade; id: BotId }) {
       >
         <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
           <span style={{ ...num, fontSize: 12, color: c.dim, flex: "none" }}>{day(t.filled_at ?? t.created_at)}</span>
+          {many && <span style={{ fontWeight: 700, fontSize: 13, flex: "none" }}>{coin(t.symbol)}</span>}
           <span style={{ color: side.color, fontSize: 14, fontWeight: 700, whiteSpace: "nowrap" }}>
             {side.icon} {side.text}
           </span>
@@ -270,14 +367,14 @@ function TradeRow({ t, id }: { t: Trade; id: BotId }) {
   );
 }
 
-function Trades({ trades, id }: { trades: Trade[]; id: BotId }) {
+function Trades({ trades, id, many }: { trades: Trade[]; id: BotId; many: boolean }) {
   const [limit, setLimit] = useState(30);
   return (
     <section style={card}>
       <h2 style={h2}>Угоди</h2>
-      {!trades.length && <p style={dim}>За цей період угод не було: бот входить лише після закриття доби за межею каналу, у середньому раз на місяць.</p>}
+      {!trades.length && <p style={dim}>За цей період угод не було: бот входить лише після закриття доби за межею каналу, у середньому раз на місяць на монету.</p>}
       {trades.slice(0, limit).map((t) => (
-        <TradeRow key={t.id} t={t} id={id} />
+        <TradeRow key={t.id} t={t} id={id} many={many} />
       ))}
       {trades.length > limit && (
         <button type="button" className="press" onClick={() => setLimit(limit + 30)} style={secondary}>
@@ -288,10 +385,12 @@ function Trades({ trades, id }: { trades: Trade[]; id: BotId }) {
   );
 }
 
-/** Журнал: денні сигнали, перерахунки стопа й збої. Порожні години не показуються. */
+/** Журнал: денні сигнали всіх монет, перерахунки стопа й збої. Порожні години не показуються. */
 function Journal({ cycles }: { cycles: Cycle[] }) {
   const [open, setOpen] = useState(false);
-  const rows = cycles.filter((x) => x.signal || x.trailed.length || x.note || x.error || x.errors.length);
+  const rows = cycles
+    .map((x) => ({ ...x, signals: (x.coins ?? []).filter((co) => co.signal) }))
+    .filter((x) => x.signals.length || x.trailed.length || x.note || x.error || x.errors.length);
   if (!rows.length) return null;
   return (
     <section style={card}>
@@ -305,21 +404,23 @@ function Journal({ cycles }: { cycles: Cycle[] }) {
             <span style={{ ...num, color: c.dim }}>
               {day(x.at)} {time(x.at)}
             </span>
-            {x.signal && (
-              <span>
-                <span style={label}>Доба {x.signal.day}</span>{" "}
-                {x.signal.side ? (
-                  <span style={{ color: SIDE[x.signal.side].color, fontWeight: 600 }}>
-                    {SIDE[x.signal.side].icon} {SIDE[x.signal.side].text}
+            {x.signals.map((co) => (
+              <span key={co.symbol}>
+                <span style={label}>
+                  {coin(co.symbol)} · доба {co.signal!.day}
+                </span>{" "}
+                {co.signal!.side ? (
+                  <span style={{ color: SIDE[co.signal!.side].color, fontWeight: 600 }}>
+                    {SIDE[co.signal!.side].icon} {SIDE[co.signal!.side].text}
                   </span>
                 ) : null}{" "}
-                закриття {fmtPrice(x.signal.close)}, канал {fmtPrice(x.signal.lower)} … {fmtPrice(x.signal.upper)} · {ACTION[x.signal.action]}
-                {x.signal.note ? ` (${x.signal.note})` : ""}
+                закриття {fmtPrice(co.signal!.close)}, канал {fmtPrice(co.signal!.lower)} … {fmtPrice(co.signal!.upper)} · {ACTION[co.signal!.action]}
+                {co.signal!.note ? ` (${co.signal!.note})` : ""}
               </span>
-            )}
-            {x.trailed.map((t) => (
-              <span key={t.day} style={{ color: c.dim }}>
-                стоп після закриття {t.day}: {fmtPrice(t.stop)}
+            ))}
+            {x.trailed.map((t, i) => (
+              <span key={`${t.symbol ?? ""}${t.day}${i}`} style={{ color: c.dim }}>
+                {t.symbol ? `${coin(t.symbol)}: ` : ""}стоп після закриття {t.day}: {fmtPrice(t.stop)}
               </span>
             ))}
             {(x.note || x.error) && <span style={{ color: c.orange }}>{x.note ?? x.error}</span>}
@@ -351,6 +452,7 @@ export function ChannelView({ id, onBack }: { id: Exclude<BotId, "carry" | "tren
     .filter((t) => t.net_r !== null)
     .map((t) => ({ r: t.net_r!, at: t.resolved_at ?? t.created_at, symbol: t.symbol }))
     .sort((a, b) => a.at.localeCompare(b.at));
+  const many = (data?.config.symbols.length ?? 1) > 1;
   return (
     <>
       <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
@@ -369,9 +471,10 @@ export function ChannelView({ id, onBack }: { id: Exclude<BotId, "carry" | "tren
           <Now d={data} />
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <SummaryCard d={data} />
+          {many && <ByCoin trades={data.trades} />}
           <EquityCurve trades={curve} title="Крива результату бота" />
           <Backtest id={id} mode="channel" />
-          <Trades trades={data.trades} id={id} />
+          <Trades trades={data.trades} id={id} many={many} />
           <Journal cycles={data.cycles} />
           <p style={{ ...dim, fontSize: 11 }}>
             Паперова торгівля: ордери на біржу не йдуть, торгових ключів немає. Вхід і вихід за ринком (taker), R — після комісій і фандингу за історичними ставками Bybit.

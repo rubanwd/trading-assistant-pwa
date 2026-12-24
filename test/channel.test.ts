@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { simulateChannel } from "../src/backtest/channel";
-import { CHANNEL_DEFAULTS, channelConfig, isTubeBot } from "../src/shared/bots";
+import { CHANNEL_BOT_IDS, CHANNEL_DEFAULTS, CHANNEL_MULTI_10, CHANNEL_MULTI_5, channelCfg, isChannelBot, isTubeBot } from "../src/shared/bots";
 import { validateSettings } from "../src/shared/settings";
 import {
   advanceChannel,
   candleExit,
+  channelAdmit,
   channelFeeR,
   channelFunding,
   channelR,
@@ -163,12 +164,67 @@ describe("Channel 20/10: бектест", () => {
   });
 });
 
+describe("Channel: чи брати сигнал", () => {
+  const cfg = { maxUnits: 3, maxPositions: 5, entryWindowHours: 2 };
+  const admit = (over: Partial<Parameters<typeof channelAdmit>[0]>) => channelAdmit({ enabled: true, units: 0, open: 0, cfg, sinceClose: 0, ...over });
+
+  it("вільна монета й вільне місце — вхід", () => {
+    expect(admit({})).toEqual({ action: "placed", note: null });
+    // Друга позиція в монеті — це пірамідинг, у примітці видно, котра вона.
+    expect(admit({ units: 1, open: 1 })).toEqual({ action: "placed", note: "позиція 2 з 3 у цій монеті" });
+  });
+
+  it("стеля монети й стеля бота — різні причини", () => {
+    expect(admit({ units: 3, open: 3 }).action).toBe("ignored");
+    expect(admit({ units: 0, open: 5 }).action).toBe("no_slot");
+    // Стеля монети перевіряється першою: коли зайнято і те, і те, причина конкретніша.
+    expect(admit({ units: 3, open: 5 }).action).toBe("ignored");
+  });
+
+  it("з однією позицією на монету поводиться як бот до пірамідингу", () => {
+    const one = { maxUnits: 1, maxPositions: 1, entryWindowHours: 2 };
+    expect(channelAdmit({ enabled: true, units: 0, open: 0, cfg: one, sinceClose: 0 })).toEqual({ action: "placed", note: null });
+    expect(channelAdmit({ enabled: true, units: 1, open: 1, cfg: one, sinceClose: 0 })).toEqual({ action: "ignored", note: "на закритті доби була відкрита позиція" });
+  });
+
+  it("вимкнений бот і прострочений цикл нових входів не дають", () => {
+    expect(admit({ enabled: false }).action).toBe("disabled");
+    expect(admit({ sinceClose: 2 * 3_600_000 }).action).toBe("placed");
+    expect(admit({ sinceClose: 2 * 3_600_000 + 1 }).action).toBe("expired");
+    // Вимкнення важливіше за все: відкриті позиції бот веде, але нових не відкриває.
+    expect(admit({ enabled: false, units: 9, open: 9, sinceClose: 1e9 }).action).toBe("disabled");
+  });
+});
+
 describe("Channel 20/10: налаштування", () => {
   it("стартові значення й перевірка", () => {
-    expect(channelConfig({})).toEqual(CHANNEL_DEFAULTS);
-    expect(channelConfig({ chn_entry_days: 55, chn_exit_days: 2.5, chn_symbol: "ETHUSDT" })).toMatchObject({ entryDays: 55, exitDays: 10, symbol: "ETHUSDT" });
+    expect(channelCfg("c2010", {})).toEqual(CHANNEL_DEFAULTS.c2010);
+    expect(channelCfg("c2010", { chn_entry_days: 55, chn_exit_days: 2.5, chn_symbols: ["ethusdt"] })).toMatchObject({ entryDays: 55, exitDays: 10, symbols: ["ETHUSDT"] });
     expect(isTubeBot("c2010")).toBe(false);
-    expect(validateSettings({ chn_entry_days: 20, chn_enabled: "off", chn_symbol: "btcusdt" })).toEqual({ values: { chn_entry_days: 20, chn_enabled: "off", chn_symbol: "BTCUSDT" }, errors: {} });
+    expect(isChannelBot("c2010")).toBe(true);
+    expect(validateSettings({ chn_entry_days: 20, chn_enabled: "off", chn_symbols: ["btcusdt"] })).toEqual({ values: { chn_entry_days: 20, chn_enabled: "off", chn_symbols: ["BTCUSDT"] }, errors: {} });
     expect(Object.keys(validateSettings({ chn_exit_days: 1 }).errors)).toEqual(["chn_exit_days"]);
+  });
+
+  it("пірамідинг: стартово 3 позиції на BTC, місць не менше, ніж позицій у монеті", () => {
+    expect(channelCfg("c2010", {})).toMatchObject({ maxUnits: 3, maxPositions: 3 });
+    // Стеля бота не може бути нижчою за стелю монети: інакше друга позиція ніколи не відкриється.
+    expect(channelCfg("c2010", { chn_max_units: 4, chn_max_positions: 1 })).toMatchObject({ maxUnits: 4, maxPositions: 4 });
+    expect(Object.keys(validateSettings({ chn_max_units: 9 }).errors)).toEqual(["chn_max_units"]);
+  });
+
+  it("Channel Multi: списки не перетинаються, у кожного бота власні ключі", () => {
+    expect(CHANNEL_BOT_IDS).toEqual(["c2010", "cm5", "cm10"]);
+    expect(CHANNEL_MULTI_5).toHaveLength(5);
+    expect(CHANNEL_MULTI_10).toHaveLength(10);
+    expect(CHANNEL_MULTI_5.filter((s) => CHANNEL_MULTI_10.includes(s))).toEqual([]);
+    expect(channelCfg("cm5", {})).toMatchObject({ symbols: CHANNEL_MULTI_5, maxUnits: 2, maxPositions: 5 });
+    expect(channelCfg("cm10", {})).toMatchObject({ symbols: CHANNEL_MULTI_10, maxUnits: 2, maxPositions: 10 });
+    // Ключі різні, тож налаштування одного бота не зачіпають іншого.
+    expect(channelCfg("cm5", { cm10_max_units: 5, cm5_max_units: 1 })).toMatchObject({ maxUnits: 1 });
+    expect(channelCfg("cm10", { cm10_max_units: 5, cm5_max_units: 1 })).toMatchObject({ maxUnits: 5 });
+    // Непридатні символи відкидаються, а порожній список лишає стартовий.
+    expect(channelCfg("cm5", { cm5_symbols: ["solusdt", "bad", 7] })).toMatchObject({ symbols: ["SOLUSDT"] });
+    expect(channelCfg("cm5", { cm5_symbols: [] })).toMatchObject({ symbols: CHANNEL_MULTI_5 });
   });
 });

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import type { ChannelCycleDetail, CounterCycleDetail, EventCycleDetail, ReportBody, SpikeCycleDetail, TubeCycleDetail } from "./engine";
+import { channelCoins, type ChannelCycleDetail, type CounterCycleDetail, type EventCycleDetail, type ReportBody, type SpikeCycleDetail, type TubeCycleDetail } from "./engine";
 import { checkAccess } from "./access";
 import { engineStub, type Env } from "./env";
 /**
@@ -27,8 +27,10 @@ import {
   BOTS,
   CARRY_KEYS,
   carryConfig,
-  CHANNEL_KEYS,
-  channelConfig,
+  channelCfg,
+  channelKeys,
+  isChannelBot,
+  type TubeBotId,
   COUNTER_KEYS,
   counterConfig,
   EVENT_KEYS,
@@ -1224,10 +1226,10 @@ app.get("/api/bots/:id", async (c) => {
   if (id === "spk") return c.json(await spikePage(db, days));
   if (id === "trend") return c.json(await trendPage(db, days));
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
-  const channel = id === "c2010";
+  const channel = isChannelBot(id);
   const profile = id === "vp";
   const keys = [
-    ...Object.values(channel ? CHANNEL_KEYS : profile ? PROFILE_KEYS : botKeys(id)),
+    ...Object.values(isChannelBot(id) ? channelKeys(id) : profile ? PROFILE_KEYS : botKeys(id as TubeBotId)),
     botEnabledKey(id),
     "risk_per_trade_pct",
     "deposit_usd",
@@ -1236,7 +1238,7 @@ app.get("/api/bots/:id", async (c) => {
   ];
   const [rows, cycles, values, active] = await Promise.all([
     db.prepare(BOT_ORDERS).bind(id, since, 50000).all<TubeRecord>(),
-    // Channel 20/10 торгує раз на кілька днів: журнал довший, щоб у ньому були денні сигнали.
+    // Боти каналу торгують раз на кілька днів: журнал довший, щоб у ньому були денні сигнали.
     botCycles(db, id, channel ? 72 : 24),
     settingValues(db, keys),
     db.prepare("SELECT * FROM bot_orders WHERE bot = ? AND status IN ('pending', 'open') ORDER BY rank, symbol, side").bind(id).all<TubeRecord & { body: string }>(),
@@ -1245,14 +1247,14 @@ app.get("/api/bots/:id", async (c) => {
   return c.json({
     bot: BOTS.find((b) => b.id === id),
     enabled: values[botEnabledKey(id)] !== "off",
-    config: channel ? channelConfig(values) : profile ? profileConfig(values) : tubeConfig(values, id),
+    config: isChannelBot(id) ? channelCfg(id, values) : profile ? profileConfig(values) : tubeConfig(values, id as TubeBotId),
     riskPct: typeof values.risk_per_trade_pct === "number" ? values.risk_per_trade_pct : 0.5,
     depositUsd: typeof values.deposit_usd === "number" ? values.deposit_usd : null,
     from: since || null,
     last: cycles[0] ?? null,
     cycles: cycles.map((x) => ({
       at: x.at, status: x.status, error: x.error, bias: x.detail.bias, chosen: x.detail.chosen, placed: x.detail.placed, resolved: x.detail.resolved, open: x.detail.open, note: x.detail.note,
-      ...(channel ? { signal: x.detail.signal ?? null, trailed: x.detail.trailed ?? [], errors: x.detail.errors ?? [] } : {}),
+      ...(channel ? { coins: channelCoins(x.detail), trailed: x.detail.trailed ?? [], errors: x.detail.errors ?? [] } : {}),
     })),
     active: active.results.map((r) => ({ ...r, body: JSON.parse(r.body) })),
     summary: tubeSummarize(rows.results),
