@@ -21,12 +21,12 @@ const HELP = `Бектест Channel 20/10: денний пробій канал
 
   npm run backtest:channel -- [параметри]
 
-  --symbol S         контракт (${CHANNEL_DEFAULTS.symbol})
+  --symbol S         контракт (${CHANNEL_DEFAULTS.c2010.symbols[0]})
   --from YYYY-MM     перший місяць сигналів (2020-01; попередні свічки — розігрів каналів)
   --to YYYY-MM       останній місяць (попередній повний місяць)
   --test-from YYYY-MM початок тестового періоду (останні 12 повних місяців); параметри за ним не підбираються
-  --entry N          канал входу, діб (${CHANNEL_DEFAULTS.entryDays})
-  --exit N           канал стопа, діб (${CHANNEL_DEFAULTS.exitDays})
+  --entry N          канал входу, діб (${CHANNEL_DEFAULTS.c2010.entryDays})
+  --exit N           канал стопа, діб (${CHANNEL_DEFAULTS.c2010.exitDays})
   --taker N          комісія taker, % за сторону (0.055, Bybit)
   --slippage N       несприятливе проковзування, % за сторону (0.05; окремо показується подвійне)
   --out DIR          куди писати звіт (.backtest/out/channel_<from>_<to>)
@@ -49,12 +49,12 @@ async function main() {
     },
   });
   if (values.help) return console.log(HELP);
-  const symbol = (values.symbol ?? CHANNEL_DEFAULTS.symbol).toUpperCase();
+  const symbol = (values.symbol ?? CHANNEL_DEFAULTS.c2010.symbols[0]!).toUpperCase();
   const to = values.to ?? shiftMonth(new Date().toISOString().slice(0, 7), -1);
   const from = values.from ?? "2020-01";
   const testFrom = values["test-from"] ?? shiftMonth(to, -11);
   if (![from, to, testFrom].every((m) => /^\d{4}-\d{2}$/.test(m)) || from > to || testFrom < from || testFrom > to) throw new Error("--from, --to, --test-from у форматі YYYY-MM, from ≤ test-from ≤ to");
-  const cfg = { entryDays: num(values.entry, CHANNEL_DEFAULTS.entryDays), exitDays: num(values.exit, CHANNEL_DEFAULTS.exitDays) };
+  const cfg = { entryDays: num(values.entry, CHANNEL_DEFAULTS.c2010.entryDays), exitDays: num(values.exit, CHANNEL_DEFAULTS.c2010.exitDays) };
   const fees = { makerPct: 0.02, takerPct: num(values.taker, 0.055) };
   const slippagePct = num(values.slippage, 0.05);
 

@@ -24,7 +24,7 @@ const HELP = `Портфельний бектест Channel 20/10 на кіль�
   --to YYYY-MM        останній місяць
   --test-from YYYY-MM початок тестового періоду (останні 12 повних місяців)
   --max-positions N   стеля одночасних позицій (перебір 1,2,3,4,5,6,8,10 якщо не задано)
-  --entry N / --exit N канал входу / стопа (${CHANNEL_DEFAULTS.entryDays}/${CHANNEL_DEFAULTS.exitDays})
+  --entry N / --exit N канал входу / стопа (${CHANNEL_DEFAULTS.c2010.entryDays}/${CHANNEL_DEFAULTS.c2010.exitDays})
   --sides both|long|short  які пробої брати (both)
   --hourly            перевіряти стоп годинними свічками (повільніше)
   --taker N / --slippage N  комісія і проковзування, % за сторону (0.055 / 0.05)
@@ -49,7 +49,7 @@ async function main() {
   const to = values.to ?? shiftMonth(new Date().toISOString().slice(0, 7), -1);
   const from = values.from ?? "2021-01";
   const testFrom = values["test-from"] ?? shiftMonth(to, -11);
-  const cfg = { entryDays: num(values.entry, CHANNEL_DEFAULTS.entryDays), exitDays: num(values.exit, CHANNEL_DEFAULTS.exitDays) };
+  const cfg = { entryDays: num(values.entry, CHANNEL_DEFAULTS.c2010.entryDays), exitDays: num(values.exit, CHANNEL_DEFAULTS.c2010.exitDays) };
   const fees = { makerPct: 0.02, takerPct: num(values.taker, 0.055) };
   const slippagePct = num(values.slippage, 0.05);
   const sides = (values.sides ?? "both") as "both" | "long" | "short";

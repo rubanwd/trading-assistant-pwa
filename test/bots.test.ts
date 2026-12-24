@@ -379,7 +379,7 @@ describe("налаштування бота", () => {
 
   it("бот має назву", () => {
     expect(BOTS.map((b) => b.name)).toEqual([
-      "High Value Tube", "High Value Breakout", "Channel 20/10", "Funding Carry", "Trend Basket", "Volume Profile",
+      "High Value Tube", "High Value Breakout", "Channel 20/10", "Channel Multi 5", "Channel Multi 10", "Funding Carry", "Trend Basket", "Volume Profile",
       "Counter Trend", "Counter Trend Bull", "Counter Trend Short", "Counter Trend Short Raw", "Counter Trend Dual", "Counter Trend Dual Raw",
       "Event Driven", "Volume Spike",
     ]);

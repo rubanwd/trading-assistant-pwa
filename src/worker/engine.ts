@@ -31,7 +31,8 @@ import {
   botEnabledKey,
   botInfo,
   carryConfig,
-  channelConfig,
+  channelCfg,
+  isChannelBot,
   EVENT_IMPACTS,
   eventConfig,
   isTubeBot,
@@ -44,7 +45,7 @@ import {
   tubeConfig,
   type BotId,
   type BotMode,
-  type ChannelConfig,
+  type ChannelBotId,
   type CounterConfig,
   type EventConfig,
   type ProfileConfig,
@@ -60,11 +61,13 @@ import {
   channelFeeR,
   channelFunding,
   channelR,
+  channelAdmit,
   channelSignal,
   channelStop,
   fillChannel,
   nextLevels,
   openTrack,
+  type ChannelAction,
   type ChannelExit,
   type ChannelFunding,
   type ChannelSignal,
@@ -509,6 +512,9 @@ const feeNum = (v: unknown, fallback: number) => (typeof v === "number" && Numbe
 const botFees = (values: Record<string, unknown>): Fees => ({ makerPct: feeNum(values.fee_maker_pct, 0.02), takerPct: feeNum(values.fee_taker_pct, 0.05) });
 /** Скільки денних свічок бере Channel 20/10: канали й перерахунок стопа за тривалу позицію. */
 const CHANNEL_D1_LIMIT = 120;
+/** Свічки 15m для супроводу: в одномонетного бота з запасом на простій рушія, у багатомонетних коротше — їх беруть на кілька монет. */
+const CHANNEL_M15_LIMIT = 500;
+const CHANNEL_M15_MULTI = 240;
 
 /** Список монет ботів у сховищі рушія. */
 interface BotUniverse {
@@ -735,7 +741,7 @@ export interface ChannelOrderBody {
   v: 1;
   kind: "channel";
   signal: ChannelSignal;
-  cfg: Pick<ChannelConfig, "entryDays" | "exitDays">;
+  cfg: { entryDays: number; exitDays: number };
   /** ATR(14) 1d у % від ціни на свічці сигналу. */
   atrPct: number | null;
   track: ChannelTrack | null;
@@ -746,26 +752,62 @@ export interface ChannelOrderBody {
   skip: "beyond_stop" | "no_price" | null;
 }
 
-export type ChannelAction = "placed" | "ignored" | "expired" | "disabled" | "none";
+/** Позиція (або ордер, що чекає входу) однієї монети в підсумку години. */
+export interface ChannelPositionState {
+  id: number;
+  side: "long" | "short";
+  status: "pending" | "open";
+  entry: number;
+  stop: number;
+  initialStop: number;
+  filledAt: string | null;
+  r: number | null;
+}
 
-/** Підсумок години Channel 20/10 у runs.detail (kind = 'bot'). Поля bias, chosen, placed, open — як у ботів «труби». */
-export interface ChannelCycleDetail {
-  bot: "c2010";
+/** Стан однієї монети бота в підсумку години. */
+export interface ChannelCoinState {
   symbol: string;
   price: number | null;
   /** Межі каналу на наступне денне закриття й стоп, яким був би вхід зараз. */
   levels: ReturnType<typeof nextLevels>;
   /** Сигнал свіжої денної свічки (лише в першу годину нової доби). */
   signal: (Omit<ChannelSignal, "day"> & { day: string; action: ChannelAction; note: string | null }) | null;
-  position: { id: number; side: "long" | "short"; status: "pending" | "open"; entry: number; stop: number; initialStop: number; filledAt: string | null; r: number | null } | null;
+  /** Відкриті позиції монети та ордери, що чекають входу: з пірамідингом їх може бути кілька. */
+  positions: ChannelPositionState[];
+}
+
+/** Підсумок години бота родини Channel у runs.detail (kind = 'bot'). Поля bias, chosen, placed, open — як у ботів «труби». */
+export interface ChannelCycleDetail {
+  bot: ChannelBotId;
+  coins: ChannelCoinState[];
   resolved: { filled: number; stop: number; cancelled: number };
-  trailed: { day: string; stop: number }[];
+  trailed: { symbol: string; day: string; stop: number }[];
   bias: null;
   chosen: string[];
   placed: number;
   open: number;
   note: string | null;
   errors: string[];
+}
+
+/**
+ * Монети в підсумку години бота каналу. Старі рядки `runs` (до Channel Multi) тримали одну монету в полях
+ * symbol / levels / signal / position — їх читаємо як список з одного елемента, щоб журнал лишався читабельним.
+ */
+export function channelCoins(detail: Partial<ChannelCycleDetail> & { symbol?: unknown; price?: unknown; levels?: unknown; position?: unknown; signal?: unknown }): ChannelCoinState[] {
+  if (Array.isArray(detail.coins)) return detail.coins;
+  const symbol = typeof detail.symbol === "string" ? detail.symbol : null;
+  if (!symbol) return [];
+  const position = (detail.position ?? null) as ChannelPositionState | null;
+  return [
+    {
+      symbol,
+      price: (detail.price as number | null | undefined) ?? null,
+      levels: (detail.levels ?? null) as ChannelCoinState["levels"],
+      signal: (detail.signal ?? null) as ChannelCoinState["signal"],
+      positions: position ? [position] : [],
+    },
+  ];
 }
 
 const coin = (symbol: string) => symbol.replace(/USDT$/, "");
@@ -2151,7 +2193,7 @@ export class Engine extends DurableObject<Env> {
     const [, a, b] = step.split(":");
     if (a === "universe") return this.botUniverse(now);
     if (a === "data") return this.botData(Number(b), now);
-    if (a === "c2010" && b === "run") return this.channelRun(now);
+    if (isChannelBot(a) && b === "run") return this.channelRun(a, now);
     if (a === "carry" && b === "run") return this.carryRun(now);
     if (a === "trend" && b === "run") return this.trendRun(now);
     if (a === "vp" && b === "run") return this.profileRun(now);
@@ -3816,55 +3858,98 @@ export class Engine extends DurableObject<Env> {
   }
 
   /**
-   * Година Channel 20/10. Спершу супровід: вхід за першою ціною після постановки (свічки 15m), стоп за свічками 15m,
-   * перерахунок стопа після кожного денного закриття. Потім, у першу годину нової доби UTC, — сигнал на свічці, що закрилась.
+   * Година бота родини Channel (c2010, cm5, cm10). Спершу супровід кожної відкритої позиції: вхід за першою ціною
+   * після постановки (свічки 15m), стоп за свічками 15m, перерахунок стопа після кожного денного закриття.
+   * Потім, у першу годину нової доби UTC, — сигнали на денних свічках, що закрились, по всіх монетах бота.
+   *
+   * Місця розподіляються так: монета не бере нового входу, поки в ній уже `maxUnits` позицій, і бот не бере нового
+   * входу, поки разом відкрито `maxPositions`. Якщо в один день сигналів більше, ніж місць, пріоритет має порядок
+   * монет у налаштуваннях. Зайнятість рахується станом на закриття доби, а не на зараз: позиція, що вийшла вже
+   * після закриття, місце на той момент займала.
+   *
    * Паперова торгівля: на біржу нічого не йде. Фандинг за історичними ставками Bybit рахується на виході.
    */
-  private async channelRun(now: number): Promise<void> {
-    const id = "c2010" as const;
+  private async channelRun(id: ChannelBotId, now: number): Promise<void> {
     const started = Date.now();
     const db = this.env.DB;
     const values = Object.fromEntries(await this.settingsMap());
-    const cfg = channelConfig(values);
+    const cfg = channelCfg(id, values);
     const enabled = values[botEnabledKey(id)] !== "off";
     const fees = botFees(values);
     await this.ctx.storage.put(`bot-last:${id}`, now);
     const errors: string[] = [];
     const iso = (t: number | null) => (t === null ? null : new Date(t).toISOString());
     const detail: ChannelCycleDetail = {
-      bot: id, symbol: cfg.symbol, price: null, levels: null, signal: null, position: null, resolved: { filled: 0, stop: 0, cancelled: 0 }, trailed: [],
-      bias: null, chosen: [cfg.symbol], placed: 0, open: 0, note: null, errors,
+      bot: id, coins: [], resolved: { filled: 0, stop: 0, cancelled: 0 }, trailed: [], bias: null, chosen: cfg.symbols, placed: 0, open: 0, note: null, errors,
     };
     const market = this.botMarket();
-    let daily: Candle[];
-    let m15: Candle[];
-    try {
-      [daily, m15] = await Promise.all([market.candles(cfg.symbol, "1d", CHANNEL_D1_LIMIT), market.candles(cfg.symbol, "15m", 500)]);
-    } catch (e) {
-      // Без свічок стан не змінюємо: наступна година дорахує.
-      detail.note = `немає свічок ${cfg.symbol}: ${String(e)}`.slice(0, 300);
+
+    // 1. Денні свічки всіх монет бота: з них і сигнал, і перерахунок стопа.
+    const daily = new Map<string, Candle[]>();
+    await Promise.all(
+      cfg.symbols.map(async (symbol) => {
+        try {
+          daily.set(symbol, await market.candles(symbol, "1d", CHANNEL_D1_LIMIT));
+        } catch (e) {
+          // Без свічок монети її стан не змінюємо: наступна година дорахує.
+          errors.push(`${symbol}: немає денних свічок: ${String(e)}`.slice(0, 200));
+        }
+      }),
+    );
+    if (!daily.size) {
+      detail.note = `немає денних свічок жодної монети (${cfg.symbols.length})`;
       await this.logRun("bot", started, detail, detail.note, "crypto");
       return;
     }
-    detail.price = m15[m15.length - 1]?.close ?? null;
-    detail.levels = nextLevels(daily, cfg);
-    const t = daily[daily.length - 1];
-    // Без денних свічок сигналу немає; межа «після закриття» тоді — зараз, щоб не тягнути всю історію виходів.
-    const tClose = t ? t.closeTime : now;
+    // Доба в усіх монет одна (UTC), тож межу «після закриття» беремо за найсвіжішою свічкою.
+    const lastDaily = [...daily.values()].map((c) => c[c.length - 1]).filter((c): c is Candle => c !== undefined);
+    const tClose = lastDaily.length ? Math.max(...lastDaily.map((c) => c.closeTime)) : now;
 
-    // 1. Супровід. Разом з активними беремо вихід після закриття доби t: позиція тоді ще була відкрита.
+    // 2. Робочі ордери. Разом з активними беремо виходи після закриття доби t: позиція тоді ще займала місце.
     const rows = await db
       .prepare(
-        "SELECT id, created_at, side, entry, stop, trail_stop, expires_at, status, filled_at, resolved_at, body FROM bot_orders WHERE bot = ? AND (status IN ('pending', 'open') OR (status = 'stop' AND resolved_at > ?)) ORDER BY id",
+        "SELECT id, symbol, created_at, side, entry, stop, trail_stop, expires_at, status, filled_at, resolved_at, body FROM bot_orders WHERE bot = ? AND (status IN ('pending', 'open') OR (status = 'stop' AND resolved_at > ?)) ORDER BY id",
       )
       .bind(id, iso(tClose))
-      .all<{ id: number; created_at: string; side: "long" | "short"; entry: number; stop: number; trail_stop: number | null; expires_at: string; status: string; filled_at: string | null; resolved_at: string | null; body: string }>();
+      .all<{ id: number; symbol: string; created_at: string; side: "long" | "short"; entry: number; stop: number; trail_stop: number | null; expires_at: string; status: string; filled_at: string | null; resolved_at: string | null; body: string }>();
+
+    // 3. Свічки 15m — лише монетам із робочими ордерами: решті вони цієї години не потрібні, а запити й час дорогі.
+    const active = rows.results.filter((r) => r.status === "pending" || r.status === "open");
+    const m15 = new Map<string, Candle[]>();
+    const m15Limit = cfg.symbols.length > 1 ? CHANNEL_M15_MULTI : CHANNEL_M15_LIMIT;
+    await Promise.all(
+      [...new Set(active.map((r) => r.symbol))].map(async (symbol) => {
+        try {
+          m15.set(symbol, await market.candles(symbol, "15m", m15Limit));
+        } catch (e) {
+          errors.push(`${symbol}: немає свічок 15m: ${String(e)}`.slice(0, 200));
+        }
+      }),
+    );
+
+    // 4. Супровід. Кожен ордер веде сам себе: з пірамідингом у монети їх кілька, у кожного свій стоп і свій R.
     const update = db.prepare("UPDATE bot_orders SET status = ?, entry = ?, filled_at = ?, resolved_at = ?, exit_price = ?, result_r = ?, fee_r = ?, trail_stop = ?, body = ? WHERE id = ?");
     const statements: D1PreparedStatement[] = [];
-    let openAtClose = rows.results.some((r) => r.status === "stop");
-    const priceAt = (at: number) => m15.find((c) => c.openTime === at)?.open ?? daily.find((c) => c.openTime <= at && at <= c.closeTime)?.open ?? null;
+    /** Скільки позицій монети було зайнято на закритті доби; ключ — символ. */
+    const held = new Map<string, number>();
+    const take = (symbol: string) => held.set(symbol, (held.get(symbol) ?? 0) + 1);
+    const positions = new Map<string, ChannelPositionState[]>();
     for (const r of rows.results) {
+      const price = m15.get(r.symbol)?.at(-1)?.close ?? daily.get(r.symbol)?.at(-1)?.close ?? null;
+      const dailyOf = daily.get(r.symbol);
+      const m15Of = m15.get(r.symbol) ?? [];
+      // Вихід після закриття доби: місце на момент рішення було зайняте.
+      if (r.status === "stop") {
+        take(r.symbol);
+        continue;
+      }
       if (r.status !== "pending" && r.status !== "open") continue;
+      if (!dailyOf) {
+        // Монета без свічок: стан лишаємо як є, але місце вона займає.
+        take(r.symbol);
+        continue;
+      }
+      const priceAt = (at: number) => m15Of.find((c) => c.openTime === at)?.open ?? dailyOf.find((c) => c.openTime <= at && at <= c.closeTime)?.open ?? null;
       const body = JSON.parse(r.body) as ChannelOrderBody;
       let status: "pending" | "open" | "cancelled" | "stop" = r.status;
       let track = body.track;
@@ -3874,7 +3959,7 @@ export class Engine extends DurableObject<Env> {
       let resultR: number | null = null;
       let feeRValue: number | null = null;
       if (status === "pending") {
-        const f = fillChannel({ side: r.side, stop: r.stop, placedAt: Date.parse(r.created_at), expiresAt: Date.parse(r.expires_at) }, m15, now);
+        const f = fillChannel({ side: r.side, stop: r.stop, placedAt: Date.parse(r.created_at), expiresAt: Date.parse(r.expires_at) }, m15Of, now);
         if (f.status === "cancelled") {
           body.skip = f.reason;
           status = "cancelled";
@@ -3888,15 +3973,15 @@ export class Engine extends DurableObject<Env> {
         }
       }
       if (status === "open" && track && filledAt !== null) {
-        const adv = advanceChannel(track, daily, m15, now, body.cfg.exitDays);
+        const adv = advanceChannel(track, dailyOf, m15Of, now, body.cfg.exitDays);
         let funding: ChannelFunding | null = null;
         if (adv.exit) {
           try {
-            const events = await new BybitLinear(this.http).fundingHistory(cfg.symbol, filledAt, adv.exit.to);
+            const events = await new BybitLinear(this.http).fundingHistory(r.symbol, filledAt, adv.exit.to);
             funding = channelFunding(adv.track, events, filledAt, adv.exit, now, (at) => priceAt(at) ?? adv.track.entry);
           } catch (e) {
             // Без ставок вихід не записуємо: наступна година перевірить ту саму свічку знову.
-            errors.push(`фандинг: ${String(e)}`.slice(0, 200));
+            errors.push(`${r.symbol} фандинг: ${String(e)}`.slice(0, 200));
           }
         }
         if (adv.exit && funding) {
@@ -3909,19 +3994,20 @@ export class Engine extends DurableObject<Env> {
           body.exit = adv.exit;
           body.funding = funding;
           detail.resolved.stop++;
-          if (adv.exit.to > tClose) openAtClose = true;
+          if (adv.exit.to > tClose) take(r.symbol);
         }
         if (!adv.exit || funding) {
           track = adv.track;
-          body.trailed.push(...adv.trailed.map((x) => ({ day: new Date(x.day).toISOString().slice(0, 10), stop: x.stop })));
-          detail.trailed.push(...adv.trailed.map((x) => ({ day: new Date(x.day).toISOString().slice(0, 10), stop: x.stop })));
+          const trailed = adv.trailed.map((x) => ({ day: new Date(x.day).toISOString().slice(0, 10), stop: x.stop }));
+          body.trailed.push(...trailed);
+          detail.trailed.push(...trailed.map((x) => ({ symbol: r.symbol, ...x })));
         }
         body.track = track;
       }
       if (status === "pending" || status === "open") {
-        openAtClose = openAtClose || status === "open" || status === "pending";
-        const lastPrice = detail.price;
-        detail.position = {
+        take(r.symbol);
+        const list = positions.get(r.symbol) ?? [];
+        list.push({
           id: r.id,
           side: r.side,
           status,
@@ -3929,63 +4015,83 @@ export class Engine extends DurableObject<Env> {
           stop: track?.stop ?? r.stop,
           initialStop: r.stop,
           filledAt: iso(filledAt),
-          r: status === "open" && track && lastPrice !== null ? channelR(track, lastPrice) : null,
-        };
+          r: status === "open" && track && price !== null ? channelR(track, price) : null,
+        });
+        positions.set(r.symbol, list);
         detail.open++;
       }
       if (status === r.status && status === "pending") continue;
       statements.push(update.bind(status, track?.entry ?? r.entry, iso(filledAt), iso(resolvedAt), exitPrice, resultR, feeRValue, track?.stop ?? r.trail_stop, JSON.stringify(body), r.id));
     }
+    let openTotal = [...held.values()].reduce((a, b) => a + b, 0);
 
-    // 2. Сигнал свіжої денної свічки — раз на добу.
-    const lastDay = await this.ctx.storage.get<number>(`chn-day:${id}`);
-    if (t && (lastDay === undefined || t.openTime > lastDay)) {
-      await this.ctx.storage.put(`chn-day:${id}`, t.openTime);
-      const s = channelSignal(daily, cfg.entryDays);
-      if (!s) detail.note = `для сигналу потрібно ${cfg.entryDays + 1} послідовних денних свічок`;
-      else {
-        let action: ChannelAction = "none";
-        let note: string | null = null;
-        if (s.side) {
-          const late = now - (tClose + 1) > cfg.entryWindowHours * HOUR;
-          if (!enabled) action = "disabled";
-          else if (openAtClose) {
-            action = "ignored";
-            note = "на закритті доби була відкрита позиція";
-          } else if (late) {
+    // 5. Сигнали свіжих денних свічок — раз на добу на монету, у порядку списку.
+    // Доба запам'ятовується окремо по кожній монеті: якщо свічка однієї прийшла з запізненням, вона дочекається
+    // свого циклу, а не загубить сигнал через те, що решта монет добу вже закрила.
+    const legacyDay = await this.ctx.storage.get<number>(`chn-day:${id}`);
+    const seen = (await this.ctx.storage.get<Record<string, number>>(`chn-days:${id}`)) ?? {};
+    const lastDayOf = (symbol: string) => seen[symbol] ?? legacyDay;
+    const signals = new Map<string, ChannelCoinState["signal"]>();
+    const insert = db.prepare(
+      `INSERT INTO bot_orders (bot, desk, created_at, symbol, side, bias, near, rank, price, atr, entry, stop, target, expires_at, max_hold_hours, trail_stop, body)
+       VALUES (?, 'crypto', ?, ?, ?, 'neutral', NULL, ?, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
+    );
+    let newDay = false;
+    for (const [rank, symbol] of cfg.symbols.entries()) {
+      const d = daily.get(symbol);
+      const t = d?.[d.length - 1];
+      const last = lastDayOf(symbol);
+      if (!d || !t || (last !== undefined && t.openTime <= last)) continue;
+      seen[symbol] = t.openTime;
+      newDay = true;
+      const s = channelSignal(d, cfg.entryDays);
+      if (!s) {
+        if (!detail.note) detail.note = `${symbol}: для сигналу потрібно ${cfg.entryDays + 1} послідовних денних свічок`;
+        continue;
+      }
+      let action: ChannelAction = "none";
+      let note: string | null = null;
+      if (s.side) {
+        const units = held.get(symbol) ?? 0;
+        // Вікно входу міряється від закриття доби САМОЇ монети: у монети із запізнілою свічкою воно вже могло минути.
+        ({ action, note } = channelAdmit({ enabled, units, open: openTotal, cfg, sinceClose: now - (t.closeTime + 1) }));
+        if (action === "placed") {
+          const stop = channelStop(d, s.side, cfg.exitDays);
+          const atrs = atr(d, 14);
+          const a = atrs.length ? atrs[atrs.length - 1]! : null;
+          if (stop === null) {
             action = "expired";
-            note = `перший цикл після закриття доби запізнився більше ніж на ${cfg.entryWindowHours} год; заднім числом бот не входить`;
+            note = `для стопа потрібно ${cfg.exitDays} послідовних денних свічок`;
           } else {
-            const stop = channelStop(daily, s.side, cfg.exitDays);
-            const atrs = atr(daily, 14);
-            const a = atrs.length ? atrs[atrs.length - 1]! : null;
-            if (stop === null) {
-              action = "expired";
-              note = `для стопа потрібно ${cfg.exitDays} послідовних денних свічок`;
-            } else {
-              const body: ChannelOrderBody = {
-                v: 1, kind: "channel", signal: s, cfg: { entryDays: cfg.entryDays, exitDays: cfg.exitDays },
-                atrPct: a === null ? null : Number(((a / s.close) * 100).toFixed(3)), track: null, trailed: [], exit: null, funding: null, skip: null,
-              };
-              statements.push(
-                db
-                  .prepare(
-                    `INSERT INTO bot_orders (bot, desk, created_at, symbol, side, bias, near, rank, price, atr, entry, stop, target, expires_at, max_hold_hours, trail_stop, body)
-                     VALUES (?, 'crypto', ?, ?, ?, 'neutral', NULL, 1, ?, ?, ?, ?, 0, ?, 0, ?, ?)`,
-                  )
-                  .bind(id, iso(now), cfg.symbol, s.side, s.close, a ?? 0, s.close, stop, iso(now + HOUR), stop, JSON.stringify(body)),
-              );
-              action = "placed";
-              detail.placed = 1;
-              detail.open++;
-            }
+            const body: ChannelOrderBody = {
+              v: 1, kind: "channel", signal: s, cfg: { entryDays: cfg.entryDays, exitDays: cfg.exitDays },
+              atrPct: a === null ? null : Number(((a / s.close) * 100).toFixed(3)), track: null, trailed: [], exit: null, funding: null, skip: null,
+            };
+            statements.push(insert.bind(id, iso(now), symbol, s.side, rank + 1, s.close, a ?? 0, s.close, stop, iso(now + HOUR), stop, JSON.stringify(body)));
+            detail.placed++;
+            detail.open++;
+            take(symbol);
+            openTotal++;
           }
         }
-        detail.signal = { side: s.side, close: s.close, upper: s.upper, lower: s.lower, day: new Date(s.day).toISOString().slice(0, 10), action, note };
       }
+      signals.set(symbol, { side: s.side, close: s.close, upper: s.upper, lower: s.lower, day: new Date(s.day).toISOString().slice(0, 10), action, note });
+    }
+
+    for (const symbol of cfg.symbols) {
+      const d = daily.get(symbol);
+      detail.coins.push({
+        symbol,
+        price: m15.get(symbol)?.at(-1)?.close ?? d?.at(-1)?.close ?? null,
+        levels: d ? nextLevels(d, cfg) : null,
+        signal: signals.get(symbol) ?? null,
+        positions: positions.get(symbol) ?? [],
+      });
     }
     if (statements.length) await db.batch(statements);
-    if (!enabled && !detail.note) detail.note = "бот вимкнено: нових входів немає, відкрита позиція ведеться до стопа";
+    // Добу запам'ятовуємо лише після того, як сигнали записано: інакше збій посеред кроку з'їв би їх.
+    if (newDay) await this.ctx.storage.put(`chn-days:${id}`, seen);
+    if (!enabled && !detail.note) detail.note = "бот вимкнено: нових входів немає, відкриті позиції ведуться до стопа";
     await this.logRun("bot", started, detail, null, "crypto");
   }
 

@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "evt", "spk"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "cm5", "cm10", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "evt", "spk"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -17,7 +17,8 @@ export const isTubeBot = (v: unknown): v is TubeBotId => typeof v === "string" &
 /**
  * fade — лімітки на відстані від ціни ловлять різкий рух і виходять на відкаті (High Value Tube);
  * breakout — стоп-ордери на тій самій відстані входять у бік руху, коли ціна її проходить (High Value Breakout);
- * channel — денний пробій каналу з підтягуванням стопа за коротшим каналом, без тейка (Channel 20/10);
+ * channel — денний пробій каналу з підтягуванням стопа за коротшим каналом, без тейка
+ *   (Channel 20/10 на BTC, Channel Multi 5 і Channel Multi 10 на кількох монетах);
  * carry — спот у лонг і шорт контракту на той самий обсяг, дохід — фандинг (Funding Carry);
  * trend — лонг монет вище денної середньої з частками за волатильністю (Trend Basket);
  * profile — рівні з горизонтального профілю обсягу: краї зони вартості й POC (Volume Profile);
@@ -57,7 +58,24 @@ export const BOTS: BotInfo[] = [
     name: "Channel 20/10",
     desk: "crypto",
     mode: "channel",
-    summary: "BTC на денних свічках: вхід за ринком, коли доба закрилась вище максимуму чи нижче мінімуму попередніх 20 днів; стоп за 10-денним каналом щодня підтягується, тейка немає. Одна позиція.",
+    summary:
+      "BTC на денних свічках: вхід за ринком, коли доба закрилась вище максимуму чи нижче мінімуму попередніх 20 днів; стоп за 10-денним каналом щодня підтягується, тейка немає. Кожен наступний пробій того самого тренду додає позицію — до 3 разом, у кожної свій стоп і свій R.",
+  },
+  {
+    id: "cm5",
+    name: "Channel Multi 5",
+    desk: "crypto",
+    mode: "channel",
+    summary:
+      "Ті самі правила 20/10, що в Channel 20/10, але на п'яти найбільших монетах: BTC, ETH, BNB, SOL і XRP. Кожна монета веде до 2 позицій (другу додає наступний пробій того самого тренду), разом до 5. Одна монета дає пробій раз на кілька тижнів, тож п'ять монет — це п'ять незалежних черг і приблизно вп'ятеро більше угод.",
+  },
+  {
+    id: "cm10",
+    name: "Channel Multi 10",
+    desk: "crypto",
+    mode: "channel",
+    summary:
+      "Той самий Channel Multi, але на наступній десятці за капіталізацією — DOGE, ADA, TRX, AVAX, LINK, DOT, BCH, LTC, ATOM, ETC. Жодна монета не збігається з Channel Multi 5, тож два боти показують, чи варта ширина втрати якості: у бектесті монети поза першою п'ятіркою дають і найкращі угоди, і найгірші.",
   },
   {
     id: "carry",
@@ -257,7 +275,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", ctb: "ctb", cts: "cts", csr: "csr", ctd: "ctd", cdr: "cdr", evt: "evt", spk: "spk" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", cm5: "cm5", cm10: "cm10", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", ctb: "ctb", cts: "cts", csr: "csr", ctd: "ctd", cdr: "cdr", evt: "evt", spk: "spk" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -312,12 +330,21 @@ export function tubeConfig(values: Record<string, unknown>, id: TubeBotId = "hvt
   return out;
 }
 
-// ── Channel 20/10 ──────────────────────────────────────────────────────────
+// ── Channel 20/10 і родина Channel Multi ───────────────────────────────────
 
-/** Налаштування бота Channel 20/10. Однакові для рушія й бектесту. */
+/**
+ * Боти денного пробою каналу: правила ті самі (вхід за ринком після закриття доби за каналом entryDays,
+ * стоп за каналом exitDays лише в бік зменшення ризику, без тейка), різні списки монет і стелі позицій.
+ * c2010 — BTC; cm5 і cm10 — по кілька монет, списки не перетинаються, щоб боти не торгували те саме.
+ */
+export const CHANNEL_BOT_IDS = ["c2010", "cm5", "cm10"] as const;
+export type ChannelBotId = (typeof CHANNEL_BOT_IDS)[number];
+export const isChannelBot = (v: unknown): v is ChannelBotId => typeof v === "string" && (CHANNEL_BOT_IDS as readonly string[]).includes(v);
+
+/** Налаштування бота родини Channel. Однакові для рушія й бектесту. */
 export interface ChannelConfig {
-  /** Контракт Bybit (linear USDT perpetual). Стратегія задумана для BTCUSDT. */
-  symbol: string;
+  /** Безстрокові USDT-контракти Bybit, які бот веде. У c2010 один. */
+  symbols: string[];
   /** Канал входу: найбільший High / найменший Low попередніх N завершених діб, без свічки сигналу. */
   entryDays: number;
   /** Канал стопа: найменший Low / найбільший High останніх N завершених діб, разом зі свічкою сигналу. */
@@ -327,36 +354,73 @@ export interface ChannelConfig {
    * якщо перший цикл нової доби запізнився більше, сигнал прострочений — заднім числом бот не входить.
    */
   entryWindowHours: number;
+  /**
+   * Скільки позицій бот тримає в одній монеті. 1 — як було: новий пробій ігнорується, поки позиція відкрита.
+   * Більше — пірамідинг: кожен наступний пробій того самого тренду додає позицію зі своїм стопом і своїм R.
+   */
+  maxUnits: number;
+  /** Скільки позицій бот тримає разом по всіх монетах. */
+  maxPositions: number;
 }
 
-/** Стартові значення — правила стратегії 20/10. За бектестом їх не підбирали. */
-export const CHANNEL_DEFAULTS: ChannelConfig = { symbol: "BTCUSDT", entryDays: 20, exitDays: 10, entryWindowHours: 2 };
+/**
+ * Монети Channel Multi: за капіталізацією, списки не перетинаються (cm5 — перша п'ятірка, cm10 — наступна десятка),
+ * щоб два боти торгували різні монети й їх можна було порівнювати на тому самому ринку.
+ */
+export const CHANNEL_MULTI_5 = ["BTCUSDT", "ETHUSDT", "BNBUSDT", "SOLUSDT", "XRPUSDT"];
+export const CHANNEL_MULTI_10 = ["DOGEUSDT", "ADAUSDT", "TRXUSDT", "AVAXUSDT", "LINKUSDT", "DOTUSDT", "BCHUSDT", "LTCUSDT", "ATOMUSDT", "ETCUSDT"];
 
-type ChannelNum = Exclude<keyof ChannelConfig, "symbol">;
+/**
+ * Стартові значення. Канали 20/10 — правила стратегії, за бектестом їх не підбирали.
+ * maxUnits і maxPositions узято з плато сітки, не з її вершини (див. README і картки бектесту).
+ */
+export const CHANNEL_DEFAULTS: Record<ChannelBotId, ChannelConfig> = {
+  c2010: { symbols: ["BTCUSDT"], entryDays: 20, exitDays: 10, entryWindowHours: 2, maxUnits: 3, maxPositions: 3 },
+  cm5: { symbols: CHANNEL_MULTI_5, entryDays: 20, exitDays: 10, entryWindowHours: 2, maxUnits: 2, maxPositions: 5 },
+  cm10: { symbols: CHANNEL_MULTI_10, entryDays: 20, exitDays: 10, entryWindowHours: 2, maxUnits: 2, maxPositions: 10 },
+};
+
+type ChannelNum = Exclude<keyof ChannelConfig, "symbols">;
 export const CHANNEL_LIMITS: Record<ChannelNum, { min: number; max: number; integer?: boolean }> = {
   entryDays: { min: 5, max: 100, integer: true },
   exitDays: { min: 2, max: 100, integer: true },
   entryWindowHours: { min: 1, max: 12 },
+  maxUnits: { min: 1, max: 5, integer: true },
+  maxPositions: { min: 1, max: 20, integer: true },
 };
 
-export const CHANNEL_KEYS: Record<keyof ChannelConfig, string> = {
-  symbol: "chn_symbol",
-  entryDays: "chn_entry_days",
-  exitDays: "chn_exit_days",
-  entryWindowHours: "chn_entry_window_hours",
+/** Префікс ключів у settings. У c2010 історичний chn_, щоб не переносити його налаштування. */
+export const CHANNEL_PREFIX: Record<ChannelBotId, string> = { c2010: "chn", cm5: "cm5", cm10: "cm10" };
+
+export const channelKeys = (id: ChannelBotId): Record<keyof ChannelConfig, string> => {
+  const p = CHANNEL_PREFIX[id];
+  return {
+    symbols: `${p}_symbols`,
+    entryDays: `${p}_entry_days`,
+    exitDays: `${p}_exit_days`,
+    entryWindowHours: `${p}_entry_window_hours`,
+    maxUnits: `${p}_max_units`,
+    maxPositions: `${p}_max_positions`,
+  };
 };
 
 const CHANNEL_SYMBOL = /^[A-Z0-9]{2,20}USDT$/;
 
-/** Налаштування Channel 20/10 з таблиці settings; непридатне значення замінюється стартовим. */
-export function channelConfig(values: Record<string, unknown>): ChannelConfig {
-  const out = { ...CHANNEL_DEFAULTS };
+/** Налаштування бота родини Channel з таблиці settings; непридатне значення замінюється стартовим. */
+export function channelCfg(id: ChannelBotId, values: Record<string, unknown>): ChannelConfig {
+  const out = { ...CHANNEL_DEFAULTS[id] };
+  const keys = channelKeys(id);
   for (const [field, l] of Object.entries(CHANNEL_LIMITS) as [ChannelNum, (typeof CHANNEL_LIMITS)[ChannelNum]][]) {
-    const v = values[CHANNEL_KEYS[field]];
+    const v = values[keys[field]];
     if (typeof v === "number" && Number.isFinite(v) && v >= l.min && v <= l.max && (!l.integer || Number.isInteger(v))) out[field] = v;
   }
-  const sym = values[CHANNEL_KEYS.symbol];
-  if (typeof sym === "string" && CHANNEL_SYMBOL.test(sym)) out.symbol = sym;
+  const list = values[keys.symbols];
+  if (Array.isArray(list)) {
+    const clean = [...new Set(list.map((x) => (typeof x === "string" ? x.trim().toUpperCase() : "")))].filter((x) => CHANNEL_SYMBOL.test(x));
+    if (clean.length) out.symbols = clean;
+  }
+  // Місць не може бути менше, ніж позицій в одній монеті: інакше стеля монети ніколи не досягається.
+  out.maxPositions = Math.max(out.maxPositions, out.maxUnits);
   return out;
 }
 

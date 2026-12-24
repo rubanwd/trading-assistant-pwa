@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { AI_BOT, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type CounterBotId, type TubeConfig } from "../shared/bots";
+import { AI_BOT, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type CounterBotId, type TubeConfig } from "../shared/bots";
 import { AI_EXTRA_IDS, aiBotInfo, isAiExtra, type AiBotId } from "../shared/aiBots";
 import { AiBotView } from "./AiBot";
 import { positionSize } from "../shared/risk";
@@ -453,7 +453,7 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
  * Першим іде асистент (огляд ринку, ідея скану й сигнали), далі паперові боти — вони лише для крипто.
  * Порядок паперових ботів — за результатом (`sortBots`): увімкнені вище вимкнених, прибутковіші вище збиткових.
  */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "evt"];
+const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "cm5", "cm10", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "evt"];
 
 export function Bots({
   openId,
@@ -493,7 +493,7 @@ export function Bots({
     );
   }
   const bot = BOT_IDS_WEB.find((x) => x === openId);
-  if (bot === "c2010") return <ChannelView key={bot} id={bot} onBack={() => onOpen(null)} />;
+  if (isChannelBot(bot)) return <ChannelView key={bot} id={bot} onBack={() => onOpen(null)} />;
   if (bot === "carry") return <CarryView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "trend") return <TrendView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "vp") return <ProfileView key={bot} onBack={() => onOpen(null)} />;

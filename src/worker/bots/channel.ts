@@ -258,6 +258,41 @@ export function channelFunding(
   return { r: Number(r.toFixed(4)), events: n, ambiguous };
 }
 
+// ── Чи брати сигнал ────────────────────────────────────────────────────────
+
+/** Що бот зробив із сигналом доби. */
+export type ChannelAction = "placed" | "ignored" | "expired" | "disabled" | "none" | "no_slot";
+
+/**
+ * Чи пускати сигнал у роботу: бот увімкнено, у монеті є місце під ще одну позицію, у бота є вільне місце разом,
+ * і цикл не запізнився. Зайнятість рахується станом на закриття доби, а не на зараз.
+ * Порядок перевірок — від найбільш загальної причини до найвужчої, щоб у журналі була зрозуміла причина.
+ */
+export function channelAdmit(o: {
+  enabled: boolean;
+  /** Позицій у цій монеті на закритті доби. */
+  units: number;
+  /** Позицій у бота разом на закритті доби. */
+  open: number;
+  cfg: Pick<ChannelConfig, "maxUnits" | "maxPositions" | "entryWindowHours">;
+  /** Скільки минуло від закриття доби, мс. */
+  sinceClose: number;
+}): { action: ChannelAction; note: string | null } {
+  const { enabled, units, open, cfg, sinceClose } = o;
+  if (!enabled) return { action: "disabled", note: null };
+  if (units >= cfg.maxUnits) {
+    return {
+      action: "ignored",
+      note: cfg.maxUnits === 1 ? "на закритті доби була відкрита позиція" : `у монеті вже ${units} ${units === 1 ? "позиція" : "позицій"} зі стелі ${cfg.maxUnits}`,
+    };
+  }
+  if (open >= cfg.maxPositions) return { action: "no_slot", note: `усі ${cfg.maxPositions} місць бота зайняті` };
+  if (sinceClose > cfg.entryWindowHours * 3_600_000) {
+    return { action: "expired", note: `перший цикл після закриття доби запізнився більше ніж на ${cfg.entryWindowHours} год; заднім числом бот не входить` };
+  }
+  return { action: "placed", note: units ? `позиція ${units + 1} з ${cfg.maxUnits} у цій монеті` : null };
+}
+
 /** Межі каналу на наступне закриття: попередні entryDays діб до сьогоднішньої включно і стоп, якби вхід був зараз. */
 export function nextLevels(daily: Candle[], cfg: Pick<ChannelConfig, "entryDays" | "exitDays">) {
   const w = daily.slice(-cfg.entryDays);

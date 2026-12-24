@@ -11,8 +11,11 @@ import {
   botKeys,
   CARRY_KEYS,
   CARRY_LIMITS,
-  CHANNEL_KEYS,
+  CHANNEL_BOT_IDS,
+  CHANNEL_DEFAULTS,
   CHANNEL_LIMITS,
+  channelKeys,
+  type ChannelBotId,
   COUNTER_LIMITS,
   COUNTER_SIDES,
   EVENT_DIRECTIONS,
@@ -123,26 +126,55 @@ function botSettings(id: TubeBotId): SettingSpec[] {
   ];
 }
 
-/** Налаштування Channel 20/10. */
-function channelSettings(): SettingSpec[] {
+/** Налаштування бота родини Channel: ті самі поля в кожного, ключі з власним префіксом. */
+function channelSettings(id: ChannelBotId): SettingSpec[] {
   const g = "Боти" as const;
-  const name = botInfo("c2010").name;
+  const name = botInfo(id).name;
+  const k = channelKeys(id);
+  const d = CHANNEL_DEFAULTS[id];
   const n = (field: keyof typeof CHANNEL_LIMITS) => num(CHANNEL_LIMITS[field].min, CHANNEL_LIMITS[field].max, CHANNEL_LIMITS[field].integer);
+  const one = d.symbols.length === 1;
   return [
     {
-      key: botEnabledKey("c2010"),
+      key: botEnabledKey(id),
       group: g,
       label: name,
-      help: "Паперова торгівля BTC на денних свічках: вхід за ринком після закриття доби за межею 20-денного каналу, стоп за 10-денним каналом підтягується щодня, без тейка. Ордери на біржу не йдуть. Вимкнений бот не входить, а відкриту позицію веде до стопа.",
+      help: `Паперова торгівля на денних свічках: вхід за ринком після закриття доби за межею ${d.entryDays}-денного каналу, стоп за ${d.exitDays}-денним каналом підтягується щодня, без тейка. Ордери на біржу не йдуть. Вимкнений бот не входить, а відкриті позиції веде до стопа.`,
       kind: "enum",
       options: ["on", "off"],
       check: onOff,
     },
-    { key: CHANNEL_KEYS.symbol, group: g, label: `${name}: контракт`, help: "Безстроковий USDT-контракт Bybit. Стратегію перевірено бектестом лише на BTCUSDT.", kind: "symbol", check: symbol },
-    { key: CHANNEL_KEYS.entryDays, group: g, label: `${name}: канал входу, діб`, help: "Вхід, коли доба закрилась вище найбільшого High (лонг) або нижче найменшого Low (шорт) стількох попередніх діб.", kind: "number", check: n("entryDays") },
-    { key: CHANNEL_KEYS.exitDays, group: g, label: `${name}: канал стопа, діб`, help: "Стоп — найменший Low (лонг) або найбільший High (шорт) стількох останніх діб; після кожного закриття доби рухається лише в бік зменшення ризику.", kind: "number", check: n("exitDays") },
     {
-      key: CHANNEL_KEYS.entryWindowHours,
+      key: k.symbols,
+      group: g,
+      label: `${name}: монети`,
+      help: one
+        ? "Безстрокові USDT-контракти Bybit через кому. Стратегію перевірено бектестом на BTCUSDT; решта монет — у ботів Channel Multi."
+        : "Безстрокові USDT-контракти Bybit через кому. Кожна монета веде свою чергу позицій. Списки Channel Multi 5 і Channel Multi 10 навмисно не перетинаються: боти порівнюються на різних монетах.",
+      kind: "symbols",
+      check: symbols("монет"),
+    },
+    { key: k.entryDays, group: g, label: `${name}: канал входу, діб`, help: "Вхід, коли доба закрилась вище найбільшого High (лонг) або нижче найменшого Low (шорт) стількох попередніх діб.", kind: "number", check: n("entryDays") },
+    { key: k.exitDays, group: g, label: `${name}: канал стопа, діб`, help: "Стоп — найменший Low (лонг) або найбільший High (шорт) стількох останніх діб; після кожного закриття доби рухається лише в бік зменшення ризику.", kind: "number", check: n("exitDays") },
+    {
+      key: k.maxUnits,
+      group: g,
+      label: `${name}: позицій на монету`,
+      help:
+        "1 — нового входу немає, поки позиція відкрита. Більше — пірамідинг: кожен наступний пробій того самого тренду додає позицію зі своїм стопом і своїм R. У бектесті BTC це єдина зміна, що підняла і частоту, і середнє: 1 → 3 позиції це 78 → 158 угод і +0.250R → +0.363R на угоду. Ціна — ризик: 3 позиції це потрійний ризик на одній монеті, бо стопи спрацьовують разом.",
+      kind: "number",
+      check: n("maxUnits"),
+    },
+    {
+      key: k.maxPositions,
+      group: g,
+      label: `${name}: позицій разом`,
+      help: "Скільки позицій бот тримає по всіх монетах. Сигнал без вільного місця пропускається. Не менше, ніж позицій на монету.",
+      kind: "number",
+      check: n("maxPositions"),
+    },
+    {
+      key: k.entryWindowHours,
       group: g,
       label: `${name}: вікно входу, год`,
       help: "Скільки годин після закриття доби сигнал ще виконується. Якщо рушій прокинувся пізніше, сигнал прострочений: заднім числом бот не входить.",
@@ -639,7 +671,7 @@ export const SETTINGS: SettingSpec[] = [
   ...AI_EXTRA_IDS.flatMap((id) => aiBotSettings(id)),
   ...botSettings("hvt"),
   ...botSettings("hvb"),
-  ...channelSettings(),
+  ...CHANNEL_BOT_IDS.flatMap(channelSettings),
   ...carrySettings(),
   ...trendSettings(),
   ...profileSettings(),
