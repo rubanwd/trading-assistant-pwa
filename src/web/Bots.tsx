@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { BOT_SORTS, AI_BOT, botResultPct, isBotSort, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type BotSort, type CounterBotId, type TubeConfig } from "../shared/bots";
-import { AI_EXTRA_IDS, aiBotInfo, isAiExtra, type AiBotId } from "../shared/aiBots";
+import { AI_BOT, botResultPct, isBotSort, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type BotRankInput, type BotSort, type CounterBotId, type TubeConfig } from "../shared/bots";
+import { AI_EXTRA_IDS, aiBotInfo, isAiBot, isAiExtra, type AiBotId } from "../shared/aiBots";
 import { AiBotView } from "./AiBot";
 import { positionSize } from "../shared/risk";
 import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
@@ -134,20 +134,43 @@ interface AiPicks {
   summary: { all: PickGroup; calibration: { anchor: number } };
 }
 
+/** Числа картки асистента: підсумок його ідей і пульс системи. Завантажує список, щоб сортувати родину разом з рештою. */
+interface AiData {
+  picks: AiPicks | null;
+  status: AiStatus | null;
+}
+
+/** Облік ідей у формі `BotRankInput`: ідеї рахуються в R, як у паперових ботів, тож сортування спільне. */
+function aiRank(id: AiBotId, d: AiData | undefined): BotRankInput & { id: AiBotId } {
+  const g = d?.picks?.summary.all ?? null;
+  const closed = g ? g.wins + g.losses : 0;
+  return {
+    id,
+    enabled: id === "ai" && d?.status ? d.status.enabled : true,
+    mode: "ai" as const,
+    since: id === "ai" ? 1 : 35,
+    stats30: { closed, totalR: g?.totalR ?? 0 },
+  };
+}
+
 /**
  * Картка асистента в списку: його числа беруться не з `/api/bots` (там лише паперові боти),
  * а з обліку ідей скану (увесь час, вибір ШІ — те саме, що показує «Історія ідей») і пульсу системи режиму.
  * Сигнали в числа картки не йдуть: це інша сутність з іншим обліком, і два різні підсумки поруч лише плутали.
  */
-function AiCard({ id = "ai", onOpen }: { id?: AiBotId; onOpen: () => void }) {
+function AiCard({ id = "ai", data, onOpen }: { id?: AiBotId; data?: AiData; onOpen: () => void }) {
   const desk = useDesk();
   const info = aiBotInfo(id);
-  const [picks, setPicks] = useState<AiPicks | null>(null);
-  const [status, setStatus] = useState<AiStatus | null>(null);
+  const [own, setOwn] = useState<AiData | null>(null);
   useEffect(() => {
-    api<AiPicks>(`/api/picks?period=all&verdict=pick&summary=1&bot=${id}`).then(setPicks, () => setPicks(null));
-    api<AiStatus>("/api/status").then(setStatus, () => setStatus(null));
-  }, [desk, id]);
+    // Коли числа вже завантажив список (щоб сортувати за результатом), картка їх не перезапитує.
+    if (data) return;
+    Promise.all([
+      api<AiPicks>(`/api/picks?period=all&verdict=pick&summary=1&bot=${id}`).catch(() => null),
+      api<AiStatus>("/api/status").catch(() => null),
+    ]).then(([picks, status]) => setOwn({ picks, status }));
+  }, [desk, id, data]);
+  const { picks, status } = data ?? own ?? { picks: null, status: null };
   const g = picks?.summary.all ?? null;
   const anchor = picks?.summary.calibration.anchor ?? 0;
   const closed = g ? g.wins + g.losses : 0;
@@ -206,9 +229,8 @@ function AiCard({ id = "ai", onOpen }: { id?: AiBotId; onOpen: () => void }) {
 }
 
 /**
- * Родина AI-ботів у списку: та сама база, різні правила й різні промпти. Перший — AI Analyst,
- * далі три нові. Вони не торгують навіть на папері, тож у `/api/bots` їх немає й порядок тут сталий:
- * спершу найстарший, потім нові в порядку спадання середнього R у бектесті.
+ * Родина AI-ботів у режимі акцій, де паперових ботів немає: сталий порядок і власне завантаження чисел.
+ * У крипто вони йдуть у спільному списку разом з усіма, за вибраним порядком.
  */
 /** Ідентифікатори родини асистента: AI Analyst плюс три варіації. Потрібні лічильнику фільтра. */
 const AI_IDS: AiBotId[] = [AI_BOT.id, ...AI_EXTRA_IDS];
@@ -217,7 +239,6 @@ function AiFamily({ onOpen }: { onOpen: (id: string) => void }) {
   return (
     <>
       <AiCard onOpen={() => onOpen(AI_BOT.id)} />
-      <p style={{ ...dim, fontSize: 12 }}>Нижче — три варіації того самого асистента: однакова база, різні правила угоди й різні питання до моделі.</p>
       {AI_EXTRA_IDS.map((id) => (
         <AiCard key={id} id={id} onOpen={() => onOpen(id)} />
       ))}
@@ -604,12 +625,20 @@ export function Bots({
   const desk = useDesk();
   const [list, setList] = useState<{ bots: BotListItem[]; riskPct: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [ai, setAi] = useState<Partial<Record<AiBotId, AiData>> | null>(null);
   const [sort, setSort] = useState<BotSort>(() => stored(SORT_STORAGE, isBotSort, "result"));
   const [filter, setFilter] = useState<BotFilter>(() => stored(FILTER_STORAGE, isFilter, "all"));
   const [onlyOn, setOnlyOn] = useState<boolean>(() => stored(ONLY_ON_STORAGE, isYesNo, "0") === "1");
   useEffect(() => {
-    if (desk !== "crypto" || openId) return;
-    api<{ bots: BotListItem[]; riskPct: number }>("/api/bots").then((d) => setList({ bots: d.bots, riskPct: d.riskPct ?? 0.5 }), (e) => setError(String(e)));
+    if (openId) return;
+    if (desk === "crypto") {
+      api<{ bots: BotListItem[]; riskPct: number }>("/api/bots").then((d) => setList({ bots: d.bots, riskPct: d.riskPct ?? 0.5 }), (e) => setError(String(e)));
+    }
+    // Числа родини асистента потрібні самому списку: без них його не впорядкувати за результатом.
+    Promise.all([
+      api<AiStatus>("/api/status").catch(() => null),
+      ...AI_IDS.map((id) => api<AiPicks>(`/api/picks?period=all&verdict=pick&summary=1&bot=${id}`).catch(() => null)),
+    ]).then(([status, ...picks]) => setAi(Object.fromEntries(AI_IDS.map((id, i) => [id, { picks: picks[i] as AiPicks | null, status: status as AiStatus | null }]))));
   }, [desk, openId]);
   const chooseSort = (v: BotSort) => {
     setSort(v);
@@ -650,19 +679,18 @@ export function Bots({
   if (bot === "evt") return <EventView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "spk") return <SpikeView key={bot} onBack={() => onOpen(null)} />;
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
-  // Родина асистента рахується як окремий тип `ai`: фільтр ховає і її.
-  const papers = (list?.bots ?? []).filter((b) => !onlyOn || b.enabled);
-  const counts = new Map<BotFilter, number>([
-    ["all", papers.length + AI_IDS.length],
-    ["ai", AI_IDS.length],
-  ]);
-  for (const b of papers) counts.set(b.mode, (counts.get(b.mode) ?? 0) + 1);
-  const offCount = (list?.bots ?? []).filter((b) => !b.enabled).length;
-  const showAi = filter === "all" || filter === "ai";
-  const shown = sortBots(papers.filter((b) => filter === "all" || b.mode === filter), list?.riskPct ?? 0.5, sort);
+  // Один список: родина асистента й паперові боти сортуються разом, бо ідеї теж рахуються в R.
+  const riskPct = list?.riskPct ?? 0.5;
+  const aiRanks = AI_IDS.map((id) => aiRank(id, ai?.[id]));
+  const rows = [...aiRanks, ...(list?.bots ?? [])].filter((b) => !onlyOn || b.enabled);
+  const counts = new Map<BotFilter, number>([["all", rows.length]]);
+  for (const b of rows) counts.set((b.mode ?? "all") as BotFilter, (counts.get((b.mode ?? "all") as BotFilter) ?? 0) + 1);
+  const offCount = [...aiRanks, ...(list?.bots ?? [])].filter((b) => !b.enabled).length;
+  const shown: (BotRankInput & { id: string })[] = sortBots(rows.filter((b) => filter === "all" || b.mode === filter), riskPct, sort);
+  const ready = list !== null && ai !== null;
   return (
     <>
-      {list && (
+      {ready && (
         <ListControls
           sort={sort}
           onSort={chooseSort}
@@ -674,16 +702,23 @@ export function Bots({
           offCount={offCount}
         />
       )}
-      {showAi && <AiFamily onOpen={onOpen} />}
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      {!list && !error && <Skeleton height={190} />}
-      {list && filter !== "ai" && (
+      {!ready && !error && <Skeleton height={190} />}
+      {ready &&
+        shown.map((b) =>
+          isAiBot(b.id) ? (
+            <AiCard key={b.id} id={b.id} data={ai?.[b.id]} onOpen={() => onOpen(b.id)} />
+          ) : (
+            <BotCard key={b.id} b={b as BotListItem} onOpen={() => onOpen(b.id)} riskPct={riskPct} />
+          ),
+        )}
+      {ready && !shown.length && <p style={{ ...dim, fontSize: 13 }}>Під цей фільтр не підпадає жоден бот.</p>}
+      {ready && (
         <p style={{ ...dim, fontSize: 12 }}>
-          Решта ботів самі «ставлять» ордери за правилами коду. Це паперова торгівля на живих даних Bybit: ордери на біржу не йдуть, виконання рахує код за свічками.
+          Боти з ярликом «ідеї ШІ» лише пропонують угоду, решта «ставить» ордери сама. Усе це паперова торгівля на живих даних Bybit: ордери на біржу не йдуть,
+          виконання рахує код за свічками.
         </p>
       )}
-      {shown.map((b) => <BotCard key={b.id} b={b} onOpen={() => onOpen(b.id)} riskPct={list!.riskPct} />)}
-      {list && !shown.length && !showAi && <p style={{ ...dim, fontSize: 13 }}>Під цей фільтр не підпадає жоден бот.</p>}
     </>
   );
 }
