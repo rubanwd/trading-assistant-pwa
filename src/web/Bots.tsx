@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { AI_BOT, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type CounterBotId, type TubeConfig } from "../shared/bots";
+import { useEffect, useState, type ReactNode } from "react";
+import { BOT_SORTS, AI_BOT, botResultPct, isBotSort, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type BotSort, type CounterBotId, type TubeConfig } from "../shared/bots";
 import { AI_EXTRA_IDS, aiBotInfo, isAiExtra, type AiBotId } from "../shared/aiBots";
 import { AiBotView } from "./AiBot";
 import { positionSize } from "../shared/risk";
@@ -15,7 +15,7 @@ import { fmtPrice, useLivePrice } from "./live";
 import { type PickGroup } from "./Pick";
 import { EquityCurve } from "./Stats";
 import { Today } from "./Today";
-import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone, useDesk } from "./ui";
+import { api, c, card, coin, day, dim, h2, label, num, p, pct, resultCard, secondary, signed, STRATEGY, time, tone, useDesk } from "./ui";
 import { LiveDot, Meter, Pill, PriceChart, Ring, Segmented, Skeleton, Stat, useCandles } from "./viz";
 
 type Bias = "bull" | "bear" | "neutral";
@@ -161,15 +161,20 @@ function AiCard({ id = "ai", onOpen }: { id?: AiBotId; onOpen: () => void }) {
       type="button"
       onClick={onOpen}
       className="press rise"
-      style={{ ...card, borderColor: `${c.blue}55`, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}
+      style={{ ...resultCard(closed ? g!.totalR : null, !off), color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}
     >
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{info.name}</span>
-        <Pill color={c.blue} style={{ fontSize: 11 }}>
-          рішення за тобою
-        </Pill>
+        <span style={{ fontSize: 23, fontWeight: 800, letterSpacing: -0.3 }}>{info.name}</span>
         <Pill color={off ? c.faint : c.up} style={{ marginLeft: "auto" }}>
           {off ? "вимкнено" : "працює"}
+        </Pill>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <Pill color={STRATEGY.ai.color} solid style={{ fontSize: 11, letterSpacing: 0.2, textTransform: "uppercase" }}>
+          {STRATEGY.ai.text}
+        </Pill>
+        <Pill color={c.blue} style={{ fontSize: 11 }}>
+          рішення за тобою
         </Pill>
       </div>
       <p style={{ ...dim, fontSize: 13 }}>{info.summary}</p>
@@ -253,186 +258,229 @@ function AiView({
 
 // ── Список ботів ────────────────────────────────────────────────────────────
 
-function TrendCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
-  const s = b.trend!;
-  const last = b.lastCycle;
+/**
+ * Спільна рамка картки бота: велика назва, кольоровий ярлик типу стратегії, стан, опис, три числа
+ * й рядок про останній крок. Фон картки задає результат (`resultCard`): зелений відтінок у плюсі,
+ * червоний у мінусі, звичайний у вимкнених і в тих, у кого результату ще немає.
+ */
+function CardFrame({
+  name,
+  mode,
+  enabled,
+  resultPct,
+  summary,
+  tag,
+  children,
+  footer,
+  onOpen,
+}: {
+  name: string;
+  mode: BotMode;
+  enabled: boolean;
+  resultPct: number | null;
+  summary: string;
+  /** Другий ярлик праворуч від типу: «рішення за тобою» в родини асистента. */
+  tag?: ReactNode;
+  children: ReactNode;
+  footer?: ReactNode;
+  onOpen: () => void;
+}) {
+  const s = STRATEGY[mode];
   return (
-    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
-        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {b.enabled ? "працює" : "вимкнено"}
+    <button
+      type="button"
+      onClick={onOpen}
+      className="press rise"
+      style={{ ...resultCard(resultPct, enabled), color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 23, fontWeight: 800, letterSpacing: -0.3 }}>{name}</span>
+        <Pill color={enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
+          {enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-        <Stat label="Експозиція" value={`${Math.round(s.weight * 100)}%`} sub={s.open.length ? `${s.open.length} монет` : "капітал вільний"} />
-        <Stat label="30 дн" value={s.days ? `${signed(s.netPct)}%` : "—"} color={s.days ? tone(s.netPct) : undefined} sub="капіталу" />
-        <Stat label="Річних" value={s.aprPct === null ? "—" : `${signed(s.aprPct, 1)}%`} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub="після комісій" />
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+        <Pill color={s.color} solid style={{ fontSize: 11, letterSpacing: 0.2, textTransform: "uppercase" }}>
+          {s.text}
+        </Pill>
+        {tag}
       </div>
-      {last && (
-        <span style={{ fontSize: 12, color: c.dim }}>
-          Остання доба {day(last.at)}: {s.open.map(coin).join(", ") || "без позицій"}
-        </span>
-      )}
+      <p style={{ ...dim, fontSize: 13 }}>{summary}</p>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>{children}</div>
+      {footer}
       <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
     </button>
   );
 }
 
-function CarryCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+function TrendCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => void; resultPct: number | null }) {
+  const s = b.trend!;
+  const last = b.lastCycle;
+  return (
+    <CardFrame
+      name={b.name}
+      mode={b.mode}
+      enabled={b.enabled}
+      resultPct={resultPct}
+      summary={b.summary}
+      onOpen={onOpen}
+      footer={
+        last && (
+          <span style={{ fontSize: 12, color: c.dim }}>
+            Остання доба {day(last.at)}: {s.open.map(coin).join(", ") || "без позицій"}
+          </span>
+        )
+      }
+    >
+      <Stat label="Експозиція" value={`${Math.round(s.weight * 100)}%`} sub={s.open.length ? `${s.open.length} монет` : "капітал вільний"} />
+      <Stat label="30 дн" value={s.days ? `${signed(s.netPct)}%` : "—"} color={s.days ? tone(s.netPct) : undefined} sub="капіталу" />
+      <Stat label="Річних" value={s.aprPct === null ? "—" : `${signed(s.aprPct, 1)}%`} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub="після комісій" />
+    </CardFrame>
+  );
+}
+
+function CarryCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => void; resultPct: number | null }) {
   const s = b.carry!;
   const last = b.lastCycle;
   return (
-    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
-        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {b.enabled ? "працює" : "вимкнено"}
-        </Pill>
-      </div>
-      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-        <Stat label="Позицій" value={String(s.open.length)} sub={s.open.map(coin).join(", ") || "капітал вільний"} />
-        <Stat label="30 дн" value={s.days ? `${signed(s.netPct)}%` : "—"} color={s.days ? tone(s.netPct) : undefined} sub="капіталу" />
-        <Stat label="Річних" value={s.aprPct === null ? "—" : `${signed(s.aprPct, 1)}%`} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub="після комісій" />
-      </div>
-      {last && (
-        <span style={{ fontSize: 12, color: c.dim }}>
-          Остання доба {day(last.at)}: {last.placed ? `нових позицій ${last.placed}` : "без нових позицій"} · відкрито {last.open}
-        </span>
-      )}
-      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
-    </button>
+    <CardFrame
+      name={b.name}
+      mode={b.mode}
+      enabled={b.enabled}
+      resultPct={resultPct}
+      summary={b.summary}
+      onOpen={onOpen}
+      footer={
+        last && (
+          <span style={{ fontSize: 12, color: c.dim }}>
+            Остання доба {day(last.at)}: {last.placed ? `нових позицій ${last.placed}` : "без нових позицій"} · відкрито {last.open}
+          </span>
+        )
+      }
+    >
+      <Stat label="Позицій" value={String(s.open.length)} sub={s.open.map(coin).join(", ") || "капітал вільний"} />
+      <Stat label="30 дн" value={s.days ? `${signed(s.netPct)}%` : "—"} color={s.days ? tone(s.netPct) : undefined} sub="капіталу" />
+      <Stat label="Річних" value={s.aprPct === null ? "—" : `${signed(s.aprPct, 1)}%`} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub="після комісій" />
+    </CardFrame>
   );
 }
 
 /** Картка Counter Trend: одна позиція з плечем, облік у % капіталу. */
-function CounterCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+function CounterCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => void; resultPct: number | null }) {
   const s = b.counter!;
   const last = b.lastCycle;
   return (
-    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
-        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {b.enabled ? "працює" : "вимкнено"}
-        </Pill>
-      </div>
-      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-        <Stat
-          label="Позиція"
-          value={s.open ? coin(s.open.symbol) : "—"}
-          color={s.open ? SIDE[s.open.side].color : undefined}
-          sub={s.open ? `${SIDE[s.open.side].text}${s.open.adds ? ` +${s.open.adds}` : ""}${s.open.roiPct === null ? "" : ` · ${signed(s.open.roiPct, 1)}%`}` : "капітал вільний"}
-        />
-        <Stat label="30 дн" value={s.days ? `${signed(s.netPct)}%` : "—"} color={s.days ? tone(s.netPct) : undefined} sub={`капіталу · ${s.trades} угод`} />
-        <Stat label="Річних" value={s.aprPct === null ? "—" : `${signed(s.aprPct, 1)}%`} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub="після комісій" />
-      </div>
-      {last && (
-        <span style={{ fontSize: 12, color: c.dim }}>
-          Остання година {time(last.at)}: {last.open ? "позиція відкрита" : `ліміток ${last.placed}`}
-          {last.note ? ` · ${last.note}` : ""}
-        </span>
-      )}
-      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
-    </button>
+    <CardFrame
+      name={b.name}
+      mode={b.mode}
+      enabled={b.enabled}
+      resultPct={resultPct}
+      summary={b.summary}
+      onOpen={onOpen}
+      footer={
+        last && (
+          <span style={{ fontSize: 12, color: c.dim }}>
+            Остання година {time(last.at)}: {last.open ? "позиція відкрита" : `ліміток ${last.placed}`}
+            {last.note ? ` · ${last.note}` : ""}
+          </span>
+        )
+      }
+    >
+      <Stat
+        label="Позиція"
+        value={s.open ? coin(s.open.symbol) : "—"}
+        color={s.open ? SIDE[s.open.side].color : undefined}
+        sub={s.open ? `${SIDE[s.open.side].text}${s.open.adds ? ` +${s.open.adds}` : ""}${s.open.roiPct === null ? "" : ` · ${signed(s.open.roiPct, 1)}%`}` : "капітал вільний"}
+      />
+      <Stat label="30 дн" value={s.days ? `${signed(s.netPct)}%` : "—"} color={s.days ? tone(s.netPct) : undefined} sub={`капіталу · ${s.trades} угод`} />
+      <Stat label="Річних" value={s.aprPct === null ? "—" : `${signed(s.aprPct, 1)}%`} color={s.aprPct === null ? undefined : tone(s.aprPct)} sub="після комісій" />
+    </CardFrame>
   );
 }
 
 /** Картка Event Driven: подій багато, угод мало, тож на картці видно обидва числа. */
-function EventCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+function EventCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => void; resultPct: number | null }) {
   const s = b.event!;
   const last = b.lastCycle;
   return (
-    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
-        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {b.enabled ? "працює" : "вимкнено"}
-        </Pill>
-      </div>
-      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-        <Stat
-          label="Позицій"
-          value={String(s.open.length)}
-          sub={s.open.map((o) => `${coin(o.symbol)} ${SIDE[o.side].icon}`).join(", ") || "капітал вільний"}
-        />
-        <Stat label="Подій · 30 дн" value={String(s.events)} sub={`в угоду ${s.traded}`} />
-        <Stat label="Результат" value={s.trades ? `${signed(s.netR)}R` : "—"} color={s.trades ? tone(s.netR) : undefined} sub={s.trades ? `${s.trades} угод, після комісій` : "угод ще немає"} />
-      </div>
-      {last && (
-        <span style={{ fontSize: 12, color: c.dim }}>
-          Останній крок {time(last.at)}: {last.chosen.map(coin).join(", ") || "без подій"}
-          {last.placed ? ` · відкрито ${last.placed}` : ""}
-          {last.note ? ` · ${last.note}` : ""}
-        </span>
-      )}
-      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
-    </button>
+    <CardFrame
+      name={b.name}
+      mode={b.mode}
+      enabled={b.enabled}
+      resultPct={resultPct}
+      summary={b.summary}
+      onOpen={onOpen}
+      footer={
+        last && (
+          <span style={{ fontSize: 12, color: c.dim }}>
+            Останній крок {time(last.at)}: {last.chosen.map(coin).join(", ") || "без подій"}
+            {last.placed ? ` · відкрито ${last.placed}` : ""}
+            {last.note ? ` · ${last.note}` : ""}
+          </span>
+        )
+      }
+    >
+      <Stat label="Позицій" value={String(s.open.length)} sub={s.open.map((o) => `${coin(o.symbol)} ${SIDE[o.side].icon}`).join(", ") || "капітал вільний"} />
+      <Stat label="Подій · 30 дн" value={String(s.events)} sub={`в угоду ${s.traded}`} />
+      <Stat label="Результат" value={s.trades ? `${signed(s.netR)}R` : "—"} color={s.trades ? tone(s.netR) : undefined} sub={s.trades ? `${s.trades} угод, після комісій` : "угод ще немає"} />
+    </CardFrame>
   );
 }
 
 /** Картка Volume Spike: стрибків багато, угод мало — на картці видно обидва числа. */
-function SpikeCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
+function SpikeCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => void; resultPct: number | null }) {
   const s = b.spike!;
   const last = b.lastCycle;
   return (
-    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
-        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {b.enabled ? "працює" : "вимкнено"}
-        </Pill>
-      </div>
-      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-        <Stat label="Позицій" value={String(s.open.length)} sub={s.open.map((o) => `${coin(o.symbol)} ${SIDE[o.side].icon}`).join(", ") || "капітал вільний"} />
-        <Stat label="Стрибків · 30 дн" value={String(s.spikes)} sub={`в угоду ${s.traded}${s.perDay === null ? "" : ` · ${s.perDay}/добу`}`} />
-        <Stat
-          label="Результат"
-          value={s.trades ? `${signed(s.netR)}R` : "—"}
-          color={s.trades ? tone(s.netR) : undefined}
-          sub={s.trades ? `${s.trades} угод, після комісій` : "угод ще немає"}
-        />
-      </div>
-      {last && (
-        <span style={{ fontSize: 12, color: c.dim }}>
-          Останній крок {time(last.at)}: {last.chosen.map(coin).join(", ") || "без стрибків"}
-          {last.placed ? ` · відкрито ${last.placed}` : ""}
-          {last.note ? ` · ${last.note}` : ""}
-        </span>
-      )}
-      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
-    </button>
+    <CardFrame
+      name={b.name}
+      mode={b.mode}
+      enabled={b.enabled}
+      resultPct={resultPct}
+      summary={b.summary}
+      onOpen={onOpen}
+      footer={
+        last && (
+          <span style={{ fontSize: 12, color: c.dim }}>
+            Останній крок {time(last.at)}: {last.chosen.map(coin).join(", ") || "без стрибків"}
+            {last.placed ? ` · відкрито ${last.placed}` : ""}
+            {last.note ? ` · ${last.note}` : ""}
+          </span>
+        )
+      }
+    >
+      <Stat label="Позицій" value={String(s.open.length)} sub={s.open.map((o) => `${coin(o.symbol)} ${SIDE[o.side].icon}`).join(", ") || "капітал вільний"} />
+      <Stat label="Стрибків · 30 дн" value={String(s.spikes)} sub={`в угоду ${s.traded}${s.perDay === null ? "" : ` · ${s.perDay}/добу`}`} />
+      <Stat
+        label="Результат"
+        value={s.trades ? `${signed(s.netR)}R` : "—"}
+        color={s.trades ? tone(s.netR) : undefined}
+        sub={s.trades ? `${s.trades} угод, після комісій` : "угод ще немає"}
+      />
+    </CardFrame>
   );
 }
 
-function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
-  if (b.event) return <EventCard b={b} onOpen={onOpen} />;
-  if (b.spike) return <SpikeCard b={b} onOpen={onOpen} />;
-  if (b.counter) return <CounterCard b={b} onOpen={onOpen} />;
-  if (b.carry) return <CarryCard b={b} onOpen={onOpen} />;
-  if (b.trend) return <TrendCard b={b} onOpen={onOpen} />;
+function BotCard({ b, onOpen, riskPct }: { b: BotListItem; onOpen: () => void; riskPct: number }) {
+  // Фон картки — за результатом у відсотках капіталу: той самий вимірник, що й у порядку списку.
+  const resultPct = botResultPct(b, riskPct);
+  if (b.event) return <EventCard b={b} onOpen={onOpen} resultPct={resultPct} />;
+  if (b.spike) return <SpikeCard b={b} onOpen={onOpen} resultPct={resultPct} />;
+  if (b.counter) return <CounterCard b={b} onOpen={onOpen} resultPct={resultPct} />;
+  if (b.carry) return <CarryCard b={b} onOpen={onOpen} resultPct={resultPct} />;
+  if (b.trend) return <TrendCard b={b} onOpen={onOpen} resultPct={resultPct} />;
   const s = b.stats30!;
   const last = b.lastCycle;
   return (
-    <button type="button" onClick={onOpen} className="press rise" style={{ ...card, color: c.ink, font: "inherit", textAlign: "left", cursor: "pointer" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ fontSize: 20, fontWeight: 800 }}>{b.name}</span>
-        <Pill color={b.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {b.enabled ? "працює" : "вимкнено"}
-        </Pill>
-      </div>
-      <p style={{ ...dim, fontSize: 13 }}>{b.summary}</p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-        <Stat label="Угод · 30 дн" value={String(s.filled)} sub={s.open ? `відкрито ${s.open}` : undefined} />
-        <Stat label="У плюсі" value={pct(s.winRate)} color={s.winRate === null ? undefined : s.winRate >= 0.5 ? c.up : c.orange} sub={`${s.wins} з ${s.closed}`} />
-        <Stat label="Результат" value={s.closed ? `${signed(s.totalR)}R` : "—"} color={s.closed ? tone(s.totalR) : undefined} sub="після комісій" />
-      </div>
-      {last &&
+    <CardFrame
+      name={b.name}
+      mode={b.mode}
+      enabled={b.enabled}
+      resultPct={resultPct}
+      summary={b.summary}
+      onOpen={onOpen}
+      footer={
+        last &&
         (b.mode === "channel" ? (
           <span style={{ fontSize: 12, color: c.dim }}>
             Остання година {time(last.at)}: {coin(last.chosen[0] ?? "BTCUSDT")} · {last.open ? "позиція відкрита" : "без позиції, чекає пробою"}
@@ -442,10 +490,35 @@ function BotCard({ b, onOpen }: { b: BotListItem; onOpen: () => void }) {
           <span style={{ fontSize: 12, color: c.dim }}>
             Остання година {time(last.at)}: {last.chosen.map(coin).join(", ") || "без монет"} · ринок {last.bias ? BIAS[last.bias].text : "—"} · {WORD[b.mode].gen} {last.placed}
           </span>
-        ))}
-      <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
-    </button>
+        ))
+      }
+    >
+      <Stat label="Угод · 30 дн" value={String(s.filled)} sub={s.open ? `відкрито ${s.open}` : undefined} />
+      <Stat label="У плюсі" value={pct(s.winRate)} color={s.winRate === null ? undefined : s.winRate >= 0.5 ? c.up : c.orange} sub={`${s.wins} з ${s.closed}`} />
+      <Stat label="Результат" value={s.closed ? `${signed(s.totalR)}R` : "—"} color={s.closed ? tone(s.totalR) : undefined} sub="після комісій" />
+    </CardFrame>
   );
+}
+
+/** Підписи й пояснення порядку списку; вибір живе в localStorage, бо це смак, а не стан даних. */
+const SORT_OPTIONS: [BotSort, string][] = [
+  ["result", "Прибутковість"],
+  ["strategy", "Тип стратегії"],
+  ["new", "Спершу нові"],
+];
+const SORT_HINT: Record<BotSort, string> = {
+  result: "Від найприбутковішого до найзбитковішого; боти без закритих угод — після тих, у кого результат уже є.",
+  strategy: "Споріднені стратегії поруч, усередині типу — за результатом.",
+  new: "Спершу боти, яких додали останніми.",
+};
+const SORT_STORAGE = "botSort";
+function storedSort(): BotSort {
+  try {
+    const v = localStorage.getItem(SORT_STORAGE);
+    return isBotSort(v) ? v : "result";
+  } catch {
+    return "result";
+  }
 }
 
 /**
@@ -467,13 +540,21 @@ export function Bots({
   onOpenPicks: () => void;
 }) {
   const desk = useDesk();
-  const [list, setList] = useState<BotListItem[] | null>(null);
+  const [list, setList] = useState<{ bots: BotListItem[]; riskPct: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [sort, setSort] = useState<BotSort>(storedSort);
   useEffect(() => {
     if (desk !== "crypto" || openId) return;
-    // Порядок задає не API, а застосунок: вимкнені вниз, прибутковіші вище (`sortBots`).
-    api<{ bots: BotListItem[]; riskPct: number }>("/api/bots").then((d) => setList(sortBots(d.bots, d.riskPct ?? 0.5)), (e) => setError(String(e)));
+    api<{ bots: BotListItem[]; riskPct: number }>("/api/bots").then((d) => setList({ bots: d.bots, riskPct: d.riskPct ?? 0.5 }), (e) => setError(String(e)));
   }, [desk, openId]);
+  const chooseSort = (v: BotSort) => {
+    setSort(v);
+    try {
+      localStorage.setItem(SORT_STORAGE, v);
+    } catch {
+      /* приватний режим браузера: вибір живе до перезавантаження */
+    }
+  };
   // Асистент і решта родини працюють в обох режимах, тож їхні сторінки відкриваються до перевірки на крипто.
   if (openId === AI_BOT.id) {
     return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenReport={onOpenReport} onOpenPicks={onOpenPicks} />;
@@ -510,7 +591,14 @@ export function Bots({
       </p>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
       {!list && !error && <Skeleton height={190} />}
-      {list?.map((b) => <BotCard key={b.id} b={b} onOpen={() => onOpen(b.id)} />)}
+      {list && (
+        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+          <span style={label}>Порядок</span>
+          <Segmented options={SORT_OPTIONS} value={sort} onChange={chooseSort} size="sm" />
+          <span style={{ fontSize: 11, color: c.faint }}>{SORT_HINT[sort]} Вимкнені боти завжди внизу.</span>
+        </div>
+      )}
+      {list && sortBots(list.bots, list.riskPct, sort).map((b) => <BotCard key={b.id} b={b} onOpen={() => onOpen(b.id)} riskPct={list.riskPct} />)}
     </>
   );
 }

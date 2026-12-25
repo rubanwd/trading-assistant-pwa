@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { BotMode } from "../shared/bots";
 import { parseDesk, type Desk } from "../shared/desk";
 
 /**
@@ -19,6 +20,8 @@ export const c = {
   down: "#F6465D",
   violet: "#A88BFF",
   yellow: "#F0B90B",
+  teal: "#2BC8C8",
+  pink: "#FF7AB6",
 };
 export const card = {
   background: `linear-gradient(180deg, ${c.card2} 0%, ${c.card} 100%)`,
@@ -39,6 +42,36 @@ export const dim = { ...p, fontSize: 13, color: c.dim } as const;
 const button = { minHeight: 48, borderRadius: 12, font: "600 15px Inter, system-ui, sans-serif", padding: "0 16px" } as const;
 export const primary = { ...button, border: 0, background: c.blue, color: c.bg } as const;
 export const secondary = { ...button, border: `1px solid ${c.line}`, background: "transparent", color: c.ink } as const;
+
+/**
+ * Тип стратегії бота: короткий ярлик і колір для картки в списку. Ключі — `BotMode` плюс `ai`
+ * (родина асистента, яка нічого не виставляє). Колір тут лише розрізняє типи між собою:
+ * прибутковість картки показують фон і число, а не цей ярлик.
+ */
+export const STRATEGY: Record<BotMode | "ai", { text: string; color: string }> = {
+  ai: { text: "Ідеї ШІ", color: c.blue },
+  channel: { text: "Тренд каналу", color: c.up },
+  trend: { text: "Тренд кошика", color: c.up },
+  breakout: { text: "Пробій", color: c.orange },
+  fade: { text: "Контртренд", color: c.violet },
+  counter: { text: "Контртренд ×5", color: c.violet },
+  profile: { text: "Рівні обсягу", color: c.yellow },
+  event: { text: "Події", color: c.pink },
+  spike: { text: "Стрибок обсягу", color: c.pink },
+  carry: { text: "Фандинг", color: c.teal },
+};
+
+/**
+ * Фон і рамка картки бота за результатом: у плюсі зелений відтінок, у мінусі червоний,
+ * без результату й у вимкнених — звичайний. Колір дублює число на картці, а не замінює його.
+ */
+export function resultCard(resultPct: number | null, enabled: boolean) {
+  // Вимкнений бот блідне, але відтінок результату лишається: його числа нікуди не поділись.
+  const off = enabled ? null : { opacity: 0.68 };
+  if (resultPct === null || resultPct === 0) return { ...card, ...off };
+  const tint = resultPct > 0 ? c.up : c.down;
+  return { ...card, background: `linear-gradient(180deg, ${tint}${enabled ? "1A" : "12"} 0%, ${c.card} 72%)`, borderColor: `${tint}${enabled ? "55" : "33"}`, ...off };
+}
 
 export const KIND: Record<string, string> = { morning: "Ранковий", evening: "Вечірній", weekly: "Тижневий" };
 
