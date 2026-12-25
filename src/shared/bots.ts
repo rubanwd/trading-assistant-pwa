@@ -36,11 +36,17 @@ export interface BotInfo {
   mode: BotMode;
   /** Одне речення для списку ботів. */
   summary: string;
+  /**
+   * Коли бота додали — номер міграції, якою він з'явився. Число не має іншого сенсу, крім порядку:
+   * воно лише дає списку сортування «спершу нові». Боти однієї міграції лишаються в порядку `BOTS`.
+   */
+  since: number;
 }
 
 export const BOTS: BotInfo[] = [
   {
     id: "hvt",
+    since: 13,
     name: "High Value Tube",
     desk: "crypto",
     mode: "fade",
@@ -48,6 +54,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "hvb",
+    since: 14,
     name: "High Value Breakout",
     desk: "crypto",
     mode: "breakout",
@@ -55,6 +62,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "c2010",
+    since: 16,
     name: "Channel 20/10",
     desk: "crypto",
     mode: "channel",
@@ -63,6 +71,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "cm5",
+    since: 36,
     name: "Channel Multi 5",
     desk: "crypto",
     mode: "channel",
@@ -71,6 +80,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "cm10",
+    since: 36,
     name: "Channel Multi 10",
     desk: "crypto",
     mode: "channel",
@@ -79,6 +89,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "carry",
+    since: 17,
     name: "Funding Carry",
     desk: "crypto",
     mode: "carry",
@@ -86,6 +97,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "trend",
+    since: 18,
     name: "Trend Basket",
     desk: "crypto",
     mode: "trend",
@@ -93,6 +105,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "vp",
+    since: 20,
     name: "Volume Profile",
     desk: "crypto",
     mode: "profile",
@@ -100,6 +113,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "ctr",
+    since: 21,
     name: "Counter Trend",
     desk: "crypto",
     mode: "counter",
@@ -108,6 +122,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "ctb",
+    since: 33,
     name: "Counter Trend Bull",
     desk: "crypto",
     mode: "counter",
@@ -116,6 +131,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "cts",
+    since: 32,
     name: "Counter Trend Short",
     desk: "crypto",
     mode: "counter",
@@ -124,6 +140,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "csr",
+    since: 34,
     name: "Counter Trend Short Raw",
     desk: "crypto",
     mode: "counter",
@@ -132,6 +149,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "ctd",
+    since: 32,
     name: "Counter Trend Dual",
     desk: "crypto",
     mode: "counter",
@@ -140,6 +158,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "cdr",
+    since: 34,
     name: "Counter Trend Dual Raw",
     desk: "crypto",
     mode: "counter",
@@ -148,6 +167,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "evt",
+    since: 24,
     name: "Event Driven",
     desk: "crypto",
     mode: "event",
@@ -156,6 +176,7 @@ export const BOTS: BotInfo[] = [
   },
   {
     id: "spk",
+    since: 29,
     name: "Volume Spike",
     desk: "crypto",
     mode: "spike",
@@ -1316,6 +1337,9 @@ export function spikeConfig(values: Record<string, unknown>): SpikeConfig {
  */
 export interface BotRankInput {
   enabled: boolean;
+  /** Тип стратегії й час появи: потрібні сортуванням «за типом» і «спершу нові». */
+  mode?: BotMode;
+  since?: number;
   stats30?: { closed: number; totalR: number };
   carry?: { days: number; netPct: number };
   counter?: { days: number; netPct: number };
@@ -1340,18 +1364,38 @@ export function botResultPct(b: BotRankInput, riskPct: number): number | null {
   return null;
 }
 
+/** Чим сортувати список ботів: прибутковістю, типом стратегії або часом появи. */
+export const BOT_SORTS = ["result", "strategy", "new"] as const;
+export type BotSort = (typeof BOT_SORTS)[number];
+export const isBotSort = (v: unknown): v is BotSort => typeof v === "string" && (BOT_SORTS as readonly string[]).includes(v);
+
+/** Порядок типів стратегій у сортуванні «за типом»: споріднені боти стоять поруч. */
+export const MODE_ORDER: BotMode[] = ["channel", "trend", "breakout", "fade", "counter", "profile", "event", "spike", "carry"];
+
 /**
- * Порядок списку: спершу увімкнені, вимкнені завжди внизу; усередині кожної групи — від
- * найприбутковішого до найзбитковішого, а боти без результату після тих, у кого він є
- * (між собою — у порядку `BOTS`). Сортування стабільне: `sort` в JS зберігає порядок рівних.
+ * Порядок списку. У всіх варіантах вимкнені боти внизу: вони нічого не ставлять, і тримати їх
+ * серед робочих лише заважає. Усередині кожної групи:
+ * `result` — від найприбутковішого до найзбитковішого, боти без результату після тих, у кого він є;
+ * `strategy` — за типом стратегії (`MODE_ORDER`), усередині типу знову за результатом;
+ * `new` — спершу ті, кого додали останніми (`since` — номер міграції, якою бот з'явився).
+ * Сортування стабільне: `sort` в JS зберігає порядок рівних, тож боти однієї міграції лишаються в порядку `BOTS`.
  */
-export function sortBots<T extends BotRankInput>(bots: T[], riskPct: number): T[] {
+export function sortBots<T extends BotRankInput>(bots: T[], riskPct: number, sort: BotSort = "result"): T[] {
   const pct = new Map<T, number | null>(bots.map((b) => [b, botResultPct(b, riskPct)]));
-  return [...bots].sort((a, b) => {
-    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+  const byResult = (a: T, b: T) => {
     const x = pct.get(a) ?? null;
     const y = pct.get(b) ?? null;
     if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
     return y - x;
+  };
+  return [...bots].sort((a, b) => {
+    if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+    if (sort === "new") return (b.since ?? 0) - (a.since ?? 0);
+    if (sort === "strategy") {
+      const ia = MODE_ORDER.indexOf(a.mode as BotMode);
+      const ib = MODE_ORDER.indexOf(b.mode as BotMode);
+      if (ia !== ib) return (ia < 0 ? MODE_ORDER.length : ia) - (ib < 0 ? MODE_ORDER.length : ib);
+    }
+    return byResult(a, b);
   });
 }

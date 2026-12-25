@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BOT_DEFAULTS, botKeys, BOTS, botResultPct, sortBots, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type BotRankInput, type TubeConfig } from "../src/shared/bots";
+import { BOT_DEFAULTS, botKeys, BOTS, botResultPct, MODE_ORDER, sortBots, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type BotRankInput, type TubeConfig } from "../src/shared/bots";
 import { validateSettings } from "../src/shared/settings";
 import { AI_ANALYST_RULES, AI_DEFAULTS, AI_EXTRA_IDS, aiConfig, aiEnabled, aiKeys } from "../src/shared/aiBots";
 import { aiSystem } from "../src/worker/pickPrompts";
@@ -435,6 +435,33 @@ describe("порядок ботів у списку", () => {
       r("hvb", { enabled: false, stats30: { closed: 48, totalR: -8.14 } }),
     ];
     expect(ids(list)).toEqual(["hvb", "vp", "spk"]);
+  });
+
+  it("за типом стратегії: споріднені поруч, усередині типу — за результатом", () => {
+    const list = [
+      r("ctr", { mode: "counter", counter: { days: 17, netPct: -5 } }),
+      r("c2010", { mode: "channel", stats30: { closed: 1, totalR: 0.4 } }),
+      r("ctb", { mode: "counter", counter: { days: 17, netPct: 33.6 } }),
+      r("carry", { mode: "carry", carry: { days: 30, netPct: 1 } }),
+    ];
+    expect(sortBots(list, 0.5, "strategy").map((b) => b.id)).toEqual(["c2010", "ctb", "ctr", "carry"]);
+  });
+
+  it("спершу нові: за номером міграції, вимкнені все одно внизу", () => {
+    const list = [
+      r("hvt", { mode: "fade", since: 13, stats30: { closed: 10, totalR: 40 } }),
+      r("cm10", { mode: "channel", since: 36, stats30: { closed: 0, totalR: 0 } }),
+      r("cdr", { mode: "counter", since: 34, enabled: false, counter: { days: 3, netPct: 9 } }),
+      r("evt", { mode: "event", since: 24, event: { trades: 5, netR: -2.74 } }),
+    ];
+    expect(sortBots(list, 0.5, "new").map((b) => b.id)).toEqual(["cm10", "evt", "hvt", "cdr"]);
+  });
+
+  it("кожен тип стратегії має місце в порядку й час появи", () => {
+    for (const b of BOTS) {
+      expect(MODE_ORDER).toContain(b.mode);
+      expect(b.since).toBeGreaterThan(0);
+    }
   });
 });
 
