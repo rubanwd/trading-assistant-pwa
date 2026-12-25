@@ -1337,8 +1337,8 @@ export function spikeConfig(values: Record<string, unknown>): SpikeConfig {
  */
 export interface BotRankInput {
   enabled: boolean;
-  /** Тип стратегії й час появи: потрібні сортуванням «за типом» і «спершу нові». */
-  mode?: BotMode;
+  /** Тип стратегії й час появи: потрібні сортуванням «за типом» і «спершу нові». `ai` — родина асистента. */
+  mode?: BotMode | "ai";
   since?: number;
   stats30?: { closed: number; totalR: number };
   carry?: { days: number; netPct: number };
@@ -1370,7 +1370,7 @@ export type BotSort = (typeof BOT_SORTS)[number];
 export const isBotSort = (v: unknown): v is BotSort => typeof v === "string" && (BOT_SORTS as readonly string[]).includes(v);
 
 /** Порядок типів стратегій у сортуванні «за типом»: споріднені боти стоять поруч. */
-export const MODE_ORDER: BotMode[] = ["channel", "trend", "breakout", "fade", "counter", "profile", "event", "spike", "carry"];
+export const MODE_ORDER: (BotMode | "ai")[] = ["ai", "channel", "trend", "breakout", "fade", "counter", "profile", "event", "spike", "carry"];
 
 /**
  * Порядок списку. У всіх варіантах вимкнені боти внизу: вони нічого не ставлять, і тримати їх
@@ -1392,8 +1392,8 @@ export function sortBots<T extends BotRankInput>(bots: T[], riskPct: number, sor
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
     if (sort === "new") return (b.since ?? 0) - (a.since ?? 0);
     if (sort === "strategy") {
-      const ia = MODE_ORDER.indexOf(a.mode as BotMode);
-      const ib = MODE_ORDER.indexOf(b.mode as BotMode);
+      const ia = a.mode ? MODE_ORDER.indexOf(a.mode) : -1;
+      const ib = b.mode ? MODE_ORDER.indexOf(b.mode) : -1;
       if (ia !== ib) return (ia < 0 ? MODE_ORDER.length : ia) - (ib < 0 ? MODE_ORDER.length : ib);
     }
     return byResult(a, b);
