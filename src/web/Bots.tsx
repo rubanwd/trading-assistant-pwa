@@ -177,7 +177,6 @@ function AiCard({ id = "ai", onOpen }: { id?: AiBotId; onOpen: () => void }) {
           рішення за тобою
         </Pill>
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{info.summary}</p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
         <Stat label="Ідей зараз" value={g ? String(g.open) : "—"} sub={g ? `усього ${g.ideas}` : undefined} />
         <Stat
@@ -211,14 +210,14 @@ function AiCard({ id = "ai", onOpen }: { id?: AiBotId; onOpen: () => void }) {
  * далі три нові. Вони не торгують навіть на папері, тож у `/api/bots` їх немає й порядок тут сталий:
  * спершу найстарший, потім нові в порядку спадання середнього R у бектесті.
  */
+/** Ідентифікатори родини асистента: AI Analyst плюс три варіації. Потрібні лічильнику фільтра. */
+const AI_IDS: AiBotId[] = [AI_BOT.id, ...AI_EXTRA_IDS];
+
 function AiFamily({ onOpen }: { onOpen: (id: string) => void }) {
   return (
     <>
       <AiCard onOpen={() => onOpen(AI_BOT.id)} />
-      <p style={{ ...dim, fontSize: 12 }}>
-        Нижче — три варіації того самого асистента: однакова база, різні правила угоди й різні питання до моделі. Вони теж нічого не виставляють, а лише
-        пропонують; їх додано, щоб на живому ринку було видно, яка конфігурація чогось варта.
-      </p>
+      <p style={{ ...dim, fontSize: 12 }}>Нижче — три варіації того самого асистента: однакова база, різні правила угоди й різні питання до моделі.</p>
       {AI_EXTRA_IDS.map((id) => (
         <AiCard key={id} id={id} onOpen={() => onOpen(id)} />
       ))}
@@ -259,16 +258,16 @@ function AiView({
 // ── Список ботів ────────────────────────────────────────────────────────────
 
 /**
- * Спільна рамка картки бота: велика назва, кольоровий ярлик типу стратегії, стан, опис, три числа
- * й рядок про останній крок. Фон картки задає результат (`resultCard`): зелений відтінок у плюсі,
- * червоний у мінусі, звичайний у вимкнених і в тих, у кого результату ще немає.
+ * Спільна рамка картки бота: велика назва, кольоровий ярлик типу стратегії, стан, три числа
+ * й рядок про останній крок. Опису стратегії в картці немає навмисно — він робив список
+ * нечитабельно довгим і живе на сторінці бота. Фон картки задає результат (`resultCard`):
+ * зелений відтінок у плюсі, червоний у мінусі, звичайний у вимкнених і в тих, у кого результату ще немає.
  */
 function CardFrame({
   name,
   mode,
   enabled,
   resultPct,
-  summary,
   tag,
   children,
   footer,
@@ -278,7 +277,6 @@ function CardFrame({
   mode: BotMode;
   enabled: boolean;
   resultPct: number | null;
-  summary: string;
   /** Другий ярлик праворуч від типу: «рішення за тобою» в родини асистента. */
   tag?: ReactNode;
   children: ReactNode;
@@ -305,7 +303,6 @@ function CardFrame({
         </Pill>
         {tag}
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{summary}</p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>{children}</div>
       {footer}
       <span style={{ fontSize: 13, fontWeight: 600, color: c.blue }}>Відкрити →</span>
@@ -322,7 +319,6 @@ function TrendCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
-      summary={b.summary}
       onOpen={onOpen}
       footer={
         last && (
@@ -348,7 +344,6 @@ function CarryCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
-      summary={b.summary}
       onOpen={onOpen}
       footer={
         last && (
@@ -375,7 +370,6 @@ function CounterCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => v
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
-      summary={b.summary}
       onOpen={onOpen}
       footer={
         last && (
@@ -408,7 +402,6 @@ function EventCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
-      summary={b.summary}
       onOpen={onOpen}
       footer={
         last && (
@@ -437,7 +430,6 @@ function SpikeCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
-      summary={b.summary}
       onOpen={onOpen}
       footer={
         last && (
@@ -477,7 +469,6 @@ function BotCard({ b, onOpen, riskPct }: { b: BotListItem; onOpen: () => void; r
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
-      summary={b.summary}
       onOpen={onOpen}
       footer={
         last &&
@@ -503,22 +494,93 @@ function BotCard({ b, onOpen, riskPct }: { b: BotListItem; onOpen: () => void; r
 /** Підписи й пояснення порядку списку; вибір живе в localStorage, бо це смак, а не стан даних. */
 const SORT_OPTIONS: [BotSort, string][] = [
   ["result", "Прибутковість"],
-  ["strategy", "Тип стратегії"],
-  ["new", "Спершу нові"],
+  ["strategy", "Тип"],
+  ["new", "Нові"],
 ];
 const SORT_HINT: Record<BotSort, string> = {
-  result: "Від найприбутковішого до найзбитковішого; боти без закритих угод — після тих, у кого результат уже є.",
+  result: "Прибутковіші вище; боти без закритих угод — після тих, у кого результат уже є.",
   strategy: "Споріднені стратегії поруч, усередині типу — за результатом.",
   new: "Спершу боти, яких додали останніми.",
 };
 const SORT_STORAGE = "botSort";
-function storedSort(): BotSort {
+const FILTER_STORAGE = "botFilter";
+const ONLY_ON_STORAGE = "botOnlyOn";
+
+/** Фільтр за типом стратегії: `all` — усі, решта — ключі `STRATEGY` (`BotMode` плюс `ai`). */
+type BotFilter = "all" | BotMode | "ai";
+const isFilter = (v: unknown): v is BotFilter => v === "all" || (typeof v === "string" && v in STRATEGY);
+const isYesNo = (v: unknown): v is "1" | "0" => v === "1" || v === "0";
+
+function stored<T>(key: string, ok: (v: unknown) => v is T, fallback: T): T {
   try {
-    const v = localStorage.getItem(SORT_STORAGE);
-    return isBotSort(v) ? v : "result";
+    const v = localStorage.getItem(key);
+    return ok(v) ? v : fallback;
   } catch {
-    return "result";
+    return fallback;
   }
+}
+function remember(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    /* приватний режим браузера: вибір живе до перезавантаження */
+  }
+}
+
+/**
+ * Порядок і фільтр списку — вгорі екрана, над усіма картками, щоб їх було видно без прокрутки.
+ * Фільтр за типом стосується й родини асистента: її тип — `ai`.
+ */
+function ListControls({
+  sort,
+  onSort,
+  filter,
+  onFilter,
+  onlyOn,
+  onOnlyOn,
+  counts,
+  offCount,
+}: {
+  sort: BotSort;
+  onSort: (v: BotSort) => void;
+  filter: BotFilter;
+  onFilter: (v: BotFilter) => void;
+  onlyOn: boolean;
+  onOnlyOn: (v: boolean) => void;
+  /** Скільки ботів кожного типу зараз у списку (з урахуванням «лише працюючі»). */
+  counts: Map<BotFilter, number>;
+  offCount: number;
+}) {
+  const chips: BotFilter[] = ["all", ...(Object.keys(STRATEGY) as (BotMode | "ai")[]).filter((k) => (counts.get(k) ?? 0) > 0)];
+  const chip = (on: boolean, col: string) => ({
+    flex: "0 0 auto" as const,
+    minHeight: 30,
+    padding: "0 10px",
+    borderRadius: 999,
+    border: `1px solid ${on ? col : c.line}`,
+    background: on ? `${col}22` : "transparent",
+    color: on ? col : c.dim,
+    font: "600 12px Inter, system-ui, sans-serif",
+    cursor: "pointer",
+  });
+  return (
+    <section style={{ ...card, gap: 8, padding: 12 }}>
+      <Segmented options={SORT_OPTIONS} value={sort} onChange={onSort} size="sm" />
+      <div style={{ display: "flex", gap: 6, overflowX: "auto", paddingBottom: 2 }}>
+        {chips.map((k) => (
+          <button key={k} type="button" onClick={() => onFilter(k)} className="press" style={chip(filter === k, k === "all" ? c.ink : STRATEGY[k].color)}>
+            {k === "all" ? "Усі" : STRATEGY[k].text} {counts.get(k) ?? 0}
+          </button>
+        ))}
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <button type="button" onClick={() => onOnlyOn(!onlyOn)} className="press" style={chip(onlyOn, c.up)}>
+          {onlyOn ? "✓ " : ""}Лише працюючі{offCount ? ` · ${offCount} вимкнено` : ""}
+        </button>
+        <span style={{ fontSize: 11, color: c.faint, flex: 1, minWidth: 180 }}>{SORT_HINT[sort]}</span>
+      </div>
+    </section>
+  );
 }
 
 /**
@@ -542,18 +604,24 @@ export function Bots({
   const desk = useDesk();
   const [list, setList] = useState<{ bots: BotListItem[]; riskPct: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [sort, setSort] = useState<BotSort>(storedSort);
+  const [sort, setSort] = useState<BotSort>(() => stored(SORT_STORAGE, isBotSort, "result"));
+  const [filter, setFilter] = useState<BotFilter>(() => stored(FILTER_STORAGE, isFilter, "all"));
+  const [onlyOn, setOnlyOn] = useState<boolean>(() => stored(ONLY_ON_STORAGE, isYesNo, "0") === "1");
   useEffect(() => {
     if (desk !== "crypto" || openId) return;
     api<{ bots: BotListItem[]; riskPct: number }>("/api/bots").then((d) => setList({ bots: d.bots, riskPct: d.riskPct ?? 0.5 }), (e) => setError(String(e)));
   }, [desk, openId]);
   const chooseSort = (v: BotSort) => {
     setSort(v);
-    try {
-      localStorage.setItem(SORT_STORAGE, v);
-    } catch {
-      /* приватний режим браузера: вибір живе до перезавантаження */
-    }
+    remember(SORT_STORAGE, v);
+  };
+  const chooseFilter = (v: BotFilter) => {
+    setFilter(v);
+    remember(FILTER_STORAGE, v);
+  };
+  const chooseOnlyOn = (v: boolean) => {
+    setOnlyOn(v);
+    remember(ONLY_ON_STORAGE, v ? "1" : "0");
   };
   // Асистент і решта родини працюють в обох режимах, тож їхні сторінки відкриваються до перевірки на крипто.
   if (openId === AI_BOT.id) {
@@ -582,23 +650,40 @@ export function Bots({
   if (bot === "evt") return <EventView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "spk") return <SpikeView key={bot} onBack={() => onOpen(null)} />;
   if (bot) return <BotView key={bot} id={bot} onBack={() => onOpen(null)} />;
+  // Родина асистента рахується як окремий тип `ai`: фільтр ховає і її.
+  const papers = (list?.bots ?? []).filter((b) => !onlyOn || b.enabled);
+  const counts = new Map<BotFilter, number>([
+    ["all", papers.length + AI_IDS.length],
+    ["ai", AI_IDS.length],
+  ]);
+  for (const b of papers) counts.set(b.mode, (counts.get(b.mode) ?? 0) + 1);
+  const offCount = (list?.bots ?? []).filter((b) => !b.enabled).length;
+  const showAi = filter === "all" || filter === "ai";
+  const shown = sortBots(papers.filter((b) => filter === "all" || b.mode === filter), list?.riskPct ?? 0.5, sort);
   return (
     <>
-      <AiFamily onOpen={onOpen} />
-      <p style={{ ...p, color: c.dim }}>
-        Решта ботів самі «ставлять» ордери за правилами коду й ведуть облік кожного. Поки це паперова торгівля на живих даних Bybit:
-        ордери на біржу не йдуть, виконання, тейк і стоп рахує код за свічками.
-      </p>
+      {list && (
+        <ListControls
+          sort={sort}
+          onSort={chooseSort}
+          filter={filter}
+          onFilter={chooseFilter}
+          onlyOn={onlyOn}
+          onOnlyOn={chooseOnlyOn}
+          counts={counts}
+          offCount={offCount}
+        />
+      )}
+      {showAi && <AiFamily onOpen={onOpen} />}
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
       {!list && !error && <Skeleton height={190} />}
-      {list && (
-        <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-          <span style={label}>Порядок</span>
-          <Segmented options={SORT_OPTIONS} value={sort} onChange={chooseSort} size="sm" />
-          <span style={{ fontSize: 11, color: c.faint }}>{SORT_HINT[sort]} Вимкнені боти завжди внизу.</span>
-        </div>
+      {list && filter !== "ai" && (
+        <p style={{ ...dim, fontSize: 12 }}>
+          Решта ботів самі «ставлять» ордери за правилами коду. Це паперова торгівля на живих даних Bybit: ордери на біржу не йдуть, виконання рахує код за свічками.
+        </p>
       )}
-      {list && sortBots(list.bots, list.riskPct, sort).map((b) => <BotCard key={b.id} b={b} onOpen={() => onOpen(b.id)} riskPct={list.riskPct} />)}
+      {shown.map((b) => <BotCard key={b.id} b={b} onOpen={() => onOpen(b.id)} riskPct={list!.riskPct} />)}
+      {list && !shown.length && !showAi && <p style={{ ...dim, fontSize: 13 }}>Під цей фільтр не підпадає жоден бот.</p>}
     </>
   );
 }
