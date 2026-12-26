@@ -140,6 +140,7 @@ import { BinanceFutures } from "./market/binance";
 import { BybitLinear } from "./market/bybit";
 import { FailoverMarket } from "./market/failover";
 import type { Candle, MarketData } from "./market/types";
+import { nextPause, splitFeeds, type FeedPauses } from "./news/pause";
 import { newsHash, parseFeed } from "./news/rss";
 import { categoriesFor, sanitizeTriage, triageSchema, triageSystem, triageUser, type TriageInput } from "./news/triage";
 import { CRYPTO_LEADER, DESK_LABEL, deskKey, parseDesk, STOCKS_LEADER_DEFAULT, usSessionOpen, usTradingDay, type Desk } from "../shared/desk";
@@ -291,6 +292,10 @@ interface SignalRow {
 }
 
 const HOUR = 3_600_000;
+/** Скільки рушій тримає прочитані налаштування, не перечитуючи таблицю (див. settingsMap). */
+const SETTINGS_TTL_MS = 60_000;
+/** Паузи стрічок новин у сховищі рушія, окремо на кожен режим (функції — у news/pause.ts). */
+const feedPauseKey = (desk: Desk): string => `news-pause:${desk}`;
 const SIDE_NAME = { long: "лонг", short: "шорт" } as const;
 
 const BOT_CHUNK = 5;
@@ -1262,11 +1267,15 @@ export class Engine extends DurableObject<Env> {
   private settingsCache: { at: number; values: Map<string, unknown> } | null = null;
 
   /**
-   * Усі налаштування одним запитом і кеш на кілька секунд: на безкоштовному плані за один запуск
-   * можна не більше 50 звернень до бази. Кожен крок циклу починає зі свіжого читання.
+   * Усі налаштування одним запитом і кеш: на безкоштовному плані за один запуск можна не більше
+   * 50 звернень до бази, а на добу — 5 млн прочитаних рядків на весь рахунок.
+   *
+   * Кеш тримається хвилину, а не 5 секунд, як було: читань цієї таблиці виходило 3 496 на добу по 287 рядків
+   * (1.0 млн рядків, п'ята частина добового ліміту), бо майже кожен крок циклу читав її наново. Зміна
+   * налаштування доходить до рушія протягом хвилини — цикл іде раз на годину, тож це нічого не змінює.
    */
   private async settingsMap(): Promise<Map<string, unknown>> {
-    if (this.settingsCache && Date.now() - this.settingsCache.at < 5_000) return this.settingsCache.values;
+    if (this.settingsCache && Date.now() - this.settingsCache.at < SETTINGS_TTL_MS) return this.settingsCache.values;
     const rows = await this.env.DB.prepare("SELECT key, value FROM settings").all<{ key: string; value: string }>();
     const values = new Map<string, unknown>();
     for (const r of rows.results) {
@@ -1283,6 +1292,29 @@ export class Engine extends DurableObject<Env> {
   private async setting<T>(key: string, fallback: T): Promise<T> {
     const value = (await this.settingsMap()).get(key);
     return value === undefined ? fallback : (value as T);
+  }
+
+  /**
+   * Кілька ключів замість усієї таблиці. Швидкий Cron будиться кожні 2 хвилини й здебільшого одразу виходить,
+   * тож читати заради двох прапорців усі 287 рядків налаштувань (207 тис. рядків на добу) немає за що.
+   */
+  private async settingsSome(keys: string[]): Promise<Record<string, unknown>> {
+    if (this.settingsCache && Date.now() - this.settingsCache.at < SETTINGS_TTL_MS) {
+      const cached = this.settingsCache.values;
+      return Object.fromEntries(keys.map((k) => [k, cached.get(k)]));
+    }
+    const rows = await this.env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`)
+      .bind(...keys)
+      .all<{ key: string; value: string }>();
+    const values: Record<string, unknown> = {};
+    for (const r of rows.results) {
+      try {
+        values[r.key] = JSON.parse(r.value);
+      } catch {
+        // Пошкоджене значення: візьметься значення за замовчуванням.
+      }
+    }
+    return values;
   }
 
   private async logRun(kind: string, started: number, detail: unknown, error: string | null, desk: Desk | null = null): Promise<void> {
@@ -1414,9 +1446,14 @@ export class Engine extends DurableObject<Env> {
     const feeds = (await this.setting<{ source: string; url: string }[]>(deskKey(desk, "news_feeds"), [])).filter(
       (f) => typeof f?.source === "string" && typeof f?.url === "string" && f.url.startsWith("https://"),
     );
+    // Стрічка, що відмовила, йде на паузу, яка подвоюється: coindesk віддавав 429 кожні півгодини сім діб поспіль,
+    // і кожен такий цикл витрачав запит намарно й писав червоний рядок у журнал.
+    const paused = (await this.ctx.storage.get<FeedPauses>(feedPauseKey(desk))) ?? {};
+    let pausesChanged = false;
+    const { due, waiting } = splitFeeds(feeds, paused, now);
     let added = 0;
     await Promise.all(
-      feeds.map(async (feed) => {
+      due.map(async (feed) => {
         try {
           const res = await this.http(feed.url, {
             headers: { accept: "application/rss+xml, application/atom+xml, application/xml, text/xml" },
@@ -1443,9 +1480,20 @@ export class Engine extends DurableObject<Env> {
           added += results.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
         } catch (e) {
           errors.push(`${feed.source}: ${String(e)}`);
+          paused[feed.source] = nextPause(paused[feed.source], now);
+          pausesChanged = true;
         }
       }),
     );
+    // Стрічка без свіжих новин виходить раніше (`return`), тож пауза з неї знімається аж тут.
+    for (const feed of due) {
+      if (!errors.some((e) => e.startsWith(`${feed.source}: `)) && paused[feed.source]) {
+        delete paused[feed.source];
+        pausesChanged = true;
+      }
+    }
+    if (pausesChanged) await this.ctx.storage.put(feedPauseKey(desk), paused);
+    const feedErrors = errors.length;
 
     let triaged = 0;
     let skipped: string | null = null;
@@ -1482,8 +1530,12 @@ export class Engine extends DurableObject<Env> {
     } catch (e) {
       errors.push(`сортувальник: ${String(e)}`);
     }
-    await this.logRun("news", started, { feeds: feeds.length, added, triaged, skipped, errors }, errors.length ? errors.join("; ") : null, desk);
-    if (errors.length && !added && !triaged) throw new Error(errors.join("; "));
+    // Червоним крок стає, лише коли не лишилось жодної робочої стрічки або впав сортувальник: доти відмова однієї
+    // стрічки видно в detail.errors, але цикл вважається вдалим — інакше постійний 429 ховав би справжні поломки.
+    const dead = due.length > 0 && feedErrors === due.length;
+    const fatal = errors.length > feedErrors || dead ? errors.join("; ") : null;
+    await this.logRun("news", started, { feeds: feeds.length, tried: due.length, waiting, added, triaged, skipped, errors }, fatal, desk);
+    if (fatal && !added && !triaged) throw new Error(fatal);
   }
 
   // ── Прогнози ─────────────────────────────────────────────────────────────
@@ -2842,9 +2894,11 @@ export class Engine extends DurableObject<Env> {
    */
   async pulse(): Promise<{ checked: boolean; fresh: number; queued: number; error?: string }> {
     const started = Date.now();
+    // Вимкнений бот або вимкнений швидкий шлях не витрачають ні запитів, ні звернень до бази:
+    // спершу два прапорці окремим запитом, і лише потім, якщо бот працює, уся таблиця налаштувань.
+    const gate = await this.settingsSome([botEnabledKey("evt"), "evt_fast_pulse"]);
+    if (gate[botEnabledKey("evt")] === "off" || gate.evt_fast_pulse === "off") return { checked: false, fresh: 0, queued: 0 };
     const values = Object.fromEntries(await this.settingsMap());
-    // Вимкнений бот або вимкнений швидкий шлях не витрачають ні запитів, ні звернень до бази.
-    if (values[botEnabledKey("evt")] === "off" || values.evt_fast_pulse === "off") return { checked: false, fresh: 0, queued: 0 };
     const cfg = eventConfig(values);
     const now = Date.now();
     const symbols = await this.eventSymbols(now, cfg, true);

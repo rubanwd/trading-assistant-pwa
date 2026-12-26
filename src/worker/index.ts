@@ -92,17 +92,38 @@ async function leaderOf(db: D1Database, desk: Desk): Promise<string> {
   return typeof v === "string" ? v : STOCKS_LEADER_DEFAULT;
 }
 
+interface RunRow {
+  id: number;
+  kind: string;
+  started_at: string;
+  status: string;
+  duration_ms: number;
+  detail: string | null;
+  error: string | null;
+}
+
+/**
+ * Останній запуск заданого виду (і режиму, якщо він заданий). Сортування за id, як і в індексах
+ * `runs_kind_id` / `runs_desk_kind_id`, тож з бази береться рівно один рядок.
+ */
+function latestRun(db: D1Database, kind: string, desk: Desk | null): Promise<RunRow | null> {
+  const where = desk ? "kind = ? AND desk = ?" : "kind = ?";
+  const sql = `SELECT id, kind, started_at, status, duration_ms, detail, error FROM runs WHERE ${where} ORDER BY id DESC LIMIT 1`;
+  const stmt = desk ? db.prepare(sql).bind(kind, desk) : db.prepare(sql).bind(kind);
+  return stmt.first<RunRow>();
+}
+
 /** Пульс системи для сторінки бота «AI Analyst»: останній скан, останній звіт, витрати за місяць. */
 app.get("/api/status", async (c) => {
   const db = c.env.DB;
   const desk = deskOf(c);
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const [last, report, spent, budget, cycle, ctx, search, opts] = await Promise.all([
-    db
-      .prepare("SELECT kind, started_at, status, duration_ms, detail, error FROM runs WHERE (kind = 'scan' AND desk = ?) OR kind = 'probe' ORDER BY id DESC LIMIT 1")
-      .bind(desk)
-      .first<{ kind: string; started_at: string; status: string; duration_ms: number; detail: string | null; error: string | null }>(),
+  const [scanRun, probeRun, report, spent, budget, cycle, ctx, search, opts] = await Promise.all([
+    // Два окремі пошуки замість одного з OR: OR змушував SQLite зібрати всі рядки обох видів і відсортувати їх
+    // (на добу це були сотні тисяч прочитаних рядків), а так кожен запит бере по індексу рівно один рядок.
+    latestRun(db, "scan", desk),
+    latestRun(db, "probe", null),
     db.prepare("SELECT id, kind, date, body, created_at FROM reports WHERE desk = ? ORDER BY created_at DESC LIMIT 1").bind(desk).first<ReportRow>(),
     db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM llm_calls WHERE ts >= ?").bind(monthStart).first<{ usd: number }>(),
     db.prepare("SELECT value FROM settings WHERE key = 'llm_budget_usd'").first<{ value: string }>(),
@@ -120,6 +141,8 @@ app.get("/api/status", async (c) => {
       .first<{ started_at: string; detail: string }>(),
     settingValues(db, ["stocks_enabled", "stocks_benchmark"]),
   ]);
+  // Новіший зі сканування й проби — як робив попередній запит з OR і ORDER BY id DESC.
+  const last = [scanRun, probeRun].filter((r): r is RunRow => r !== null).sort((a, b) => b.id - a.id)[0] ?? null;
   const leader = desk === "crypto" ? CRYPTO_LEADER : typeof opts.stocks_benchmark === "string" ? opts.stocks_benchmark : STOCKS_LEADER_DEFAULT;
   // Запас до ліміту безкоштовного плану: найбільша кількість зовнішніх запитів за один крок циклу.
   const steps = cycle ? ((JSON.parse(cycle.detail) as { steps?: { requests: number; error?: string }[] }).steps ?? []) : [];
@@ -133,7 +156,7 @@ app.get("/api/status", async (c) => {
     desk,
     enabled: desk === "crypto" || opts.stocks_enabled !== "off",
     leader: { symbol: leader, price: price?.price ?? null, at: price?.at ?? null },
-    lastRun: last ? { ...last, detail: last.detail ? JSON.parse(last.detail) : null } : null,
+    lastRun: last ? { kind: last.kind, started_at: last.started_at, status: last.status, duration_ms: last.duration_ms, error: last.error, detail: last.detail ? JSON.parse(last.detail) : null } : null,
     lastReport: report ? reportCard(report) : null,
     context: ctx?.context ? { ...(JSON.parse(ctx.context) as object), at: ctx.at } : null,
     spend: { monthUsd: spent?.usd ?? 0, budgetUsd: budget ? Number(JSON.parse(budget.value)) : null },
