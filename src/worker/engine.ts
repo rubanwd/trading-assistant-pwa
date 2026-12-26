@@ -291,6 +291,8 @@ interface SignalRow {
 }
 
 const HOUR = 3_600_000;
+/** Скільки рушій тримає прочитані налаштування, не перечитуючи таблицю (див. settingsMap). */
+const SETTINGS_TTL_MS = 60_000;
 const SIDE_NAME = { long: "лонг", short: "шорт" } as const;
 
 const BOT_CHUNK = 5;
@@ -1262,11 +1264,15 @@ export class Engine extends DurableObject<Env> {
   private settingsCache: { at: number; values: Map<string, unknown> } | null = null;
 
   /**
-   * Усі налаштування одним запитом і кеш на кілька секунд: на безкоштовному плані за один запуск
-   * можна не більше 50 звернень до бази. Кожен крок циклу починає зі свіжого читання.
+   * Усі налаштування одним запитом і кеш: на безкоштовному плані за один запуск можна не більше
+   * 50 звернень до бази, а на добу — 5 млн прочитаних рядків на весь рахунок.
+   *
+   * Кеш тримається хвилину, а не 5 секунд, як було: читань цієї таблиці виходило 3 496 на добу по 287 рядків
+   * (1.0 млн рядків, п'ята частина добового ліміту), бо майже кожен крок циклу читав її наново. Зміна
+   * налаштування доходить до рушія протягом хвилини — цикл іде раз на годину, тож це нічого не змінює.
    */
   private async settingsMap(): Promise<Map<string, unknown>> {
-    if (this.settingsCache && Date.now() - this.settingsCache.at < 5_000) return this.settingsCache.values;
+    if (this.settingsCache && Date.now() - this.settingsCache.at < SETTINGS_TTL_MS) return this.settingsCache.values;
     const rows = await this.env.DB.prepare("SELECT key, value FROM settings").all<{ key: string; value: string }>();
     const values = new Map<string, unknown>();
     for (const r of rows.results) {
@@ -1283,6 +1289,29 @@ export class Engine extends DurableObject<Env> {
   private async setting<T>(key: string, fallback: T): Promise<T> {
     const value = (await this.settingsMap()).get(key);
     return value === undefined ? fallback : (value as T);
+  }
+
+  /**
+   * Кілька ключів замість усієї таблиці. Швидкий Cron будиться кожні 2 хвилини й здебільшого одразу виходить,
+   * тож читати заради двох прапорців усі 287 рядків налаштувань (207 тис. рядків на добу) немає за що.
+   */
+  private async settingsSome(keys: string[]): Promise<Record<string, unknown>> {
+    if (this.settingsCache && Date.now() - this.settingsCache.at < SETTINGS_TTL_MS) {
+      const cached = this.settingsCache.values;
+      return Object.fromEntries(keys.map((k) => [k, cached.get(k)]));
+    }
+    const rows = await this.env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`)
+      .bind(...keys)
+      .all<{ key: string; value: string }>();
+    const values: Record<string, unknown> = {};
+    for (const r of rows.results) {
+      try {
+        values[r.key] = JSON.parse(r.value);
+      } catch {
+        // Пошкоджене значення: візьметься значення за замовчуванням.
+      }
+    }
+    return values;
   }
 
   private async logRun(kind: string, started: number, detail: unknown, error: string | null, desk: Desk | null = null): Promise<void> {
@@ -2842,9 +2871,11 @@ export class Engine extends DurableObject<Env> {
    */
   async pulse(): Promise<{ checked: boolean; fresh: number; queued: number; error?: string }> {
     const started = Date.now();
+    // Вимкнений бот або вимкнений швидкий шлях не витрачають ні запитів, ні звернень до бази:
+    // спершу два прапорці окремим запитом, і лише потім, якщо бот працює, уся таблиця налаштувань.
+    const gate = await this.settingsSome([botEnabledKey("evt"), "evt_fast_pulse"]);
+    if (gate[botEnabledKey("evt")] === "off" || gate.evt_fast_pulse === "off") return { checked: false, fresh: 0, queued: 0 };
     const values = Object.fromEntries(await this.settingsMap());
-    // Вимкнений бот або вимкнений швидкий шлях не витрачають ні запитів, ні звернень до бази.
-    if (values[botEnabledKey("evt")] === "off" || values.evt_fast_pulse === "off") return { checked: false, fresh: 0, queued: 0 };
     const cfg = eventConfig(values);
     const now = Date.now();
     const symbols = await this.eventSymbols(now, cfg, true);
