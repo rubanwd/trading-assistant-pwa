@@ -14,6 +14,8 @@ import {
   type LiveInstrument,
   type LiveIntent,
 } from "../src/shared/live";
+import { checkKeyPair, exchangeHost, keyTail } from "../src/shared/live";
+import { credentials, keyStates, type ExchangeKeyRow } from "../src/worker/live/keys";
 import { reconcile, SKIP_REASON, type LiveAction } from "../src/worker/live/reconcile";
 import { BybitAccount } from "../src/worker/exchange/bybit";
 import { BinanceAccount } from "../src/worker/exchange/binance";
@@ -426,5 +428,85 @@ describe("підпис запитів Binance", () => {
     expect(orders[1]).toContain("type=STOP_MARKET");
     expect(orders[1]).toContain("closePosition=true");
     expect(orders[2]).toContain("type=TAKE_PROFIT_MARKET");
+  });
+});
+
+// ── Ключі бірж ──────────────────────────────────────────────────────────────
+
+/** Найменша підробка D1: тільки те, що потрібно `keys.ts` — один рядок за біржею та всі рядки. */
+function fakeDb(rows: Partial<Record<"bybit" | "binance", Omit<ExchangeKeyRow, "exchange">>>): D1Database {
+  const list = Object.entries(rows).map(([exchange, r]) => ({ exchange, ...r }));
+  const prepare = () => {
+    let args: unknown[] = [];
+    const stmt = {
+      bind: (...a: unknown[]) => {
+        args = a;
+        return stmt;
+      },
+      first: async () => list.find((r) => r.exchange === args[0]) ?? null,
+      all: async () => ({ results: list }),
+      run: async () => ({}),
+    };
+    return stmt;
+  };
+  return { prepare } as unknown as D1Database;
+}
+
+const ROW: Omit<ExchangeKeyRow, "exchange"> = { api_key: "pageKEY1234abcd", api_secret: "pageSECRET9876wxyz", demo: "off", updated_at: "2026-12-27T22:00:00.000Z" };
+
+describe("ключі бірж", () => {
+  it("перевіряє форму ключа, а не його правильність", () => {
+    expect(checkKeyPair("", "secret12345")).toBe("Ключ порожній");
+    expect(checkKeyPair("short", "secret12345")).toContain("закороткий");
+    expect(checkKeyPair("x".repeat(129), "secret12345")).toContain("задовгий");
+    expect(checkKeyPair("key with space", "secret12345")).toContain("пробіл");
+    expect(checkKeyPair("key\"quoted\"x", "secret12345")).toContain("символи");
+    expect(checkKeyPair("abcDEF1234567890", "AbCdEf-_1234/5678+=")).toBeNull();
+  });
+
+  it("показує лише хвіст ключа", () => {
+    expect(keyTail("pageKEY1234abcd")).toBe("abcd");
+  });
+
+  it("знає демо-адреси обох бірж", () => {
+    expect(exchangeHost("bybit", false)).toBe("https://api.bybit.com");
+    expect(exchangeHost("bybit", true)).toBe("https://api-demo.bybit.com");
+    expect(exchangeHost("binance", false)).toBe("https://fapi.binance.com");
+    expect(exchangeHost("binance", true)).toBe("https://testnet.binancefuture.com");
+  });
+
+  it("ключ зі сторінки має перевагу над секретом", async () => {
+    const got = await credentials(fakeDb({ bybit: ROW }), "bybit", { key: "secretKEY123456", secret: "secretSECRET123" });
+    expect(got).toEqual({ key: ROW.api_key, secret: ROW.api_secret, demo: false });
+  });
+
+  it("без рядка в базі бере секрет, а без секрету — нічого", async () => {
+    const db = fakeDb({});
+    expect(await credentials(db, "bybit", { key: "secretKEY123456", secret: "secretSECRET123" })).toEqual({
+      key: "secretKEY123456",
+      secret: "secretSECRET123",
+      demo: false,
+    });
+    expect(await credentials(db, "bybit", {})).toBeNull();
+    expect(await credentials(db, "bybit", { key: "secretKEY123456" })).toBeNull();
+  });
+
+  it("демо-режим задається лише ключем зі сторінки", async () => {
+    const got = await credentials(fakeDb({ binance: { ...ROW, demo: "on" } }), "binance", {});
+    expect(got?.demo).toBe(true);
+  });
+
+  it("стан ключів не містить самих значень", async () => {
+    const states = await keyStates(fakeDb({ bybit: ROW }), { bybit: true, binance: true });
+    const asText = JSON.stringify(states);
+    expect(asText).not.toContain(ROW.api_key);
+    expect(asText).not.toContain(ROW.api_secret);
+    expect(states.bybit).toEqual({ set: true, source: "page", tail: "abcd", demo: false, updatedAt: ROW.updated_at, secretToo: true });
+    expect(states.binance).toEqual({ set: true, source: "secret", tail: null, demo: false, updatedAt: null, secretToo: true });
+  });
+
+  it("без ключів стан порожній", async () => {
+    const states = await keyStates(fakeDb({}), { bybit: false, binance: false });
+    expect(states.bybit).toEqual({ set: false, source: null, tail: null, demo: false, updatedAt: null, secretToo: false });
   });
 });

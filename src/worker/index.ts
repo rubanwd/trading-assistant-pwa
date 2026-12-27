@@ -10,7 +10,9 @@ const FAST_CRON = "*/2 * * * *";
 import { parseSubscription } from "./push";
 import { SETTINGS, validatePlaybook, validateSettings } from "../shared/settings";
 import {
+  checkKeyPair,
   isLiveBot,
+  isLiveExchange,
   liveConfig,
   liveKeys,
   LIVE_BOT_BLOCKED,
@@ -20,6 +22,8 @@ import {
   type LiveBotId,
   type LiveConfig,
 } from "../shared/live";
+import { dropKeys, saveKeys } from "./live/keys";
+import { settingValues } from "./settingsRead";
 import type { LiveCycleDetail } from "./live/run";
 import { AGENTS, AI_KEYS, aiFromSettings, DEFAULT_AI, validateAi, type AgentConfig, type AiConfig, type ModelInfo } from "../shared/ai";
 import { PIPELINE_AGENT } from "./llm";
@@ -89,14 +93,6 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 const deskOf = (c: { req: { query: (k: string) => string | undefined } }): Desk => parseDesk(c.req.query("desk"));
 
 /** Значення налаштувань одним запитом. */
-async function settingValues(db: D1Database, keys: string[]): Promise<Record<string, unknown>> {
-  const rows = await db
-    .prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`)
-    .bind(...keys)
-    .all<{ key: string; value: string }>();
-  return Object.fromEntries(rows.results.map((r) => [r.key, JSON.parse(r.value) as unknown]));
-}
-
 /** Орієнтир ринку режиму: BTC або ETF індексу для акцій. */
 async function leaderOf(db: D1Database, desk: Desk): Promise<string> {
   if (desk === "crypto") return CRYPTO_LEADER;
@@ -1297,17 +1293,48 @@ app.get("/api/live", async (c) => {
   );
   return c.json({
     enabled: master,
-    /** Чи задано пару ключів для кожної біржі. Значень ключів тут немає й бути не може. */
-    keys: {
-      bybit: !!(c.env.BYBIT_API_KEY && c.env.BYBIT_API_SECRET),
-      binance: !!(c.env.BINANCE_API_KEY && c.env.BINANCE_API_SECRET),
-    },
+    /** Стан ключів кожної біржі: джерело, хвіст, демо-режим. Значень ключів тут немає й бути не може. */
+    keys: await engineStub(c.env).exchangeKeys(),
     bots,
     blocked: Object.entries(LIVE_BOT_BLOCKED).map(([id, why]) => ({ id, why, name: BOTS.find((b) => b.id === id)?.name ?? id })),
   });
 });
 
 /** Один бот у розділі «Трейдінг»: налаштування, останні цикли й журнал дій на біржі. */
+/**
+ * Ключі бірж. Значення ключа не повертається звідси НІКОЛИ — ні цілком, ні частиною, ні в тексті
+ * помилки: назовні йдуть лише «задано/не задано», останні 4 символи, джерело, режим і час.
+ * Записати можна, прочитати назад — ні; це єдина різниця з рештою налаштувань, і вона навмисна.
+ */
+app.get("/api/live/keys", async (c) => c.json({ keys: await engineStub(c.env).exchangeKeys() }));
+
+app.put("/api/live/keys/:exchange", async (c) => {
+  const exchange = c.req.param("exchange");
+  if (!isLiveExchange(exchange)) return c.json({ error: "невідома біржа" }, 404);
+  const body = await c.req.json<{ apiKey?: unknown; apiSecret?: unknown; demo?: unknown }>().catch(() => null);
+  if (!body || typeof body !== "object") return c.json({ error: "очікується об'єкт" }, 400);
+  const apiKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+  const apiSecret = typeof body.apiSecret === "string" ? body.apiSecret.trim() : "";
+  const bad = checkKeyPair(apiKey, apiSecret);
+  if (bad) return c.json({ error: bad }, 400);
+  await saveKeys(c.env.DB, exchange, apiKey, apiSecret, body.demo === true, new Date());
+  return c.json({ keys: await engineStub(c.env).exchangeKeys() });
+});
+
+app.delete("/api/live/keys/:exchange", async (c) => {
+  const exchange = c.req.param("exchange");
+  if (!isLiveExchange(exchange)) return c.json({ error: "невідома біржа" }, 404);
+  await dropKeys(c.env.DB, exchange);
+  return c.json({ keys: await engineStub(c.env).exchangeKeys() });
+});
+
+/** Пробний запит до біржі тим ключем, який зараз діє. Запит іде з рушія, як і всі інші назовні. */
+app.post("/api/live/keys/:exchange/test", async (c) => {
+  const exchange = c.req.param("exchange");
+  if (!isLiveExchange(exchange)) return c.json({ error: "невідома біржа" }, 404);
+  return c.json(await engineStub(c.env).testExchange(exchange));
+});
+
 app.get("/api/live/:id", async (c) => {
   const id = c.req.param("id");
   if (!isLiveBot(id)) return c.json({ error: "not found" }, 404);
@@ -1321,11 +1348,13 @@ app.get("/api/live/:id", async (c) => {
       .all(),
   ]);
   const cfg = liveConfig(id, values);
+  const keys = await engineStub(c.env).exchangeKeys();
   return c.json({
     bot: BOTS.find((b) => b.id === id),
     enabled: values[LIVE_ENABLED_KEY] === "on",
     paperEnabled: values[botEnabledKey(id)] !== "off",
-    keyReady: cfg.exchange === "binance" ? !!(c.env.BINANCE_API_KEY && c.env.BINANCE_API_SECRET) : !!(c.env.BYBIT_API_KEY && c.env.BYBIT_API_SECRET),
+    keyReady: keys[cfg.exchange].set,
+    keyDemo: keys[cfg.exchange].demo,
     live: cfg,
     limits: LIVE_LIMITS,
     last: cycles[0] ?? null,

@@ -4,8 +4,20 @@ import { marketContext } from "./context";
 import { BinanceAccount } from "./exchange/binance";
 import { BybitAccount } from "./exchange/bybit";
 import type { ExchangeAccount } from "./exchange/types";
+import { credentials, keyStates, type SecretPresence } from "./live/keys";
 import { runLive, type LiveCycleDetail } from "./live/run";
-import { isLiveBot, liveActive, liveConfig, LIVE_BOT_IDS, LIVE_ENABLED_KEY, type LiveBotId, type LiveConfig } from "../shared/live";
+import {
+  exchangeHost,
+  isLiveBot,
+  liveActive,
+  liveConfig,
+  LIVE_BOT_IDS,
+  LIVE_ENABLED_KEY,
+  type ExchangeKeyState,
+  type LiveBotId,
+  type LiveConfig,
+  type LiveExchange,
+} from "../shared/live";
 import type { NewsField } from "./modelInput";
 import type { Env } from "./env";
 import { AGENTS, AI_KEYS, aiFromSettings, type AgentConfig, type AgentId, type AiConfig, type ModelInfo } from "../shared/ai";
@@ -1273,6 +1285,8 @@ export class Engine extends DurableObject<Env> {
       const cached = this.settingsCache.values;
       return Object.fromEntries(keys.map((k) => [k, cached.get(k)]));
     }
+    // Тут ключів завжди два-три. Якби їх стало більше ста, запит відмовився б: межа D1 — 100
+    // змінних на запит (див. `settingsRead.ts`, через це 28.12 лягли «Боти» й «Трейдінг»).
     const rows = await this.env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`)
       .bind(...keys)
       .all<{ key: string; value: string }>();
@@ -3967,13 +3981,53 @@ export class Engine extends DurableObject<Env> {
    * журнал, ні у відповідь API. Без пари ключів повертається null — бот тоді нічого не робить,
    * хоч би що стояло в його налаштуваннях.
    */
-  private liveAccount(cfg: LiveConfig): ExchangeAccount | null {
-    if (cfg.exchange === "binance") {
-      const { BINANCE_API_KEY: key, BINANCE_API_SECRET: secret } = this.env;
-      return key && secret ? new BinanceAccount(key, secret, this.http) : null;
+  /** Пара ключів із секретів. Значення йде лише на підпис запиту й більше нікуди. */
+  private secretPair(exchange: LiveExchange): { key?: string; secret?: string } {
+    return exchange === "binance"
+      ? { key: this.env.BINANCE_API_KEY, secret: this.env.BINANCE_API_SECRET }
+      : { key: this.env.BYBIT_API_KEY, secret: this.env.BYBIT_API_SECRET };
+  }
+
+  /** Чи задано пару ключів у секретах. Для стану на сторінці: самих значень не несе. */
+  private secretPresence(): SecretPresence {
+    return {
+      bybit: !!(this.env.BYBIT_API_KEY && this.env.BYBIT_API_SECRET),
+      binance: !!(this.env.BINANCE_API_KEY && this.env.BINANCE_API_SECRET),
+    };
+  }
+
+  /**
+   * Клієнт біржі. Ключ береться з таблиці `exchange_keys` (додається на сторінці), а якщо там
+   * нічого немає — із секретів. Демо-адресу задає лише ключ зі сторінки: у секреті її задати нічим.
+   */
+  private async liveAccount(exchange: LiveExchange): Promise<{ account: ExchangeAccount; demo: boolean } | null> {
+    const creds = await credentials(this.env.DB, exchange, this.secretPair(exchange));
+    if (!creds) return null;
+    const base = exchangeHost(exchange, creds.demo);
+    const account =
+      exchange === "binance"
+        ? new BinanceAccount(creds.key, creds.secret, this.http, base)
+        : new BybitAccount(creds.key, creds.secret, this.http, base);
+    return { account, demo: creds.demo };
+  }
+
+  /** Стан ключів обох бірж для застосунку: джерело, хвіст, демо-режим. Без значень. */
+  async exchangeKeys(): Promise<Record<LiveExchange, ExchangeKeyState>> {
+    return await keyStates(this.env.DB, this.secretPresence());
+  }
+
+  /**
+   * Пробний запит до біржі: чи приймає вона ключ. Віддає лише «так/ні», режим рахунку й вільні
+   * кошти. Ключа в тексті помилки немає — клієнти бірж його туди не пишуть (є тест саме на це).
+   */
+  async testExchange(exchange: LiveExchange): Promise<{ ok: boolean; demo: boolean; availableUsd?: number; error?: string }> {
+    const made = await this.liveAccount(exchange);
+    if (!made) return { ok: false, demo: false, error: "ключів немає: ні на сторінці, ні в секретах" };
+    try {
+      return { ok: true, demo: made.demo, availableUsd: await made.account.available() };
+    } catch (e) {
+      return { ok: false, demo: made.demo, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
     }
-    const { BYBIT_API_KEY: key, BYBIT_API_SECRET: secret } = this.env;
-    return key && secret ? new BybitAccount(key, secret, this.http) : null;
   }
 
   /**
@@ -3992,12 +4046,12 @@ export class Engine extends DurableObject<Env> {
     // спільна. Без цього бот, у якого наміру по монеті немає, закривав би чужу позицію щоциклу.
     const claims = (await this.ctx.storage.get<Record<string, string[]>>(LIVE_CLAIMS_KEY)) ?? {};
     const foreign = new Set(Object.entries(claims).flatMap(([id, list]) => (id === bot ? [] : list)));
-    const account = this.liveAccount(cfg);
-    if (!account) {
+    const made = await this.liveAccount(cfg.exchange);
+    if (!made) {
       const detail: Pick<LiveCycleDetail, "bot" | "status"> & { note: string } = {
         bot,
         status: cfg.status,
-        note: `ключі ${cfg.exchange} не задано: потрібні секрети через wrangler secret put`,
+        note: `ключі ${cfg.exchange} не задано: додай їх у «Трейдінгу» або через wrangler secret put`,
       };
       await this.logRun("live", started, detail, detail.note);
       return;
@@ -4005,7 +4059,7 @@ export class Engine extends DurableObject<Env> {
     let detail: LiveCycleDetail | undefined;
     let error: string | null = null;
     try {
-      detail = await runLive({ db: this.env.DB, account, bot, cfg, values, foreign, now });
+      detail = await runLive({ db: this.env.DB, account: made.account, bot, cfg, values, foreign, now });
       await this.ctx.storage.put<Record<string, string[]>>(LIVE_CLAIMS_KEY, { ...claims, [bot]: detail.claims });
       if (detail.errors.length) error = detail.errors.join("; ").slice(0, 2000);
     } catch (e) {

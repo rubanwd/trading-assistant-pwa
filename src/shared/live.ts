@@ -31,13 +31,69 @@ export const isLiveExchange = (v: unknown): v is LiveExchange => typeof v === "s
 export const EXCHANGE_NAME: Record<LiveExchange, string> = { bybit: "Bybit", binance: "Binance" };
 
 /**
- * Імена секретів з ключами рахунку. Ключі зберігаються тільки через `wrangler secret put`
- * і ніколи не потрапляють ні в базу, ні в налаштування, ні у відповідь API.
+ * Імена секретів з ключами рахунку. Секрет лишається найбезпечнішим місцем для ключа: Cloudflare
+ * тримає його зашифрованим і прочитати назад не дає навіть власникові.
+ *
+ * Другий шлях — додати ключ на сторінці (таблиця `exchange_keys`, міграція 0041). Він зручніший,
+ * бо не потребує термінала, але слабший: рядок бази видно в будь-якому дампі й бекапі. Тому
+ * значення ключа не віддається з API НІКОЛИ, ні цілком, ні в тексті помилки — назовні йдуть лише
+ * «задано/не задано», останні 4 символи й джерело.
  */
 export const EXCHANGE_SECRETS: Record<LiveExchange, { key: string; secret: string }> = {
   bybit: { key: "BYBIT_API_KEY", secret: "BYBIT_API_SECRET" },
   binance: { key: "BINANCE_API_KEY", secret: "BINANCE_API_SECRET" },
 };
+
+/**
+ * Адреси API. `demo` — рахунок на справжніх ринкових даних, але з несправжніми грошима: у Bybit
+ * це «Demo Trading», у Binance — ф'ючерсний testnet. Ключ потрібен окремий: бойовий ключ на
+ * демо-адресі не працює, і навпаки. Це єдиний спосіб перевірити весь шлях ордера нічим не ризикуючи.
+ */
+export const EXCHANGE_HOSTS: Record<LiveExchange, { live: string; demo: string }> = {
+  bybit: { live: "https://api.bybit.com", demo: "https://api-demo.bybit.com" },
+  binance: { live: "https://fapi.binance.com", demo: "https://testnet.binancefuture.com" },
+};
+
+export const exchangeHost = (exchange: LiveExchange, demo: boolean): string => EXCHANGE_HOSTS[exchange][demo ? "demo" : "live"];
+
+/** Межі довжини ключа: щоб у базу не поїхало випадково вставлене щось зовсім інше. */
+export const KEY_LIMITS = { min: 8, max: 128 } as const;
+
+/**
+ * Перевірка пари ключів перед збереженням. Перевіряється форма, а не правильність: чи приймає
+ * ключ біржа, показує лише пробний запит. У тексті помилки самого ключа немає й бути не може.
+ */
+export function checkKeyPair(apiKey: string, apiSecret: string): string | null {
+  for (const [name, value] of [
+    ["Ключ", apiKey],
+    ["Секрет", apiSecret],
+  ] as const) {
+    if (!value) return `${name} порожній`;
+    if (value.length < KEY_LIMITS.min) return `${name} закороткий: менше ${KEY_LIMITS.min} символів`;
+    if (value.length > KEY_LIMITS.max) return `${name} задовгий: більше ${KEY_LIMITS.max} символів`;
+    if (/\s/.test(value)) return `${name} містить пробіл — схоже, скопійовано зайве`;
+    if (!/^[A-Za-z0-9_.:/+=-]+$/.test(value)) return `${name} містить символи, яких у ключі біржі не буває`;
+  }
+  return null;
+}
+
+/** Останні 4 символи — єдине про збережений ключ, що можна показати. */
+export const keyTail = (value: string): string => value.slice(-4);
+
+/**
+ * Стан ключів біржі для застосунку. Значень тут немає: лише чи задано, звідки взято й хвіст.
+ * `source`: secret — із `wrangler secret put`, page — додано на сторінці, null — ключів немає.
+ * Коли є обидва, працює той, що зі сторінки (його задали пізніше й свідомо), а `secretToo`
+ * каже застосунку це пояснити, щоб не було враження, ніби секрет мовчки зник.
+ */
+export interface ExchangeKeyState {
+  set: boolean;
+  source: "secret" | "page" | null;
+  tail: string | null;
+  demo: boolean;
+  updatedAt: string | null;
+  secretToo: boolean;
+}
 
 // ── Стан бота в розділі «Трейдінг» ──────────────────────────────────────────
 

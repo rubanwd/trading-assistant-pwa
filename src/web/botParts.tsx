@@ -214,7 +214,7 @@ export function LiveSwitch({ id }: { id: BotId }) {
           )}
           {state.status !== "off" && !state.keyReady && (
             <p style={{ ...dim, fontSize: 13, color: c.orange }}>
-              Ключі {EXCHANGE_NAME[state.exchange]} не задано: потрібні секрети через <code>wrangler secret put</code>.
+              Ключі {EXCHANGE_NAME[state.exchange]} не задано: бот нічого не виставить. Додай їх у «Ключах бірж» — у «Трейдінгу» або в «Налаштуваннях».
             </p>
           )}
           {state.status !== "off" && (
