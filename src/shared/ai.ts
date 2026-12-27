@@ -4,7 +4,7 @@
  * Спільне для рушія (виклики), API (перевірка) і застосунку (форма).
  */
 
-export const AGENT_IDS = ["news", "report", "analyst", "skeptic", "pick", "aim", "ais", "aiw", "weekly", "event"] as const;
+export const AGENT_IDS = ["news", "analyst", "skeptic", "pick", "aim", "ais", "aiw", "event"] as const;
 export type AgentId = (typeof AGENT_IDS)[number];
 
 /** Рівні міркування OpenRouter. "default" означає не передавати параметр: модель вирішує сама. */
@@ -34,16 +34,6 @@ export const AGENTS: AgentSpec[] = [
     defaultMaxTokens: 8000,
     typicalTokens: { input: 4000, output: 2500 },
     callsPerMonth: 1440,
-  },
-  {
-    id: "report",
-    name: "Автор звітів",
-    role: "Пише ранковий і вечірній звіт: режим ринку, рівні, сценарії з імовірностями.",
-    defaultModel: "anthropic/claude-sonnet-5.5",
-    defaultEffort: "medium",
-    defaultMaxTokens: 16000,
-    typicalTokens: { input: 25000, output: 3000 },
-    callsPerMonth: 60,
   },
   {
     id: "analyst",
@@ -123,16 +113,6 @@ export const AGENTS: AgentSpec[] = [
     typicalTokens: { input: 1200, output: 300 },
     callsPerMonth: 60,
   },
-  {
-    id: "weekly",
-    name: "Тижневий розбір",
-    role: "У неділю пояснює статистику тижня й пропонує зміни правил.",
-    defaultModel: "anthropic/claude-opus-5.5",
-    defaultEffort: "high",
-    defaultMaxTokens: 16000,
-    typicalTokens: { input: 30000, output: 3000 },
-    callsPerMonth: 4,
-  },
 ];
 
 export interface AgentConfig {
@@ -145,10 +125,8 @@ export interface AgentConfig {
 
 export interface AiConfig {
   agents: Record<AgentId, AgentConfig>;
-  /** Місячна стеля витрат, $. */
+  /** Місячна стеля витрат, $. Після неї всі агенти зупиняються до наступного місяця. */
   budgetUsd: number;
-  /** Модель для звітів після стелі; сортування новин, перевірка сигналів та ідея скану тоді зупиняються. */
-  budgetFallbackModel: string;
   /** "deny": лише провайдери, що не зберігають дані запитів. */
   dataCollection: "allow" | "deny";
 }
@@ -158,7 +136,6 @@ export const DEFAULT_AI: AiConfig = {
     AGENTS.map((a) => [a.id, { model: a.defaultModel, effort: a.defaultEffort, maxTokens: a.defaultMaxTokens, fallback: null }]),
   ) as Record<AgentId, AgentConfig>,
   budgetUsd: 25,
-  budgetFallbackModel: "anthropic/claude-haiku-5.5",
   dataCollection: "deny",
 };
 
@@ -166,7 +143,6 @@ export const DEFAULT_AI: AiConfig = {
 export const AI_KEYS = {
   agents: "ai_agents",
   budgetUsd: "llm_budget_usd",
-  budgetFallbackModel: "ai_budget_fallback_model",
   dataCollection: "ai_data_collection",
 } as const;
 
@@ -191,11 +167,9 @@ export function aiFromSettings(values: Record<string, unknown>): AiConfig {
     }),
   ) as Record<AgentId, AgentConfig>;
   const budget = values[AI_KEYS.budgetUsd];
-  const fallback = values[AI_KEYS.budgetFallbackModel];
   return {
     agents,
     budgetUsd: typeof budget === "number" && budget > 0 ? budget : DEFAULT_AI.budgetUsd,
-    budgetFallbackModel: typeof fallback === "string" && MODEL_ID.test(fallback) ? fallback : DEFAULT_AI.budgetFallbackModel,
     dataCollection: values[AI_KEYS.dataCollection] === "allow" ? "allow" : "deny",
   };
 }
@@ -231,12 +205,11 @@ export function validateAi(raw: unknown, known: Set<string> | null): { ok: true;
     agents[a.id] = { model: m ?? a.defaultModel, effort: (s.effort as Effort) ?? a.defaultEffort, maxTokens: max ?? a.defaultMaxTokens, fallback: fb };
   }
   if (typeof r.budgetUsd !== "number" || !Number.isFinite(r.budgetUsd) || r.budgetUsd < 1 || r.budgetUsd > 500) errors.budgetUsd = "від 1 до 500";
-  const budgetFallbackModel = model("budgetFallbackModel", r.budgetFallbackModel);
   if (r.dataCollection !== "allow" && r.dataCollection !== "deny") errors.dataCollection = "allow або deny";
   if (Object.keys(errors).length) return { ok: false, errors };
   return {
     ok: true,
-    config: { agents, budgetUsd: r.budgetUsd!, budgetFallbackModel: budgetFallbackModel!, dataCollection: r.dataCollection! },
+    config: { agents, budgetUsd: r.budgetUsd!, dataCollection: r.dataCollection! },
   };
 }
 

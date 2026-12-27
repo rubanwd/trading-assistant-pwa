@@ -279,16 +279,9 @@ export function AiSettings({ onBack }: { onBack: () => void }) {
         {errors.budgetUsd && <span style={{ ...dim, color: c.orange }}>{errors.budgetUsd}</span>}
         <p style={dim}>
           Цього місяця витрачено {usd(state.spend.monthUsd)}. Оцінка для вибраних моделей: ≈ {usd(monthly)} на місяць.
-          {monthly > draft.budgetUsd && " Це більше за стелю: наприкінці місяця звіти перейдуть на запасну модель, а сигнали зупиняться."}
+          {monthly > draft.budgetUsd && " Це більше за стелю: наприкінці місяця агенти зупиняться."}
         </p>
-        <ModelPicker
-          label="Модель для звітів після стелі"
-          value={draft.budgetFallbackModel}
-          models={state.models}
-          error={errors.budgetFallbackModel}
-          onChange={(m) => setDraft({ ...draft, budgetFallbackModel: m ?? "" })}
-        />
-        <p style={dim}>Після стелі сортування новин, перевірка сигналів і тижневий розбір зупиняються до наступного місяця.</p>
+        <p style={dim}>Після стелі всі агенти зупиняються до наступного місяця: сортування новин, перевірка сигналів, ідея скану (лишається лише технічний аналіз коду) і підтвердження події.</p>
       </section>
 
       <section style={card}>

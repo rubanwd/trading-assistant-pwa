@@ -247,15 +247,7 @@ function AiFamily({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 /** Сторінка асистента: той самий огляд ринку, що був головним екраном, плюс шапка бота. */
-function AiView({
-  onBack,
-  onOpenReport,
-  onOpenPicks,
-}: {
-  onBack: () => void;
-  onOpenReport: (id: number) => void;
-  onOpenPicks: () => void;
-}) {
+function AiView({ onBack, onOpenPicks }: { onBack: () => void; onOpenPicks: () => void }) {
   return (
     <>
       <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
@@ -271,7 +263,7 @@ function AiView({
         <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
         <p style={{ ...dim, fontSize: 12 }}>Єдиний бот, який нічого не «виставляє» навіть на папері, і єдиний, що працює й у крипто, й в акціях.</p>
       </section>
-      <Today onOpenReport={onOpenReport} onOpenPicks={onOpenPicks} />
+      <Today onOpenPicks={onOpenPicks} />
     </>
   );
 }
@@ -613,12 +605,10 @@ function ListControls({
 export function Bots({
   openId,
   onOpen,
-  onOpenReport,
   onOpenPicks,
 }: {
   openId: string | null;
   onOpen: (id: string | null) => void;
-  onOpenReport: (id: number) => void;
   onOpenPicks: () => void;
 }) {
   const desk = useDesk();
@@ -653,7 +643,7 @@ export function Bots({
   };
   // Асистент і решта родини працюють в обох режимах, тож їхні сторінки відкриваються до перевірки на крипто.
   if (openId === AI_BOT.id) {
-    return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenReport={onOpenReport} onOpenPicks={onOpenPicks} />;
+    return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenPicks={onOpenPicks} />;
   }
   if (isAiExtra(openId)) {
     return <AiBotView key={openId} id={openId} onBack={() => onOpen(null)} />;

@@ -73,7 +73,6 @@ export function resultCard(resultPct: number | null, enabled: boolean) {
   return { ...card, background: `linear-gradient(180deg, ${tint}${enabled ? "1A" : "12"} 0%, ${c.card} 72%)`, borderColor: `${tint}${enabled ? "55" : "33"}`, ...off };
 }
 
-export const KIND: Record<string, string> = { morning: "Ранковий", evening: "Вечірній", weekly: "Тижневий" };
 
 /** Service worker позначає відповідь із кешу заголовком x-cached-at; застосунок показує, що дані офлайн. */
 export const OFFLINE_EVENT = "offline-data";
@@ -116,7 +115,7 @@ export const unit = (desk: Desk) =>
     ? { many: "Монети", gen: "монет", one: "монета", acc: "монету", kind: "ф'ючерс" }
     : { many: "Акції", gen: "акцій", one: "акція", acc: "акцію", kind: "контракт Bybit" };
 
-/** Додає режим до запитів API: сервер фільтрує за ним сигнали, звіти, ідеї й статистику; іншим запитам він не заважає. */
+/** Додає режим до запитів API: сервер фільтрує за ним сигнали, ідеї й статистику; іншим запитам він не заважає. */
 function withDesk(path: string): string {
   if (!path.startsWith("/api/")) return path;
   const url = new URL(path, location.origin);
@@ -147,7 +146,7 @@ export const arrow = (v: number | null | undefined) => (v === null || v === unde
 
 /**
  * Назви сетапів. Живуть тут, а не в екрані сигналів: екранів сигналів більше немає,
- * але назви потрібні старим тижневим розборам і правилам сетапів у «Налаштуваннях».
+ * але назви потрібні правилам сетапів у «Налаштуваннях».
  */
 export const SETUP: Record<string, string> = {
   trend_breakout: "Трендовий пробій 4h",

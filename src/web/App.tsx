@@ -1,5 +1,4 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Reports } from "./Reports";
 import { AiSettings } from "./Ai";
 import { Bots } from "./Bots";
 import { PickHistory } from "./PickHistory";
@@ -9,18 +8,12 @@ import { c, DeskContext, getDesk, OFFLINE_EVENT, p, setDesk as storeDesk, time }
 import { DESK_LABEL, DESKS, type Desk } from "../shared/desk";
 import { AI_BOT } from "../shared/bots";
 
-type Tab = "bots" | "reports" | "stats" | "settings" | "ai" | "picks";
-const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["bots", "reports", "stats"];
-const TABS: Record<Tab, string> = { bots: "Боти", reports: "Звіти", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
+type Tab = "bots" | "stats" | "settings" | "ai" | "picks";
+const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["bots", "stats"];
+const TABS: Record<Tab, string> = { bots: "Боти", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
 
 /** Іконки нижньої панелі: прості лінії, колір бере від тексту кнопки. */
 const ICON: Record<Exclude<Tab, "settings" | "ai" | "picks">, ReactNode> = {
-  reports: (
-    <>
-      <rect x="5" y="3" width="14" height="18" rx="2" />
-      <path d="M9 8h6M9 12h6M9 16h3" />
-    </>
-  ),
   stats: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
   bots: (
     <>
@@ -47,7 +40,7 @@ function HeaderButton({ onClick, label, children }: { onClick: () => void; label
   );
 }
 
-/** Перемикач режиму: крипто або акції. Кожен режим має свої сигнали, ідеї, звіти й статистику. */
+/** Перемикач режиму: крипто або акції. Кожен режим має свої сигнали, ідеї й статистику. */
 function DeskSwitch({ desk, onChange }: { desk: Desk; onChange: (d: Desk) => void }) {
   return (
     <div role="tablist" aria-label="Ринок" style={{ display: "flex", gap: 4, padding: 4, borderRadius: 12, background: c.card, border: `1px solid ${c.line}` }}>
@@ -97,22 +90,18 @@ function OfflineBanner() {
 }
 
 export function App() {
-  // Сповіщення відкриває застосунок з ?report=<id>.
   const query = new URLSearchParams(location.search);
-  const initialReport = Number(query.get("report")) || null;
   const initialBot = query.get("bot");
-  const [tab, setTab] = useState<Tab>(initialReport ? "reports" : "bots");
+  const [tab, setTab] = useState<Tab>("bots");
   const [botId, setBotId] = useState<string | null>(initialBot);
   // Куди повертатись з «Історії ідей»: її одкривають і з асистента, і зі «Статистики».
   const [picksBack, setPicksBack] = useState<{ tab: Tab; bot: string | null }>({ tab: "bots", bot: null });
-  const [reportId, setReportId] = useState<number | null>(initialReport);
   const [desk, setDeskState] = useState<Desk>(getDesk);
 
   const switchDesk = (d: Desk) => {
     if (d === desk) return;
     storeDesk(d);
     setDeskState(d);
-    setReportId(null);
     // Асистент є в обох режимах, тож його сторінка лишається відкритою; паперові боти — лише крипто.
     const keepBot = botId === AI_BOT.id;
     setBotId(keepBot ? AI_BOT.id : null);
@@ -125,12 +114,6 @@ export function App() {
     window.scrollTo(0, 0);
   };
 
-  const openReport = (id: number | null) => {
-    setReportId(id);
-    setTab("reports");
-    history.replaceState(null, "", id ? `/?report=${id}` : "/");
-    window.scrollTo(0, 0);
-  };
   const go = (t: Tab) => {
     setTab(t);
     window.scrollTo(0, 0);
@@ -191,8 +174,7 @@ export function App() {
         <OfflineBanner />
         {/* key: при зміні режиму екрани монтуються заново й беруть дані нового режиму. */}
         <DeskContext.Provider value={desk} key={desk}>
-          {tab === "bots" && <Bots openId={botId} onOpen={openBot} onOpenReport={openReport} onOpenPicks={openPicks} />}
-          {tab === "reports" && <Reports openId={reportId} onOpen={openReport} />}
+          {tab === "bots" && <Bots openId={botId} onOpen={openBot} onOpenPicks={openPicks} />}
           {/* «Статистика» — це облік ідей скану й витрати на моделі: сигналів у застосунку більше немає. */}
           {tab === "stats" && (
             <>
@@ -226,7 +208,6 @@ export function App() {
             onClick={() => {
               setTab(t);
               history.replaceState(null, "", "/");
-              if (t === "reports") setReportId(null);
               if (t === "bots") setBotId(null);
             }}
             style={{

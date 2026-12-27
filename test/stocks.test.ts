@@ -6,8 +6,6 @@ import { BybitLinear } from "../src/worker/market/bybit";
 import { CATEGORIES, sanitizeTriage, STOCK_CATEGORIES, triageSchema, triageSystem } from "../src/worker/news/triage";
 import { pickInput, scoreSide } from "../src/worker/pick";
 import type { MarketRegime } from "../src/worker/regime";
-import { reportInput } from "../src/worker/report/input";
-import { reportSystem } from "../src/worker/report/schema";
 import { marketFromSnapshots } from "../src/worker/scan";
 import { buildSnapshot, type Snapshot } from "../src/worker/snapshot";
 import { ohlc, path, uptrend } from "./fixtures";
@@ -30,7 +28,6 @@ describe("режими", () => {
   it("налаштування режиму акцій мають префікс stocks_", () => {
     expect(deskKey("crypto", "watchlist")).toBe("watchlist");
     expect(deskKey("stocks", "watchlist")).toBe("stocks_watchlist");
-    expect(deskKey("stocks", "report_times")).toBe("stocks_report_times");
   });
 
   it("налаштування акцій перевіряються: символи у верхньому регістрі, орієнтир — один символ", () => {
@@ -90,19 +87,6 @@ describe("моделі в режимі акцій", () => {
     expect(s.startsWith("system\n")).toBe(true);
     expect(s).toContain("SPYUSDT");
     expect(s).toContain("9:30–16:00");
-  });
-
-  it("звіт по акціях не просить рівнів BTC і ETH", () => {
-    expect(reportSystem("morning")).toContain("BTC і ETH");
-    const stocks = reportSystem("morning", "stocks");
-    expect(stocks).not.toContain("BTC і ETH");
-    expect(stocks).toContain("орієнтира ринку");
-  });
-
-  it("вхід звіту без фону крипто не має домінації BTC і страху й жадібності", () => {
-    const market: MarketRegime = { mood: "mixed", btcTrend: "up", breadth: 0.5, counted: 2 };
-    const input = reportInput({ kind: "morning", localDate: "2026-11-20", localClock: "16:00", market, context: null, snapshots: [], news: [], priorForecasts: [], openSignals: [] });
-    expect(Object.keys(input.market).sort()).toEqual(["btc_trend_4h", "mood", "share_above_ema200_4h"]);
   });
 
   it("сортувальник новин акцій має свої категорії й відкидає крипто-категорії", () => {

@@ -1,6 +1,6 @@
 import { stopDistancePct } from "../../shared/risk";
 import type { MarketRegime } from "../regime";
-import { compactSymbol, type NewsField } from "../report/input";
+import { compactSymbol, type NewsField } from "../modelInput";
 import type { Snapshot } from "../snapshot";
 import { ENTRY_BARS, EXIT_BARS, STOP_ATR } from "./detectors";
 import { MAX_ATR_RANK, MAX_EMA200_DISTANCE_ATR, MIN_CANDLE_RANGE_ATR, MIN_VOLUME_RATIO } from "./filter";

@@ -8,20 +8,17 @@ import { callCost, type AgentConfig, type AgentId, type AiConfig, type Effort, t
 export const OPENROUTER = "https://openrouter.ai/api/v1";
 
 /** Конвеєри, що звертаються до моделі. Ідеї родини AI-ботів мають власні записи, щоб витрати кожного бота було видно окремо. */
-export type Pipeline = "news" | "morning_report" | "evening_report" | "analyst" | "skeptic" | "pick" | "aim" | "ais" | "aiw" | "weekly_review" | "event" | "test";
+export type Pipeline = "news" | "analyst" | "skeptic" | "pick" | "aim" | "ais" | "aiw" | "event" | "test";
 
 /** Який агент обслуговує конвеєр. */
 export const PIPELINE_AGENT: Record<Exclude<Pipeline, "test">, AgentId> = {
   news: "news",
-  morning_report: "report",
-  evening_report: "report",
   analyst: "analyst",
   skeptic: "skeptic",
   pick: "pick",
   aim: "aim",
   ais: "ais",
   aiw: "aiw",
-  weekly_review: "weekly",
   event: "event",
 };
 
@@ -51,17 +48,13 @@ export function monthStart(now: number): string {
 export type BudgetDecision = { allowed: true; agent: AgentConfig } | { allowed: false; reason: string };
 
 /**
- * Перевірка стелі перед викликом. Поки стелю не вичерпано, працює модель агента.
- * Після стелі звіти пише запасна дешева модель; сортування новин, перевірка сигналів, ідея скану (лишається
- * лише технічний аналіз коду),
- * тижневий розбір і пробні виклики зупиняються до наступного місяця.
+ * Перевірка стелі перед викликом. Поки стелю не вичерпано, працює модель агента; після стелі
+ * зупиняється все: сортування новин, перевірка сигналів, ідея скану (лишається лише технічний
+ * аналіз коду), підтвердження події й пробні виклики — до наступного місяця.
  */
 export function decideModel(pipeline: Exclude<Pipeline, "test">, spentUsd: number, ai: AiConfig): BudgetDecision {
   const agent = ai.agents[PIPELINE_AGENT[pipeline]];
   if (spentUsd < ai.budgetUsd) return { allowed: true, agent };
-  if (pipeline === "morning_report" || pipeline === "evening_report") {
-    return { allowed: true, agent: { ...agent, model: ai.budgetFallbackModel, effort: "default", fallback: null } };
-  }
   return { allowed: false, reason: `стелю $${ai.budgetUsd} вичерпано` };
 }
 

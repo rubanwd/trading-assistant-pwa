@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { channelCoins, type ChannelCycleDetail, type CounterCycleDetail, type EventCycleDetail, type ReportBody, type SpikeCycleDetail, type TubeCycleDetail } from "./engine";
+import { channelCoins, type ChannelCycleDetail, type CounterCycleDetail, type EventCycleDetail, type SpikeCycleDetail, type TubeCycleDetail } from "./engine";
 import { checkAccess } from "./access";
 import { engineStub, type Env } from "./env";
 /**
@@ -113,27 +113,22 @@ function latestRun(db: D1Database, kind: string, desk: Desk | null): Promise<Run
   return stmt.first<RunRow>();
 }
 
-/** Пульс системи для сторінки бота «AI Analyst»: останній скан, останній звіт, витрати за місяць. */
+/** Пульс системи для сторінки бота «AI Analyst»: останній скан, фон ринку, витрати за місяць. */
 app.get("/api/status", async (c) => {
   const db = c.env.DB;
   const desk = deskOf(c);
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const [scanRun, probeRun, report, spent, budget, cycle, ctx, search, opts] = await Promise.all([
+  const [scanRun, probeRun, spent, budget, cycle, ctx, search, opts] = await Promise.all([
     // Два окремі пошуки замість одного з OR: OR змушував SQLite зібрати всі рядки обох видів і відсортувати їх
     // (на добу це були сотні тисяч прочитаних рядків), а так кожен запит бере по індексу рівно один рядок.
     latestRun(db, "scan", desk),
     latestRun(db, "probe", null),
-    db.prepare("SELECT id, kind, date, body, created_at FROM reports WHERE desk = ? ORDER BY created_at DESC LIMIT 1").bind(desk).first<ReportRow>(),
     db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM llm_calls WHERE ts >= ?").bind(monthStart).first<{ usd: number }>(),
     db.prepare("SELECT value FROM settings WHERE key = 'llm_budget_usd'").first<{ value: string }>(),
     db.prepare("SELECT started_at, detail FROM runs WHERE kind = 'pipeline' ORDER BY id DESC LIMIT 1").first<{ started_at: string; detail: string }>(),
-    // Фон ринку крипто (страх і жадібність, домінація BTC) з останнього звіту: рушій бере його лише для звітів.
-    desk === "crypto"
-      ? db
-          .prepare("SELECT json_extract(body, '$.context') AS context, created_at AS at FROM reports WHERE desk = 'crypto' AND kind IN ('morning', 'evening') ORDER BY created_at DESC LIMIT 1")
-          .first<{ context: string | null; at: string }>()
-      : Promise.resolve(null),
+    // Фон ринку крипто (страх і жадібність, домінація BTC): його раз на 6 годин оновлює крок `context`.
+    desk === "crypto" ? latestRun(db, "context", null) : Promise.resolve(null),
     // Останній пошук сетапів: шукаємо лише на свіжій свічці 4h, тож беремо останній запуск, де пошук справді був.
     db
       .prepare("SELECT started_at, detail FROM runs WHERE kind = 'signals' AND desk = ? AND json_extract(detail, '$.detection') = 1 ORDER BY id DESC LIMIT 1")
@@ -157,8 +152,7 @@ app.get("/api/status", async (c) => {
     enabled: desk === "crypto" || opts.stocks_enabled !== "off",
     leader: { symbol: leader, price: price?.price ?? null, at: price?.at ?? null },
     lastRun: last ? { kind: last.kind, started_at: last.started_at, status: last.status, duration_ms: last.duration_ms, error: last.error, detail: last.detail ? JSON.parse(last.detail) : null } : null,
-    lastReport: report ? reportCard(report) : null,
-    context: ctx?.context ? { ...(JSON.parse(ctx.context) as object), at: ctx.at } : null,
+    context: ctx?.detail ? { ...(JSON.parse(ctx.detail) as object), at: ctx.started_at } : null,
     spend: { monthUsd: spent?.usd ?? 0, budgetUsd: budget ? Number(JSON.parse(budget.value)) : null },
     cycle: cycle
       ? { at: cycle.started_at, steps: steps.length, maxRequests: Math.max(0, ...steps.map((x) => x.requests)), failed: steps.filter((x) => x.error).length }
@@ -180,65 +174,6 @@ function searchCard(at: string, detail: string) {
     notes: (d.notes ?? []).slice(0, 5),
   };
 }
-
-interface ReportRow {
-  id: number;
-  kind: string;
-  date: string;
-  body: string;
-  created_at: string;
-}
-
-function reportCard(r: ReportRow) {
-  const body = JSON.parse(r.body) as ReportBody;
-  return { id: r.id, kind: r.kind, date: r.date, created_at: r.created_at, headline: body.content.headline, theses: body.content.theses };
-}
-
-/** Стрічка звітів, від нових. */
-app.get("/api/reports", async (c) => {
-  const rows = await c.env.DB.prepare("SELECT id, kind, date, body, created_at FROM reports WHERE desk = ? ORDER BY created_at DESC LIMIT 30")
-    .bind(deskOf(c))
-    .all<ReportRow>();
-  return c.json({ reports: rows.results.map(reportCard) });
-});
-
-/** Звіт повністю: тіло, прогнози з результатами, новини, які врахував автор. */
-app.get("/api/reports/:id{[0-9]+}", async (c) => {
-  const id = Number(c.req.param("id"));
-  const db = c.env.DB;
-  const row = await db
-    .prepare("SELECT id, desk, kind, date, body, model, cost_usd, created_at FROM reports WHERE id = ?")
-    .bind(id)
-    .first<ReportRow & { model: string | null; cost_usd: number | null }>();
-  if (!row) return c.json({ error: "not found" }, 404);
-  const body = JSON.parse(row.body) as ReportBody;
-  const forecasts = await db
-    .prepare("SELECT id, statement, probability, resolve_at, outcome, resolved_at FROM forecasts WHERE source = ? ORDER BY id")
-    .bind(`report:${id}`)
-    .all();
-  const ids = (body.newsIds ?? []).filter((n) => Number.isInteger(n)).slice(0, 20);
-  const news = ids.length
-    ? await db
-        .prepare(`SELECT id, ts, source, url, title, impact, sentiment, category FROM news WHERE id IN (${ids.map(() => "?").join(",")}) ORDER BY relevance DESC`)
-        .bind(...ids)
-        .all()
-    : { results: [] };
-  return c.json({ ...row, body, forecasts: forecasts.results, news: news.results });
-});
-
-/** Ручний запуск звіту. 409, якщо рушій зайнятий або звіт за сьогодні вже є. */
-app.post("/api/reports/run", async (c) => {
-  const { kind } = await c.req.json<{ kind?: string }>().catch(() => ({ kind: undefined }));
-  const desk = deskOf(c);
-  if (kind === "weekly") {
-    const res = await engineStub(c.env).weeklyNow(desk);
-    return res === null ? c.json({ error: "engine busy" }, 409) : c.json(res);
-  }
-  if (kind !== "morning" && kind !== "evening") return c.json({ error: "kind must be morning, evening or weekly" }, 400);
-  const res = await engineStub(c.env).reportNow(kind, desk);
-  if (res === null) return c.json({ error: "engine busy" }, 409);
-  return "error" in res ? c.json(res, 409) : c.json(res);
-});
 
 const SIGNAL_COLUMNS =
   "id, desk, created_at, symbol, side, setup, entry_low, entry_high, stop, tp1, tp2, rr, p_analyst, p_skeptic, status, expires_at, result_r, fee_r, resolved_at, shadow_status, shadow_r, hit, shadow_hit";
@@ -406,7 +341,7 @@ app.post("/api/playbook", async (c) => {
 async function loadAi(db: D1Database): Promise<AiConfig> {
   const rows = await db
     .prepare("SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)")
-    .bind(AI_KEYS.agents, AI_KEYS.budgetUsd, AI_KEYS.budgetFallbackModel, AI_KEYS.dataCollection)
+    .bind(AI_KEYS.agents, AI_KEYS.budgetUsd, AI_KEYS.dataCollection)
     .all<{ key: string; value: string }>();
   return aiFromSettings(Object.fromEntries(rows.results.map((r) => [r.key, JSON.parse(r.value)])));
 }
@@ -464,7 +399,6 @@ app.put("/api/ai", async (c) => {
   await c.env.DB.batch([
     upsert.bind(AI_KEYS.agents, JSON.stringify(res.config.agents)),
     upsert.bind(AI_KEYS.budgetUsd, JSON.stringify(res.config.budgetUsd)),
-    upsert.bind(AI_KEYS.budgetFallbackModel, JSON.stringify(res.config.budgetFallbackModel)),
     upsert.bind(AI_KEYS.dataCollection, JSON.stringify(res.config.dataCollection)),
   ]);
   return c.json({ ok: true });

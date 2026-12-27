@@ -125,7 +125,7 @@ describe("налаштування агентів", () => {
 
   it("стартові значення коректні й усі моделі є в каталозі", () => {
     expect(validateAi(DEFAULT_AI, known)).toEqual({ ok: true, config: DEFAULT_AI });
-    expect(AGENTS.map((a) => a.id)).toEqual(["news", "report", "analyst", "skeptic", "pick", "aim", "ais", "aiw", "event", "weekly"]);
+    expect(AGENTS.map((a) => a.id)).toEqual(["news", "analyst", "skeptic", "pick", "aim", "ais", "aiw", "event"]);
   });
 
   it("відхиляє невідому модель, збіг із запасною, поганий ліміт і рівень", () => {
@@ -149,11 +149,11 @@ describe("налаштування агентів", () => {
 
   it("збирає конфіг із settings і підставляє значення за замовчуванням", () => {
     const ai = aiFromSettings({
-      ai_agents: { report: { model: "openai/gpt-5.6-luna", effort: "high", maxTokens: 12000, fallback: "anthropic/claude-sonnet-5.5" }, news: { model: "bad id" } },
+      ai_agents: { analyst: { model: "openai/gpt-5.6-luna", effort: "high", maxTokens: 12000, fallback: "anthropic/claude-sonnet-5.5" }, news: { model: "bad id" } },
       llm_budget_usd: 40,
       ai_data_collection: "allow",
     });
-    expect(ai.agents.report).toEqual({ model: "openai/gpt-5.6-luna", effort: "high", maxTokens: 12000, fallback: "anthropic/claude-sonnet-5.5" });
+    expect(ai.agents.analyst).toEqual({ model: "openai/gpt-5.6-luna", effort: "high", maxTokens: 12000, fallback: "anthropic/claude-sonnet-5.5" });
     expect(ai.agents.news).toEqual(DEFAULT_AI.agents.news);
     expect(ai.budgetUsd).toBe(40);
     expect(ai.dataCollection).toBe("allow");

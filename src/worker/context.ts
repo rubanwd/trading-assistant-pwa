@@ -1,4 +1,4 @@
-/** Фон ринку для звітів: домінація BTC і капіталізація (CoinGecko), індекс страху і жадібності. */
+/** Фон ринку: домінація BTC і капіталізація (CoinGecko), індекс страху і жадібності. */
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 

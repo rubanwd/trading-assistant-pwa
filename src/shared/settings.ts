@@ -45,10 +45,10 @@ export type Check = (v: unknown) => { ok: true; value: unknown } | { ok: false; 
 
 export interface SettingSpec {
   key: string;
-  group: "Ризик" | "Сигнали" | "Боти" | "Звіти й сповіщення" | "Ринок" | "Акції" | "Модель і дані";
+  group: "Ризик" | "Сигнали" | "Боти" | "Трейдінг" | "Сповіщення" | "Ринок" | "Акції" | "Модель і дані";
   label: string;
   help?: string;
-  kind: "number" | "nullable-number" | "clock" | "quiet" | "report-times" | "symbols" | "symbol" | "macro" | "feeds" | "enum" | "timezone";
+  kind: "number" | "nullable-number" | "clock" | "quiet" | "symbols" | "symbol" | "macro" | "feeds" | "enum" | "timezone";
   options?: string[];
   check: Check;
 }
@@ -626,12 +626,6 @@ const SYMBOL = /^[A-Z0-9]{2,20}USDT$/;
 
 const onOff: Check = (v) => (v === "on" || v === "off" ? ok(v) : fail("on або off"));
 
-const reportTimes: Check = (v) => {
-  const t = v as { morning?: unknown; evening?: unknown } | null;
-  if (!t || !clock(t.morning).ok || !clock(t.evening).ok) return fail("ранок і вечір у форматі ГГ:ХХ");
-  return ok({ morning: t.morning, evening: t.evening });
-};
-
 const symbols = (what: string): Check => (v) => {
   if (!Array.isArray(v) || v.length === 0 || v.length > 30) return fail(`від 1 до 30 ${what}`);
   const list = [...new Set(v.map((s) => (typeof s === "string" ? s.trim().toUpperCase() : "")))];
@@ -669,7 +663,7 @@ export const SETTINGS: SettingSpec[] = [
     key: "signals_enabled",
     group: "Сигнали",
     label: "Сигнали",
-    help: "Вимкнені: рушій не шукає нових сетапів, не кличе аналітика й скептика і не пише тижневий розбір, а відкриті сигнали доводить до виходу зі сповіщеннями про стоп і вихід. Екранів сигналів у застосунку немає: увімкнеш — вони знову зʼявляться в базі, але дивитись їх доведеться через API.",
+    help: "Вимкнені: рушій не шукає нових сетапів, не кличе аналітика й скептика, а відкриті сигнали доводить до виходу зі сповіщеннями про стоп і вихід. Екранів сигналів у застосунку немає: увімкнеш — вони знову зʼявляться в базі, але дивитись їх доведеться через API.",
     kind: "enum",
     options: ["on", "off"],
     check: onOff,
@@ -729,11 +723,9 @@ export const SETTINGS: SettingSpec[] = [
       return ok(out.sort((a, b) => a.at.localeCompare(b.at)));
     },
   },
-  { key: "report_times", group: "Звіти й сповіщення", label: "Час звітів", help: "Крипто. Час звітів по акціях — у групі «Акції».", kind: "report-times", check: reportTimes },
-  { key: "weekly_review_time", group: "Звіти й сповіщення", label: "Тижневий розбір, неділя о", kind: "clock", check: clock },
   {
     key: "quiet_hours",
-    group: "Звіти й сповіщення",
+    group: "Сповіщення",
     label: "Тихі години",
     help: "У цей час сповіщення про нові сигнали не надсилаються. Стоп і вихід із позиції приходять завжди.",
     kind: "quiet",
@@ -744,10 +736,10 @@ export const SETTINGS: SettingSpec[] = [
       return ok({ from: q.from, to: q.to });
     },
   },
-  { key: "max_signal_pushes_per_day", group: "Звіти й сповіщення", label: "Сповіщень про нові сигнали на добу", help: "Стоп і вихід із позиції приходять завжди й цей ліміт не витрачають.", kind: "number", check: num(0, 50, true) },
+  { key: "max_signal_pushes_per_day", group: "Сповіщення", label: "Сповіщень про нові сигнали на добу", help: "Стоп і вихід із позиції приходять завжди й цей ліміт не витрачають.", kind: "number", check: num(0, 50, true) },
   {
     key: "timezone",
-    group: "Звіти й сповіщення",
+    group: "Сповіщення",
     label: "Часовий пояс",
     kind: "timezone",
     check: (v) => {
@@ -766,14 +758,13 @@ export const SETTINGS: SettingSpec[] = [
     key: "stocks_enabled",
     group: "Акції",
     label: "Режим акцій",
-    help: "Безстрокові USDT-контракти Bybit на акції та ETF США: свій скан, сигнали, ідеї, новини й звіти. Нові сигнали й ідеї лише в основну сесію NYSE (9:30–16:00 за Нью-Йорком). Ризик, пороги й ліміти спільні з крипто, місця для сигналів рахуються окремо.",
+    help: "Безстрокові USDT-контракти Bybit на акції та ETF США: свій скан, сигнали, ідеї й новини. Нові сигнали й ідеї лише в основну сесію NYSE (9:30–16:00 за Нью-Йорком). Ризик, пороги й ліміти спільні з крипто, місця для сигналів рахуються окремо.",
     kind: "enum",
     options: ["on", "off"],
     check: onOff,
   },
   { key: "stocks_watchlist", group: "Акції", label: "Акції", help: "Контракти Bybit через кому, до 30: AAPLUSDT, NVDAUSDT, ETF SPYUSDT… Символу без контракту на Bybit скан не знайде й напише про це в пульсі.", kind: "symbols", check: symbols("акцій") },
   { key: "stocks_benchmark", group: "Акції", label: "Орієнтир ринку", help: "Замість BTC: його тренд 4h разом із часткою акцій вище EMA200 визначає настрій ринку. Скан бере його завжди, навіть якщо його немає в списку.", kind: "symbol", check: symbol },
-  { key: "stocks_report_times", group: "Акції", label: "Час звітів по акціях", help: "Лише в торгові дні США. Стартово 16:00 перед відкриттям і 23:15 після закриття за Києвом.", kind: "report-times", check: reportTimes },
   { key: "stocks_news_feeds", group: "Акції", label: "Стрічки новин фондового ринку", help: "Рядок на стрічку: назва, потім адреса https.", kind: "feeds", check: feeds },
   { key: "news_feeds", group: "Модель і дані", label: "Стрічки новин", help: "Крипто. Рядок на стрічку: назва, потім адреса https.", kind: "feeds", check: feeds },
   { key: "retention_days", group: "Модель і дані", label: "Зберігати знімки й новини, днів", kind: "number", check: num(7, 365, true) },

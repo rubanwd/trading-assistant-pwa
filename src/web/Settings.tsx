@@ -7,7 +7,7 @@ interface Spec {
   group: string;
   label: string;
   help?: string;
-  kind: "number" | "nullable-number" | "clock" | "quiet" | "report-times" | "symbols" | "symbol" | "macro" | "feeds" | "enum" | "timezone";
+  kind: "number" | "nullable-number" | "clock" | "quiet" | "symbols" | "symbol" | "macro" | "feeds" | "enum" | "timezone";
   options?: string[];
 }
 
@@ -43,8 +43,6 @@ function toText(kind: Spec["kind"], v: unknown): string {
       return Array.isArray(v) ? v.map((f) => `${(f as { source: string }).source} ${(f as { url: string }).url}`).join("\n") : "";
     case "quiet":
       return v ? `${(v as { from: string }).from}-${(v as { to: string }).to}` : "";
-    case "report-times":
-      return `${(v as { morning?: string })?.morning ?? ""}-${(v as { evening?: string })?.evening ?? ""}`;
     default:
       return v === null || v === undefined ? "" : String(v);
   }
@@ -83,10 +81,6 @@ function fromText(kind: Spec["kind"], t: string): unknown {
       const [from, to] = text.split("-");
       return { from, to };
     }
-    case "report-times": {
-      const [morning, evening] = text.split("-");
-      return { morning, evening };
-    }
     default:
       return text;
   }
@@ -103,9 +97,9 @@ function Field({ spec, value, error, onChange, extra }: { spec: Spec; value: str
     );
   } else if (spec.kind === "clock") {
     control = <input id={id} type="time" value={value} onChange={(e) => onChange(e.target.value)} style={input} />;
-  } else if (spec.kind === "quiet" || spec.kind === "report-times") {
+  } else if (spec.kind === "quiet") {
     const [a = "", b = ""] = value.split("-");
-    const off = spec.kind === "quiet" && value === "";
+    const off = value === "";
     control = (
       <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
         {spec.kind === "quiet" && (
@@ -278,7 +272,7 @@ function PlaybookEditor() {
     <section style={card}>
       <h2 style={h2}>Правила сетапів · версія {pb.active.version ?? 1}</h2>
       <p style={dim}>
-        Аналітик і скептик оцінюють кандидатів за цими правилами. Пропозиції змін дає тижневий розбір, вмикаєш їх ти.
+        Аналітик і скептик оцінюють кандидатів за цими правилами.
         {pb.nextAllowedAt && (locked ? ` Наступну версію можна ввімкнути з ${day(pb.nextAllowedAt)}.` : " Нову версію вже можна ввімкнути.")}
       </p>
       <p style={dim}>Детектори й рівні рахує код: тут змінюються критерії оцінки, а не те, як знаходяться сетапи.</p>
