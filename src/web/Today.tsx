@@ -2,9 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { errorSummary } from "../shared/errors";
 import { fmtPrice, useLivePrice } from "./live";
 import { Push } from "./Push";
-import type { ReportCard } from "./Reports";
 import { PickCard } from "./Pick";
-import { api, c, card, coin, day, dim, h2, KIND, label, num, p, primary, secondary, time, tone, unit, useDesk } from "./ui";
+import { api, c, card, coin, day, dim, h2, label, num, p, primary, secondary, time, tone, unit, useDesk } from "./ui";
 import { usSessionOpen, usTradingDay } from "../shared/desk";
 import { CHART_RANGE, CHART_RANGE_OPTIONS, Delta, Gauge, LiveDot, Meter, Pill, PriceChart, Ring, Segmented, Skeleton, Slider, Stat, useCandles, type ChartRange } from "./viz";
 
@@ -21,7 +20,6 @@ interface ScanDetail {
 interface MarketContext { btcDominancePct: number | null; totalMarketCapUsd: number | null; marketCapChange24hPct: number | null; fearGreed: number | null; at: string }
 interface Status {
   lastRun: { kind: string; started_at: string; status: string; detail: Target[] | ScanDetail | null; error: string | null } | null;
-  lastReport: ReportCard | null;
   context: MarketContext | null;
   spend: { monthUsd: number; budgetUsd: number | null };
   desk: "crypto" | "stocks";
@@ -156,7 +154,7 @@ function MarketGauges({ scan, ctx }: { scan: ScanDetail | null; ctx: MarketConte
     <section style={card} className="rise">
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline" }}>
         <h2 style={h2}>Настрій ринку</h2>
-        {ctx && <span style={{ fontSize: 11, color: c.faint }}>фон зі звіту о {time(ctx.at)}</span>}
+        {ctx && <span style={{ fontSize: 11, color: c.faint }}>фон ринку о {time(ctx.at)}</span>}
       </div>
       <div style={{ display: "flex", gap: 12, alignItems: "center" }}>
         {desk === "crypto" ? (
@@ -345,43 +343,6 @@ function CoinMap() {
   );
 }
 
-// ───────────────────────── Звіт ─────────────────────────
-
-function ReportTeaser({ report, onOpen }: { report: ReportCard | null; onOpen: (id: number) => void }) {
-  const desk = useDesk();
-  if (!report) {
-    return (
-      <section style={card}>
-        <h2 style={h2}>Звіт</h2>
-        <p style={dim}>
-          Звітів ще немає.{" "}
-          {desk === "crypto" ? "Перший з'явиться о 07:30 або 20:30 за Києвом." : "Звіти по акціях виходять у торгові дні США: стартово о 16:00 перед відкриттям і о 23:15 після закриття за Києвом."}
-        </p>
-      </section>
-    );
-  }
-  const icon = report.kind === "morning" ? "☀" : report.kind === "evening" ? "☾" : "▦";
-  return (
-    <button type="button" className="press rise" onClick={() => onOpen(report.id)} style={{ ...card, color: c.ink, textAlign: "left", font: "inherit", cursor: "pointer", position: "relative", overflow: "hidden" }}>
-      <span aria-hidden style={{ position: "absolute", right: -20, top: -30, fontSize: 120, opacity: 0.05, lineHeight: 1 }}>{icon}</span>
-      <span style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span aria-hidden style={{ width: 28, height: 28, borderRadius: 8, display: "grid", placeItems: "center", background: `${c.yellow}22`, color: c.yellow, fontSize: 15 }}>{icon}</span>
-        <span style={label}>{KIND[report.kind] ?? report.kind} звіт · {time(report.created_at)}</span>
-        <span style={{ marginLeft: "auto", color: c.blue, fontSize: 13, fontWeight: 600 }}>Відкрити →</span>
-      </span>
-      <span style={{ fontSize: 17, fontWeight: 700, lineHeight: 1.3 }}>{report.headline}</span>
-      <span style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-        {report.theses.map((t, i) => (
-          <span key={t} style={{ display: "flex", gap: 10, ...p }}>
-            <span aria-hidden style={{ flex: "none", width: 20, height: 20, borderRadius: 10, background: c.line, color: c.dim, fontSize: 11, fontWeight: 700, display: "grid", placeItems: "center", marginTop: 1 }}>{i + 1}</span>
-            <span style={{ color: "#C9CFD9" }}>{t}</span>
-          </span>
-        ))}
-      </span>
-    </button>
-  );
-}
-
 // ───────────────────────── Пульс системи ─────────────────────────
 
 function SystemPulse({ status, error, reload }: { status: Status | null; error: string | null; reload: () => Promise<void> }) {
@@ -517,7 +478,7 @@ function SystemPulse({ status, error, reload }: { status: Status | null; error: 
   );
 }
 
-export function Today({ onOpenReport, onOpenPicks }: { onOpenReport: (id: number) => void; onOpenPicks: () => void }) {
+export function Today({ onOpenPicks }: { onOpenPicks: () => void }) {
   const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState<string | null>(null);
   const load = useCallback(async () => {
@@ -549,12 +510,11 @@ export function Today({ onOpenReport, onOpenPicks }: { onOpenReport: (id: number
       <PickCard onOpenHistory={onOpenPicks} />
       <MarketGauges scan={scan} ctx={status?.context ?? null} />
       <CoinMap />
-      <ReportTeaser report={status?.lastReport ?? null} onOpen={onOpenReport} />
       <SystemPulse status={status} error={error} reload={load} />
       <Push />
       <p style={{ ...dim, textAlign: "center", fontSize: 12 }}>
         {desk === "crypto"
-          ? "Скан раз на 30 хв, звіти о 07:30 і 20:30. Система пропонує, рішення за тобою."
+          ? "Скан раз на 30 хв. Система пропонує, рішення за тобою."
           : "Скан раз на 30 хв; ідеї лише в сесію NYSE. Система пропонує, рішення за тобою."}
       </p>
     </>

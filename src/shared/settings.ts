@@ -35,6 +35,7 @@ import {
   type TubeBotId,
 } from "./bots";
 import { AI_BACKTEST, AI_DEFAULTS, AI_ENTRIES, AI_EXTRA_IDS, AI_LIMITS, AI_NEUTRALS, AI_REGIMES, AI_STOP_TFS, AI_STYLES, aiBotInfo, aiKeys, type AiExtraId } from "./aiBots";
+import { LIVE_BOT_IDS, LIVE_ENABLED_KEY, LIVE_EXCHANGES, LIVE_LIMITS, LIVE_STATUSES, MARGIN_MODES, liveDefaults, liveKeys, type LiveBotId } from "./live";
 
 /**
  * Схема налаштувань: перевірка значень для API і підписи для екрана «Налаштування».
@@ -45,12 +46,19 @@ export type Check = (v: unknown) => { ok: true; value: unknown } | { ok: false; 
 
 export interface SettingSpec {
   key: string;
-  group: "Ризик" | "Сигнали" | "Боти" | "Звіти й сповіщення" | "Ринок" | "Акції" | "Модель і дані";
+  group: "Ризик" | "Сигнали" | "Боти" | "Трейдінг" | "Сповіщення" | "Ринок" | "Акції" | "Модель і дані";
   label: string;
   help?: string;
-  kind: "number" | "nullable-number" | "clock" | "quiet" | "report-times" | "symbols" | "symbol" | "macro" | "feeds" | "enum" | "timezone";
+  kind: "number" | "nullable-number" | "clock" | "quiet" | "symbols" | "symbol" | "macro" | "feeds" | "enum" | "timezone";
   options?: string[];
   check: Check;
+  /**
+   * Налаштування є в схемі (отже, його перевіряє `PUT /api/settings`), але на екрані
+   * «Налаштування» його немає: у нього є власний екран. Так зроблено з полями реальної торгівлі —
+   * їх по вісім на кожного з шістнадцяти ботів, і списком вони б зробили екран нечитабельним;
+   * редагуються вони на сторінці бота в розділі «Трейдінг».
+   */
+  hidden?: boolean;
 }
 
 const ok = (value: unknown) => ({ ok: true as const, value });
@@ -626,12 +634,6 @@ const SYMBOL = /^[A-Z0-9]{2,20}USDT$/;
 
 const onOff: Check = (v) => (v === "on" || v === "off" ? ok(v) : fail("on або off"));
 
-const reportTimes: Check = (v) => {
-  const t = v as { morning?: unknown; evening?: unknown } | null;
-  if (!t || !clock(t.morning).ok || !clock(t.evening).ok) return fail("ранок і вечір у форматі ГГ:ХХ");
-  return ok({ morning: t.morning, evening: t.evening });
-};
-
 const symbols = (what: string): Check => (v) => {
   if (!Array.isArray(v) || v.length === 0 || v.length > 30) return fail(`від 1 до 30 ${what}`);
   const list = [...new Set(v.map((s) => (typeof s === "string" ? s.trim().toUpperCase() : "")))];
@@ -660,6 +662,62 @@ const feeds: Check = (v) => {
   return ok(out);
 };
 
+/**
+ * Реальна торгівля одного бота: вісім полів зі стартовими значеннями з `liveDefaults`.
+ * Усі приховані (`hidden`) — їх редагує сторінка бота в розділі «Трейдінг», а не список налаштувань.
+ */
+function liveSettings(id: LiveBotId): SettingSpec[] {
+  const k = liveKeys(id);
+  const d = liveDefaults(id);
+  const { name } = botInfo(id);
+  const g = "Трейдінг" as const;
+  const n = (field: keyof typeof LIVE_LIMITS) => num(LIVE_LIMITS[field].min, LIVE_LIMITS[field].max, LIVE_LIMITS[field].integer);
+  const oneOf = (list: readonly string[]): Check => (v) => (list.includes(v as string) ? ok(v) : fail(list.join(", ")));
+  return [
+    {
+      key: k.status,
+      group: g,
+      label: `${name}: реальна торгівля`,
+      help: "off — бота немає в розділі «Трейдінг». running — намір бота повторюється на біржі. paused — відкрите ведеться далі (стоп підтягується, вихід виконується), нових входів немає.",
+      kind: "enum",
+      options: [...LIVE_STATUSES],
+      check: oneOf(LIVE_STATUSES),
+      hidden: true,
+    },
+    { key: k.exchange, group: g, label: `${name}: біржа`, help: "Binance відповідає рушію в ЄС 451, тож робоча біржа — Bybit.", kind: "enum", options: [...LIVE_EXCHANGES], check: oneOf(LIVE_EXCHANGES), hidden: true },
+    {
+      key: k.leverage,
+      group: g,
+      label: `${name}: плече`,
+      help: `Плече на біржі. Стартово ${d.leverage}. Плече не змінює правил бота: воно лише множить і прибуток, і збиток, а разом з ними наближає ціну ліквідації.`,
+      kind: "number",
+      check: n("leverage"),
+      hidden: true,
+    },
+    { key: k.margin, group: g, label: `${name}: маржа`, help: "isolated — збиток позиції обмежений її маржею; cross — усім балансом рахунку.", kind: "enum", options: [...MARGIN_MODES], check: oneOf(MARGIN_MODES), hidden: true },
+    { key: k.capitalUsd, group: g, label: `${name}: капітал бота, $`, help: "Скільки коштів рахунку виділено цьому боту. Від цього числа рахується розмір кожної позиції.", kind: "number", check: n("capitalUsd"), hidden: true },
+    {
+      key: k.riskPct,
+      group: g,
+      label: `${name}: ризик на угоду, % капіталу бота`,
+      help: "Для ботів, чий облік в R: розмір позиції — ризик поділити на відстань до стопа, тож 1R на біржі означає рівно стільки ж, скільки 1R на папері. Боти у % капіталу (контртрендові, Trend Basket) беруть частку з правил самої стратегії.",
+      kind: "number",
+      check: n("riskPct"),
+      hidden: true,
+    },
+    { key: k.maxOrderUsd, group: g, label: `${name}: стеля обсягу ордера, $`, help: "Запобіжник: ордер більшого обсягу (ціна × кількість) не ставиться взагалі, а зрізається до цієї межі.", kind: "number", check: n("maxOrderUsd"), hidden: true },
+    {
+      key: k.entryGraceMin,
+      group: g,
+      label: `${name}: вікно запізнілого входу, хв`,
+      help: "Лише для ботів, які входять за ринком (подія, стрибок, пробій каналу): скільки хвилин після паперового входу ще можна увійти на біржі. Лімітку не наздоганяють ніколи, хоч би що тут стояло.",
+      kind: "number",
+      check: n("entryGraceMin"),
+      hidden: true,
+    },
+  ];
+}
+
 export const SETTINGS: SettingSpec[] = [
   { key: "deposit_usd", group: "Ризик", label: "Депозит, $", help: "Для розміру позиції в сповіщеннях; порожньо, якщо не потрібно.", kind: "nullable-number", check: nullable(num(1, 100_000_000)) },
   { key: "risk_per_trade_pct", group: "Ризик", label: "Ризик на угоду, % депозиту", kind: "number", check: num(0.1, 5) },
@@ -669,7 +727,7 @@ export const SETTINGS: SettingSpec[] = [
     key: "signals_enabled",
     group: "Сигнали",
     label: "Сигнали",
-    help: "Вимкнені: рушій не шукає нових сетапів, не кличе аналітика й скептика і не пише тижневий розбір, а відкриті сигнали доводить до виходу зі сповіщеннями про стоп і вихід. Екранів сигналів у застосунку немає: увімкнеш — вони знову зʼявляться в базі, але дивитись їх доведеться через API.",
+    help: "Вимкнені: рушій не шукає нових сетапів, не кличе аналітика й скептика, а відкриті сигнали доводить до виходу зі сповіщеннями про стоп і вихід. Екранів сигналів у застосунку немає: увімкнеш — вони знову зʼявляться в базі, але дивитись їх доведеться через API.",
     kind: "enum",
     options: ["on", "off"],
     check: onOff,
@@ -708,6 +766,18 @@ export const SETTINGS: SettingSpec[] = [
   ...COUNTER_BOT_IDS.flatMap((id) => counterSettings(id)),
   ...eventSettings(),
   ...spikeSettings(),
+  {
+    key: LIVE_ENABLED_KEY,
+    group: "Трейдінг",
+    label: "Реальна торгівля",
+    help:
+      "Головний вимикач розділу «Трейдінг». off — на біржу не йде нічого, хоч би що стояло в кожного бота; відкриті на біржі позиції лишаються як є, і закривати їх треба руками або знову увімкнувши. " +
+      "Увага: тут ідеться про справжні гроші на рахунку Bybit чи Binance. Жоден бот проєкту не має підтвердженої переваги — за перший місяць форвард-тесту чотири R-боти дали −37.33R на 365 угодах.",
+    kind: "enum",
+    options: ["on", "off"],
+    check: onOff,
+  },
+  ...LIVE_BOT_IDS.flatMap((id) => liveSettings(id)),
   { key: "signal_cooldown_hours", group: "Сигнали", label: "Пауза для того самого сетапу по монеті, год", kind: "number", check: num(0, 72) },
   { key: "macro_blackout_hours", group: "Сигнали", label: "Без нових сигналів до макроподії, год", kind: "number", check: num(0, 24) },
   {
@@ -729,11 +799,9 @@ export const SETTINGS: SettingSpec[] = [
       return ok(out.sort((a, b) => a.at.localeCompare(b.at)));
     },
   },
-  { key: "report_times", group: "Звіти й сповіщення", label: "Час звітів", help: "Крипто. Час звітів по акціях — у групі «Акції».", kind: "report-times", check: reportTimes },
-  { key: "weekly_review_time", group: "Звіти й сповіщення", label: "Тижневий розбір, неділя о", kind: "clock", check: clock },
   {
     key: "quiet_hours",
-    group: "Звіти й сповіщення",
+    group: "Сповіщення",
     label: "Тихі години",
     help: "У цей час сповіщення про нові сигнали не надсилаються. Стоп і вихід із позиції приходять завжди.",
     kind: "quiet",
@@ -744,10 +812,10 @@ export const SETTINGS: SettingSpec[] = [
       return ok({ from: q.from, to: q.to });
     },
   },
-  { key: "max_signal_pushes_per_day", group: "Звіти й сповіщення", label: "Сповіщень про нові сигнали на добу", help: "Стоп і вихід із позиції приходять завжди й цей ліміт не витрачають.", kind: "number", check: num(0, 50, true) },
+  { key: "max_signal_pushes_per_day", group: "Сповіщення", label: "Сповіщень про нові сигнали на добу", help: "Стоп і вихід із позиції приходять завжди й цей ліміт не витрачають.", kind: "number", check: num(0, 50, true) },
   {
     key: "timezone",
-    group: "Звіти й сповіщення",
+    group: "Сповіщення",
     label: "Часовий пояс",
     kind: "timezone",
     check: (v) => {
@@ -766,14 +834,13 @@ export const SETTINGS: SettingSpec[] = [
     key: "stocks_enabled",
     group: "Акції",
     label: "Режим акцій",
-    help: "Безстрокові USDT-контракти Bybit на акції та ETF США: свій скан, сигнали, ідеї, новини й звіти. Нові сигнали й ідеї лише в основну сесію NYSE (9:30–16:00 за Нью-Йорком). Ризик, пороги й ліміти спільні з крипто, місця для сигналів рахуються окремо.",
+    help: "Безстрокові USDT-контракти Bybit на акції та ETF США: свій скан, сигнали, ідеї й новини. Нові сигнали й ідеї лише в основну сесію NYSE (9:30–16:00 за Нью-Йорком). Ризик, пороги й ліміти спільні з крипто, місця для сигналів рахуються окремо.",
     kind: "enum",
     options: ["on", "off"],
     check: onOff,
   },
   { key: "stocks_watchlist", group: "Акції", label: "Акції", help: "Контракти Bybit через кому, до 30: AAPLUSDT, NVDAUSDT, ETF SPYUSDT… Символу без контракту на Bybit скан не знайде й напише про це в пульсі.", kind: "symbols", check: symbols("акцій") },
   { key: "stocks_benchmark", group: "Акції", label: "Орієнтир ринку", help: "Замість BTC: його тренд 4h разом із часткою акцій вище EMA200 визначає настрій ринку. Скан бере його завжди, навіть якщо його немає в списку.", kind: "symbol", check: symbol },
-  { key: "stocks_report_times", group: "Акції", label: "Час звітів по акціях", help: "Лише в торгові дні США. Стартово 16:00 перед відкриттям і 23:15 після закриття за Києвом.", kind: "report-times", check: reportTimes },
   { key: "stocks_news_feeds", group: "Акції", label: "Стрічки новин фондового ринку", help: "Рядок на стрічку: назва, потім адреса https.", kind: "feeds", check: feeds },
   { key: "news_feeds", group: "Модель і дані", label: "Стрічки новин", help: "Крипто. Рядок на стрічку: назва, потім адреса https.", kind: "feeds", check: feeds },
   { key: "retention_days", group: "Модель і дані", label: "Зберігати знімки й новини, днів", kind: "number", check: num(7, 365, true) },

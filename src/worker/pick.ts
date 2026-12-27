@@ -3,7 +3,7 @@ import { stopDistancePct } from "../shared/risk";
 import type { Candle } from "./market/types";
 import type { MarketMood, MarketRegime, Trend } from "./regime";
 import { trend } from "./regime";
-import { compactSymbol, type NewsField } from "./report/input";
+import { compactSymbol, type NewsField } from "./modelInput";
 import { round, type Snapshot } from "./snapshot";
 
 /**

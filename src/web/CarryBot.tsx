@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, CarryConfig } from "../shared/bots";
 import { CARRY_BACKTEST, type CarryBacktest } from "../shared/tubeBacktest";
-import { PERIODS, type Period } from "./botParts";
+import { LiveSwitch, PERIODS, type Period } from "./botParts";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
 import { Meter, Pill, Segmented, Skeleton, Stat } from "./viz";
 
@@ -247,6 +247,7 @@ export function CarryView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
+      <LiveSwitch id="carry" />
       {!data && !error && (
         <>
           <Skeleton height={170} />

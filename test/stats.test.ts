@@ -1,8 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { LIVE_BOT_IDS, liveDefaults, liveKeys } from "../src/shared/live";
 import { SETTINGS, validatePlaybook, validateSettings } from "../src/shared/settings";
 import { calibration, computeStats, hit, type SignalStatRow, type StatsInput } from "../src/worker/stats";
-import { dueWeekly, localTime } from "../src/worker/time";
-import { sanitizeWeekly, weeklyBody } from "../src/worker/weekly";
 
 let id = 0;
 const sig = (over: Partial<SignalStatRow> = {}): SignalStatRow => ({
@@ -10,7 +9,7 @@ const sig = (over: Partial<SignalStatRow> = {}): SignalStatRow => ({
   result_r: null, fee_r: null, p_analyst: 0.55, p_skeptic: 0.62, playbook_version: 1, shadow_status: null, shadow_r: null, hit: null, shadow_hit: null, action: null, ...over,
 });
 const input = (signals: SignalStatRow[], over: Partial<StatsInput> = {}): StatsInput => ({
-  signals, forecasts: [], funnel: [], spend: [], budgetUsd: 25, riskPct: 1, btc: { start: null, end: null }, from: null, to: "2026-11-12T00:00:00.000Z", ...over,
+  signals, funnel: [], spend: [], budgetUsd: 25, riskPct: 1, btc: { start: null, end: null }, from: null, to: "2026-11-12T00:00:00.000Z", ...over,
 });
 
 describe("статистика", () => {
@@ -82,40 +81,6 @@ describe("статистика", () => {
   });
 });
 
-describe("тижневий розбір", () => {
-  it("настає в неділю за місцевим часом", () => {
-    // 15.11.2026 неділя; 12:00 за Києвом = 10:00 UTC.
-    expect(localTime(Date.UTC(2026, 10, 15, 10, 0), "Europe/Kyiv").weekday).toBe(0);
-    expect(dueWeekly(Date.UTC(2026, 10, 15, 10, 0), "Europe/Kyiv", "12:00")).toEqual({ date: "2026-11-15" });
-    expect(dueWeekly(Date.UTC(2026, 10, 15, 9, 59), "Europe/Kyiv", "12:00")).toBeNull();
-    expect(dueWeekly(Date.UTC(2026, 10, 14, 12, 0), "Europe/Kyiv", "12:00")).toBeNull();
-    // 23:30 UTC суботи вже неділя в Києві.
-    expect(dueWeekly(Date.UTC(2026, 10, 14, 23, 30), "Europe/Kyiv", "00:00")).toEqual({ date: "2026-11-15" });
-  });
-
-  it("перевіряє відповідь моделі", () => {
-    const r = sanitizeWeekly({
-      headline: "Відкати працюють, пробої ні",
-      summary: "s",
-      working: ["a", "b", "c", "d"],
-      failing: [],
-      calibration: "c",
-      proposals: [{ target: "breakout_retest", change: "вимагати обсяг", reason: "r", evidence: "e" }, { target: "evil", change: "x", reason: "", evidence: "" }, { target: "filter", change: "", reason: "", evidence: "" }],
-      next_week: ["n"],
-    });
-    expect(r.working).toHaveLength(3);
-    expect(r.proposals).toEqual([{ target: "breakout_retest", change: "вимагати обсяг", reason: "r", evidence: "e" }]);
-    expect(() => sanitizeWeekly({})).toThrow();
-  });
-
-  it("без розбору моделі заголовок складає код", () => {
-    const stats = computeStats(input([sig({ status: "tp1", result_r: 2, fee_r: 0.1 })]));
-    const body = weeklyBody(stats, stats, null, "стеля витрат вичерпана");
-    expect(body.content).toEqual({ headline: "Тиждень: 1 закритих сигналів, +1.9R після комісій", theses: [] });
-    expect(body.reviewNote).toBe("стеля витрат вичерпана");
-  });
-});
-
 describe("налаштування", () => {
   it("приймає коректні значення й нормалізує їх", () => {
     const { values, errors } = validateSettings({
@@ -123,14 +88,12 @@ describe("налаштування", () => {
       min_stop_pct: 1.5,
       quiet_hours: null,
       macro_events: [{ at: "2026-12-16T19:00:00Z", name: "ФРС" }, "2026-12-10T13:30:00Z"],
-      report_times: { morning: "07:30", evening: "20:30", extra: 1 },
       deposit_usd: null,
       timezone: "Europe/Kyiv",
     });
     expect(errors).toEqual({});
     expect(values.watchlist).toEqual(["BTCUSDT", "ETHUSDT"]);
     expect(values.macro_events).toEqual([{ at: "2026-12-10T13:30:00.000Z", name: "" }, { at: "2026-12-16T19:00:00.000Z", name: "ФРС" }]);
-    expect(values.report_times).toEqual({ morning: "07:30", evening: "20:30" });
   });
 
   it("відхиляє некоректні значення й невідомі ключі", () => {
@@ -144,12 +107,12 @@ describe("налаштування", () => {
 
   it("кожне стартове налаштування з міграцій проходить перевірку", () => {
     const defaults: Record<string, unknown> = {
-      timezone: "Europe/Kyiv", report_times: { morning: "07:30", evening: "20:30" }, risk_per_trade_pct: 0.5, skeptic_threshold: 0.45,
+      timezone: "Europe/Kyiv", risk_per_trade_pct: 0.5, skeptic_threshold: 0.45,
       max_active_signals: 10, min_stop_pct: 1, macro_blackout_hours: 2, max_signal_pushes_per_day: 5, signal_max_hold_hours: 120,
       signal_cooldown_hours: 6, max_candidates_per_scan: 5, quiet_hours: { from: "23:00", to: "07:00" }, macro_events: [], deposit_usd: null,
-      fee_maker_pct: 0.02, fee_taker_pct: 0.05, retention_days: 30, weekly_review_time: "12:00", playbook_min_days: 14, market_source: "auto", signals_enabled: "on", pick_enabled: "on", pick_horizon_hours: 24, pick_style: "swing", pick_min_rsi_1h: 65,
+      fee_maker_pct: 0.02, fee_taker_pct: 0.05, retention_days: 30, playbook_min_days: 14, market_source: "auto", signals_enabled: "on", pick_enabled: "on", pick_horizon_hours: 24, pick_style: "swing", pick_min_rsi_1h: 65,
       watchlist: ["BTCUSDT", "ETHUSDT"], news_feeds: [{ source: "coindesk", url: "https://www.coindesk.com/arc/outboundfeeds/rss" }],
-      stocks_enabled: "on", stocks_benchmark: "SPYUSDT", stocks_watchlist: ["SPYUSDT", "AAPLUSDT"], stocks_report_times: { morning: "16:00", evening: "23:15" },
+      stocks_enabled: "on", stocks_benchmark: "SPYUSDT", stocks_watchlist: ["SPYUSDT", "AAPLUSDT"],
       stocks_news_feeds: [{ source: "marketwatch", url: "https://feeds.content.dowjones.io/public/rss/mw_topstories" }],
       tube_enabled: "on", tube_top_n: 20, tube_pick_n: 3, tube_entry_atr: 1, tube_bias_ratio: 2, tube_bias_side: "counter", tube_stop_atr: 3,
       tube_target_r: 0.5, tube_min_stop_pct: 0.5, tube_max_hold_hours: 12, tube_max_positions: 6,
@@ -208,10 +171,21 @@ describe("налаштування", () => {
       ais_horizon_hours: 48, ais_entry: "market", ais_regime: "off", ais_neutral: "both", ais_min_score: 0,
       aiw_enabled: "on", aiw_style: "swing", aiw_min_rsi_1h: 65, aiw_target_r: 3, aiw_stop_atr: 2.5, aiw_stop_tf: "4h",
       aiw_horizon_hours: 48, aiw_entry: "market", aiw_regime: "off", aiw_neutral: "both", aiw_min_score: 0,
+      // Реальна торгівля: 8 полів на кожного з 16 ботів. Сюди вони не переписуються руками, бо це
+      // 128 рядків однакових значень; що міграція 0040 наливає саме їх, перевіряє test/migrations.test.ts.
+      live_enabled: "off",
+      ...Object.fromEntries(
+        LIVE_BOT_IDS.flatMap((id) => {
+          const keys = liveKeys(id);
+          const values = liveDefaults(id);
+          return (Object.keys(keys) as (keyof typeof keys)[]).map((field) => [keys[field], values[field]]);
+        }),
+      ),
     };
     expect(validateSettings(defaults).errors).toEqual({});
     expect(SETTINGS.map((s) => s.key).sort()).toEqual(Object.keys(defaults).sort());
   });
+
 
   it("правила сетапів: кожен активний сетап і розумна довжина", () => {
     const text = "x".repeat(60);

@@ -1,6 +1,6 @@
 import { CRYPTO_LEADER, type Desk } from "../shared/desk";
 /**
- * Статистика: рахує код, модель лише пояснює її в тижневому розборі.
+ * Статистика: рахує код.
  * Чисті функції над рядками бази плюс завантажувач для D1.
  */
 
@@ -22,11 +22,6 @@ export interface SignalStatRow {
   shadow_r: number | null;
   /** Останнє рішення в журналі. */
   action: "taken" | "skipped" | null;
-}
-
-export interface ForecastStatRow {
-  probability: number;
-  outcome: number | null;
 }
 
 export interface Group {
@@ -79,7 +74,7 @@ export interface Stats {
   journal: Record<"taken" | "skipped" | "none", Group>;
   /** Що було б із відхиленими моделлю кандидатами. */
   rejected: Group & { count: number };
-  calibration: { analyst: Calibration; skeptic: Calibration; reports: Calibration };
+  calibration: { analyst: Calibration; skeptic: Calibration };
   funnel: { scans: number; detected: number; filtered: Record<string, number>; reviewed: number; published: number; rejected: number };
   spend: { monthUsd: number; budgetUsd: number | null; byPipeline: { pipeline: string; usd: number; calls: number }[] };
 }
@@ -136,7 +131,6 @@ const isTrade = (r: SignalStatRow) => CLOSED.has(r.status) && r.result_r !== nul
 
 export interface StatsInput {
   signals: SignalStatRow[];
-  forecasts: ForecastStatRow[];
   /** Деталі запусків signals (SignalsSummary). */
   funnel: { detected?: number; filtered?: Record<string, number>; reviewed?: number; published?: number; rejected?: number; detection?: boolean }[];
   spend: { pipeline: string; usd: number; calls: number }[];
@@ -208,9 +202,6 @@ export function computeStats(input: StatsInput): Stats {
     calibration: {
       analyst: calibration(points("p_analyst")),
       skeptic: calibration(points("p_skeptic")),
-      reports: calibration(
-        input.forecasts.filter((f) => f.outcome === 0 || f.outcome === 1).map((f) => ({ p: f.probability, hit: f.outcome as 0 | 1 })),
-      ),
     },
     funnel,
     spend: {
@@ -242,7 +233,7 @@ export async function loadStats(
     const row = await db.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>();
     return row ? (JSON.parse(row.value) as T) : fallback;
   };
-  const [signals, forecasts, runs, spend, budget, riskPct, firstSignal] = await Promise.all([
+  const [signals, runs, spend, budget, riskPct, firstSignal] = await Promise.all([
     db
       .prepare(
         `SELECT id, created_at, resolved_at, setup, status, result_r, fee_r, p_analyst, p_skeptic, playbook_version, shadow_status, shadow_r, hit, shadow_hit,
@@ -251,7 +242,6 @@ export async function loadStats(
       )
       .bind(desk, from, from)
       .all<SignalStatRow>(),
-    db.prepare("SELECT probability, outcome FROM forecasts WHERE desk = ? AND resolved_at >= ?").bind(desk, from).all<ForecastStatRow>(),
     db
       .prepare("SELECT detail FROM runs WHERE kind = 'signals' AND desk = ? AND started_at >= ? AND detail IS NOT NULL")
       .bind(desk, from)
@@ -285,7 +275,6 @@ export async function loadStats(
 
   return computeStats({
     signals: signals.results,
-    forecasts: forecasts.results,
     funnel: runs.results.flatMap((r) => {
       try {
         return [JSON.parse(r.detail) as StatsInput["funnel"][number]];

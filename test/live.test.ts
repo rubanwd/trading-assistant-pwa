@@ -1,0 +1,430 @@
+import { describe, expect, it } from "vitest";
+import {
+  clientId,
+  liveActive,
+  liveConfig,
+  liveDefaults,
+  liveKeys,
+  liveSize,
+  parseClientId,
+  roundStep,
+  roundTick,
+  LIVE_BOT_IDS,
+  type LiveConfig,
+  type LiveInstrument,
+  type LiveIntent,
+} from "../src/shared/live";
+import { reconcile, SKIP_REASON, type LiveAction } from "../src/worker/live/reconcile";
+import { BybitAccount } from "../src/worker/exchange/bybit";
+import { BinanceAccount } from "../src/worker/exchange/binance";
+import { ExchangeError, hmacHex, type ExchangeOrder, type ExchangePosition } from "../src/worker/exchange/types";
+
+/**
+ * Шар реальної торгівлі. Перевіряється саме те, що коштує грошей: розмір позиції, безпечний бік
+ * округлення, і — найважливіше — що звірка з біржею не вигадує угод, яких бот не просив.
+ */
+
+const CFG: LiveConfig = {
+  status: "running",
+  exchange: "bybit",
+  leverage: 5,
+  margin: "isolated",
+  capitalUsd: 1000,
+  riskPct: 0.5,
+  maxOrderUsd: 10_000,
+  entryGraceMin: 5,
+};
+
+const INST: LiveInstrument = { symbol: "BTCUSDT", tick: 0.1, step: 0.001, minQty: 0.001, minNotional: 5, maxLeverage: 25 };
+const INSTRUMENTS = new Map<string, LiveInstrument>([["BTCUSDT", INST]]);
+
+/** Кошик іде без плеча (`liveDefaults("trend").leverage` = 1): частка капіталу і є обсяг. */
+const TREND_CFG: LiveConfig = { ...CFG, leverage: 1 };
+
+const NOW = Date.parse("2026-12-27T12:00:00Z");
+
+function intent(over: Partial<LiveIntent> = {}): LiveIntent {
+  return {
+    key: "o1",
+    symbol: "BTCUSDT",
+    side: "long",
+    kind: "limit",
+    role: "entry",
+    resize: false,
+    at: NOW - 60_000,
+    entry: 50_000,
+    stop: 49_000,
+    target: 52_000,
+    share: null,
+    ...over,
+  };
+}
+
+function order(over: Partial<ExchangeOrder> = {}): ExchangeOrder {
+  return { clientId: "hvt-o1", id: "x1", symbol: "BTCUSDT", side: "long", kind: "limit", role: "entry", price: 50_000, qty: 0.1, reduceOnly: false, ...over };
+}
+
+function position(over: Partial<ExchangePosition> = {}): ExchangePosition {
+  return { symbol: "BTCUSDT", side: "long", qty: 0.1, entry: 50_000, pnlUsd: 0, liq: null, ...over };
+}
+
+const run = (over: Partial<Parameters<typeof reconcile>[0]> = {}) =>
+  reconcile({ bot: "hvt", now: NOW, cfg: CFG, intents: [], orders: [], positions: [], instruments: INSTRUMENTS, ...over });
+
+const types = (actions: LiveAction[]) => actions.map((a) => a.type);
+
+describe("налаштування реальної торгівлі", () => {
+  it("кожен бот має власні ключі, і вони не перетинаються", () => {
+    const all = LIVE_BOT_IDS.flatMap((id) => Object.values(liveKeys(id)));
+    expect(new Set(all).size).toBe(all.length);
+  });
+
+  it("Funding Carry у списку немає: його позицію ф'ючерсний рахунок не повторює", () => {
+    expect(LIVE_BOT_IDS).not.toContain("carry");
+  });
+
+  it("стартує вимкненим, з дрібним капіталом і стелею ордера", () => {
+    const d = liveDefaults("hvt");
+    expect(d.status).toBe("off");
+    expect(d.capitalUsd).toBe(100);
+    expect(d.maxOrderUsd).toBe(50);
+    expect(d.leverage).toBe(1);
+    // Контртрендові рахують ліквідацію від плеча, тож там воно частина правил стратегії.
+    expect(liveDefaults("ctr").leverage).toBe(5);
+  });
+
+  it("значення поза межами відкидаються до стартових", () => {
+    const k = liveKeys("hvt");
+    const cfg = liveConfig("hvt", { [k.leverage]: 500, [k.capitalUsd]: -1, [k.status]: "вмикай", [k.riskPct]: 0.5 });
+    expect(cfg.leverage).toBe(1);
+    expect(cfg.capitalUsd).toBe(100);
+    expect(cfg.status).toBe("off");
+    expect(cfg.riskPct).toBe(0.5);
+  });
+
+  it("головний вимикач зупиняє бота будь-якого стану", () => {
+    expect(liveActive(false, { ...CFG, status: "running" })).toBe(false);
+    expect(liveActive(true, { ...CFG, status: "off" })).toBe(false);
+    expect(liveActive(true, { ...CFG, status: "paused" })).toBe(true);
+  });
+});
+
+describe("округлення", () => {
+  it("кількість — лише вниз: зайва кількість це зайвий ризик", () => {
+    expect(roundStep(0.1239, 0.001)).toBe(0.123);
+    expect(roundStep(1.9999, 1)).toBe(1);
+    expect(roundStep(0.0009, 0.001)).toBe(0);
+  });
+
+  it("ціна — у бік, який не робить ордер агресивнішим", () => {
+    expect(roundTick(50_000.07, 0.1, true)).toBe(50_000);
+    expect(roundTick(50_000.07, 0.1, false)).toBe(50_000.1);
+    // Крок 0.001 не має лишати хвоста подвійної точності.
+    expect(roundTick(0.123456, 0.001, true)).toBe(0.123);
+  });
+});
+
+describe("розмір позиції", () => {
+  it("бот в R рахує розмір з відстані до стопа", () => {
+    // Ризик $5 (0.5% від $1000), відстань $1000 → 0.005 BTC.
+    expect(liveSize(intent(), CFG, INST)).toEqual({ qty: 0.005, notionalUsd: 250 });
+  });
+
+  it("бот у % капіталу бере частку й множить її на плече", () => {
+    // Частка 0.25 від $1000 під плечем 5 → обсяг $1250 → 0.025 BTC.
+    expect(liveSize(intent({ share: 0.25 }), CFG, INST).qty).toBe(0.025);
+  });
+
+  it("стеля обсягу ордера зрізає розмір", () => {
+    const size = liveSize(intent({ share: 0.25 }), { ...CFG, maxOrderUsd: 100 }, INST);
+    expect(size.notionalUsd).toBeLessThanOrEqual(100);
+    expect(size.qty).toBe(0.002);
+  });
+
+  it("плече біржі обмежує навіть завищене налаштування", () => {
+    const small: LiveInstrument = { ...INST, maxLeverage: 2 };
+    expect(liveSize(intent({ share: 1 }), { ...CFG, leverage: 25 }, small).notionalUsd).toBe(2000);
+  });
+
+  it("менше за мінімум біржі — ордера немає взагалі, а не «хоч трохи»", () => {
+    const size = liveSize(intent(), { ...CFG, capitalUsd: 10 }, INST);
+    expect(size.qty).toBe(0);
+    expect(size.reason).toBe("min_qty");
+  });
+
+  it("обсяг нижче мінімального теж зупиняє ордер", () => {
+    const big: LiveInstrument = { ...INST, minNotional: 1000 };
+    expect(liveSize(intent(), CFG, big).reason).toBe("min_notional");
+  });
+
+  it("без стопа розмір бота в R не рахується", () => {
+    expect(liveSize(intent({ stop: null }), CFG, INST).reason).toBe("no_stop");
+    expect(liveSize(intent({ stop: 50_000 }), CFG, INST).reason).toBe("no_stop");
+  });
+});
+
+describe("ідентифікатор ордера", () => {
+  it("розбирається назад і вміщується в межі бірж", () => {
+    const id = clientId("cm10", "p123456", "sl");
+    expect(id.length).toBeLessThanOrEqual(36);
+    expect(parseClientId(id)).toEqual({ bot: "cm10", key: "p123456", role: "sl" });
+    expect(parseClientId(clientId("hvt", "o7", "entry"))).toEqual({ bot: "hvt", key: "o7", role: "entry" });
+  });
+
+  it("чужий ордер не впізнається як наш", () => {
+    expect(parseClientId("")).toBeNull();
+    expect(parseClientId("my-manual-order-1")).toBeNull();
+    expect(parseClientId("x-o1")).toBeNull();
+  });
+});
+
+describe("звірка наміру з рахунком", () => {
+  it("намір без ордера — ставимо ордер", () => {
+    const actions = run({ intents: [intent()] });
+    expect(types(actions)).toEqual(["place"]);
+    const place = actions[0] as Extract<LiveAction, { type: "place" }>;
+    expect(place.qty).toBe(0.005);
+    expect(place.ids).toEqual({ entry: "hvt-o1", stop: "hvt-o1-sl", target: "hvt-o1-tp" });
+  });
+
+  it("той самий ордер уже стоїть — не чіпаємо", () => {
+    expect(run({ intents: [intent()], orders: [order({ qty: 0.005 })] })).toEqual([]);
+  });
+
+  it("стратегія переставила ордер — знімаємо старий і ставимо новий", () => {
+    const actions = run({ intents: [intent({ entry: 48_000, stop: 47_000 })], orders: [order({ qty: 0.005 })] });
+    expect(types(actions)).toEqual(["cancel", "place"]);
+    expect((actions[0] as Extract<LiveAction, { type: "cancel" }>).reason).toBe("moved");
+  });
+
+  it("наш ордер, якого в намірі вже немає, знімається", () => {
+    const actions = run({ orders: [order()] });
+    expect(types(actions)).toEqual(["cancel"]);
+    expect((actions[0] as Extract<LiveAction, { type: "cancel" }>).reason).toBe("no_intent");
+  });
+
+  it("чужий ордер на тому самому рахунку не чіпається", () => {
+    expect(run({ orders: [order({ clientId: "руками-1" })] })).toEqual([]);
+    // І ордер іншого бота — теж не наша справа.
+    expect(run({ orders: [order({ clientId: "ctr-o1" })] })).toEqual([]);
+  });
+
+  it("відкрита паперова позиція тримає стоп і тейк у стані стратегії", () => {
+    const actions = run({ intents: [intent({ key: "o1", role: "position", stop: 49_500 })], positions: [position()] });
+    expect(types(actions)).toEqual(["protect"]);
+    const protect = actions[0] as Extract<LiveAction, { type: "protect" }>;
+    expect(protect.intent.stop).toBe(49_500);
+  });
+
+  it("пропущений вхід лімітки не наздоганяється", () => {
+    const actions = run({ intents: [intent({ role: "position", at: NOW - 3_600_000 })] });
+    expect(types(actions)).toEqual(["skip"]);
+    expect((actions[0] as Extract<LiveAction, { type: "skip" }>).reason).toBe("missed");
+  });
+
+  it("ринковому боту дається вікно на запізнілий вхід, і лише воно", () => {
+    const fresh = run({ intents: [intent({ role: "position", kind: "market", at: NOW - 60_000 })] });
+    expect(types(fresh)).toEqual(["place"]);
+    const stale = run({ intents: [intent({ role: "position", kind: "market", at: NOW - 10 * 60_000 })] });
+    expect((stale[0] as Extract<LiveAction, { type: "skip" }>).reason).toBe("missed");
+  });
+
+  it("пауза зупиняє входи, але не захист і не виходи", () => {
+    const cfg = { ...CFG, status: "paused" as const };
+    const entry = run({ cfg, intents: [intent()] });
+    expect(types(entry)).toEqual(["skip"]);
+    expect((entry[0] as Extract<LiveAction, { type: "skip" }>).reason).toBe("paused");
+    // Захист відкритої позиції працює й на паузі.
+    expect(types(run({ cfg, intents: [intent({ role: "position" })], positions: [position()] }))).toEqual(["protect"]);
+    // Як і закриття того, чого в намірі вже немає.
+    expect(types(run({ cfg, positions: [position()] }))).toEqual(["close"]);
+  });
+
+  it("позиція, якої немає в намірі, закривається — це головний вихід", () => {
+    const actions = run({ positions: [position()] });
+    expect(types(actions)).toEqual(["close"]);
+    expect((actions[0] as Extract<LiveAction, { type: "close" }>).reason).toBe("no_intent");
+  });
+
+  it("позицію монети, яку веде інший бот, не закриваємо", () => {
+    expect(run({ positions: [position()], foreign: new Set(["BTCUSDT"]) })).toEqual([]);
+  });
+
+  it("добір іде до вже відкритої позиції, а звичайний вхід — ні", () => {
+    expect(types(run({ intents: [intent({ role: "add", share: 0.25 })], positions: [position()] }))).toEqual(["place"]);
+    expect(run({ intents: [intent({ role: "entry" })], positions: [position()] })).toEqual([]);
+  });
+
+  it("монета під наміром не закривається: біржа наливає раніше, ніж це бачить папір", () => {
+    // Лімітка в намірі, а позиція вже є — це нормальне вікно між виконанням на біржі й паперовим
+    // кроком. Закриття тут означало б вихід одразу після входу, щоциклу й за комісію.
+    expect(types(run({ intents: [intent({ role: "entry" })], positions: [position()] }))).not.toContain("close");
+    expect(types(run({ intents: [intent({ role: "add", share: 0.25 })], positions: [position()] }))).not.toContain("close");
+    // А позиція в монеті, по якій наміру немає зовсім, закривається.
+    expect(types(run({ intents: [intent({ symbol: "ETHUSDT" })], positions: [position()] }))).toContain("close");
+  });
+
+  it("розмір підганяється лише там, де цього хоче стратегія", () => {
+    const held = intent({ role: "position", kind: "market", stop: null, target: null, share: 0.5, resize: true });
+    // Намір 0.5 × $1000 = $500 за ціною 50 000 → 0.01, а стоїть 0.1: зменшуємо.
+    const actions = run({ bot: "trend", cfg: TREND_CFG, intents: [held], positions: [position()] });
+    expect(types(actions)).toEqual(["protect", "resize"]);
+    const resize = actions[1] as Extract<LiveAction, { type: "resize" }>;
+    expect(resize.reduce).toBe(true);
+    expect(resize.qty).toBeCloseTo(0.09, 8);
+    // Без resize той самий намір розміру не чіпає.
+    expect(types(run({ bot: "trend", cfg: TREND_CFG, intents: [{ ...held, resize: false }], positions: [position()] }))).toEqual(["protect"]);
+  });
+
+  it("невелика різниця розміру в кошика лишається в межах смуги", () => {
+    const held = intent({ role: "position", kind: "market", stop: null, target: null, share: 0.5, resize: true });
+    expect(types(run({ bot: "trend", cfg: TREND_CFG, intents: [held], positions: [position({ qty: 0.0105 })] }))).toEqual(["protect"]);
+  });
+
+  it("контракт, якого біржа не дає, пропускається з причиною", () => {
+    const actions = run({ intents: [intent({ symbol: "FOOUSDT" })] });
+    expect((actions[0] as Extract<LiveAction, { type: "skip" }>).reason).toBe("no_instrument");
+  });
+
+  it("кожна причина пропуску має підпис для застосунку", () => {
+    const reasons = ["paused", "missed", "no_instrument", "min_qty", "min_notional", "no_stop", "no_capital"] as const;
+    for (const r of reasons) expect(SKIP_REASON[r]).toBeTruthy();
+  });
+});
+
+// ── Підпис запитів ──────────────────────────────────────────────────────────
+
+/** Перехоплювач запитів: віддає заготовлену відповідь і запам'ятовує, що пішло на біржу. */
+function recorder(body: unknown, status = 200) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetcher = async (url: string, init?: RequestInit) => {
+    calls.push({ url, init: init ?? {} });
+    return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+  };
+  return { calls, fetcher };
+}
+
+const header = (init: RequestInit, name: string) => (init.headers as Record<string, string>)[name];
+
+describe("підпис запитів Bybit", () => {
+  it("підписує timestamp + ключ + вікно + тіло", async () => {
+    const { calls, fetcher } = recorder({ retCode: 0, retMsg: "OK", result: { list: [] } });
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1_700_000_000_000);
+    await acc.positions();
+    const [{ url, init }] = calls;
+    const query = url.split("?")[1]!;
+    expect(header(init, "X-BAPI-API-KEY")).toBe("KEY");
+    expect(header(init, "X-BAPI-TIMESTAMP")).toBe("1700000000000");
+    expect(header(init, "X-BAPI-SIGN")).toBe(await hmacHex("SECRET", `1700000000000KEY5000${query}`));
+  });
+
+  it("ордер входу несе стоп і тейк, щоб позиція не лишилась без захисту", async () => {
+    const instruments = { retCode: 0, retMsg: "OK", result: { list: [{ symbol: "BTCUSDT", priceFilter: { tickSize: "0.1" }, lotSizeFilter: { qtyStep: "0.001", minOrderQty: "0.001" }, leverageFilter: { maxLeverage: "25" } }] } };
+    const calls: { url: string; body: Record<string, unknown> }[] = [];
+    const fetcher = async (url: string, init?: RequestInit) => {
+      calls.push({ url, body: init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {} });
+      return new Response(JSON.stringify(url.includes("instruments-info") ? instruments : { retCode: 0, retMsg: "OK", result: {} }), { status: 200 });
+    };
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
+    await acc.place({
+      symbol: "BTCUSDT",
+      side: "long",
+      kind: "limit",
+      price: 50_000.07,
+      qty: 0.005,
+      stop: 49_000.07,
+      target: 52_000.07,
+      clientId: "hvt-o1",
+      stopClientId: "hvt-o1-sl",
+      targetClientId: "hvt-o1-tp",
+    });
+    const create = calls.find((c) => c.url.includes("/v5/order/create"))!;
+    expect(create.body).toMatchObject({
+      category: "linear",
+      symbol: "BTCUSDT",
+      side: "Buy",
+      orderType: "Limit",
+      qty: "0.005",
+      orderLinkId: "hvt-o1",
+      positionIdx: 0,
+      // Лонг округлюється вниз: купити не дорожче за намір, стоп не ближче до ціни.
+      price: "50000",
+      stopLoss: "49000",
+      takeProfit: "52000",
+    });
+  });
+
+  it("«ордера вже немає» не вважається помилкою", async () => {
+    const { fetcher } = recorder({ retCode: 110001, retMsg: "order does not exist", result: {} });
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
+    await expect(acc.cancel("BTCUSDT", order())).resolves.toBeUndefined();
+  });
+
+  it("заборонена локація видно в тексті помилки", async () => {
+    const { fetcher } = recorder({}, 451);
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
+    await expect(acc.positions()).rejects.toThrow(/заборонена локація/);
+  });
+
+  it("у тексті помилки немає ні ключа, ні підпису", async () => {
+    const { fetcher } = recorder({ retCode: 10003, retMsg: "invalid api key", result: {} });
+    const acc = new BybitAccount("SUPER-KEY", "SUPER-SECRET", fetcher, "https://api.bybit.test", () => 1);
+    const err = await acc.positions().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ExchangeError);
+    expect(String(err)).not.toContain("SUPER-KEY");
+    expect(String(err)).not.toContain("SUPER-SECRET");
+  });
+});
+
+describe("підпис запитів Binance", () => {
+  it("підписує рядок запиту разом із часом і вікном", async () => {
+    const { calls, fetcher } = recorder([]);
+    const acc = new BinanceAccount("KEY", "SECRET", fetcher, "https://fapi.binance.test", () => 1_700_000_000_000);
+    await acc.positions();
+    const query = calls[0]!.url.split("?")[1]!;
+    const [payload, signature] = query.split("&signature=");
+    expect(payload).toBe("recvWindow=5000&timestamp=1700000000000");
+    expect(signature).toBe(await hmacHex("SECRET", payload!));
+    expect(header(calls[0]!.init, "X-MBX-APIKEY")).toBe("KEY");
+  });
+
+  it("захист ставиться окремими ордерами, бо інакше Binance не вміє", async () => {
+    const info = {
+      symbols: [
+        {
+          symbol: "BTCUSDT",
+          contractType: "PERPETUAL",
+          quoteAsset: "USDT",
+          filters: [
+            { filterType: "PRICE_FILTER", tickSize: "0.10" },
+            { filterType: "LOT_SIZE", stepSize: "0.001", minQty: "0.001" },
+            { filterType: "MIN_NOTIONAL", notional: "5" },
+          ],
+        },
+      ],
+    };
+    const calls: string[] = [];
+    const fetcher = async (url: string) => {
+      calls.push(url);
+      return new Response(JSON.stringify(url.includes("exchangeInfo") ? info : url.includes("openOrders") ? [] : {}), { status: 200 });
+    };
+    const acc = new BinanceAccount("KEY", "SECRET", fetcher, "https://fapi.binance.test", () => 1);
+    await acc.place({
+      symbol: "BTCUSDT",
+      side: "long",
+      kind: "market",
+      price: 50_000,
+      qty: 0.005,
+      stop: 49_000,
+      target: 52_000,
+      clientId: "evt-p1",
+      stopClientId: "evt-p1-sl",
+      targetClientId: "evt-p1-tp",
+    });
+    const orders = calls.filter((u) => u.includes("/fapi/v1/order"));
+    expect(orders).toHaveLength(3);
+    expect(orders[1]).toContain("type=STOP_MARKET");
+    expect(orders[1]).toContain("closePosition=true");
+    expect(orders[2]).toContain("type=TAKE_PROFIT_MARKET");
+  });
+});

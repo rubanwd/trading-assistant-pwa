@@ -1,8 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { isTeamDomain, type AccessJwk } from "./access";
 import { marketContext } from "./context";
+import { BinanceAccount } from "./exchange/binance";
+import { BybitAccount } from "./exchange/bybit";
+import type { ExchangeAccount } from "./exchange/types";
+import { runLive, type LiveCycleDetail } from "./live/run";
+import { isLiveBot, liveActive, liveConfig, LIVE_BOT_IDS, LIVE_ENABLED_KEY, type LiveBotId, type LiveConfig } from "../shared/live";
+import type { NewsField } from "./modelInput";
 import type { Env } from "./env";
-import { resolveForecast, type ForecastRule } from "./forecasts";
 import { AGENTS, AI_KEYS, aiFromSettings, type AgentConfig, type AgentId, type AiConfig, type ModelInfo } from "../shared/ai";
 import {
   compactModels,
@@ -135,8 +140,6 @@ import {
 import { choosePick, PICK_RULES_VERSION, PICK_SCHEMA, PICK_SYSTEM, pickInput, rankPicks, resolvePick, sanitizePick, shortMarket, type PickAi, type PickOption, type PickStyle, type ShortMarket } from "./pick";
 import { aiConfig, aiEnabled, AI_EXTRA_IDS, isAiBot, type AiBotConfig, type AiBotId } from "../shared/aiBots";
 import { aiSystem } from "./pickPrompts";
-import { loadStats } from "./stats";
-import { sanitizeWeekly, WEEKLY_SCHEMA, WEEKLY_SYSTEM, weeklyBody, weeklyInput, type WeeklyReview } from "./weekly";
 import { BinanceFutures } from "./market/binance";
 import { BybitLinear } from "./market/bybit";
 import { FailoverMarket } from "./market/failover";
@@ -144,12 +147,10 @@ import type { Candle, MarketData } from "./market/types";
 import { nextPause, splitFeeds, type FeedPauses } from "./news/pause";
 import { newsHash, parseFeed } from "./news/rss";
 import { categoriesFor, sanitizeTriage, triageSchema, triageSystem, triageUser, type TriageInput } from "./news/triage";
-import { CRYPTO_LEADER, DESK_LABEL, deskKey, parseDesk, STOCKS_LEADER_DEFAULT, usSessionOpen, usTradingDay, type Desk } from "../shared/desk";
+import { CRYPTO_LEADER, DESK_LABEL, deskKey, parseDesk, STOCKS_LEADER_DEFAULT, usSessionOpen, type Desk } from "../shared/desk";
 import { forDesk } from "./desk";
 import { parseSubscription, sendPush, type PushMessage, type PushOutcome, type StoredSubscription } from "./push";
 import type { MarketRegime } from "./regime";
-import { reportInput, type NewsField, type PriorForecast } from "./report/input";
-import { reportSchema, reportSystem, sanitizeReport, type ReportContent } from "./report/schema";
 import { CANDLE_LIMIT, CHUNK_SIZE, marketFromSnapshots, scanChunk, type ChunkResult } from "./scan";
 import { CachedMarket, SqlCandleStorage } from "./market/cache";
 import { feeR, positionSize, stopDistancePct, type Fees } from "../shared/risk";
@@ -171,7 +172,7 @@ import {
 import { replay, type EventType } from "./signals/track";
 import { SETUP_NAME, type Candidate, type SetupId, type SignalStatus } from "./signals/types";
 import { timeframeFeatures, type Snapshot } from "./snapshot";
-import { clock, dueReports, dueWeekly, inQuietHours, localTime, type ReportKind, type ReportTimes } from "./time";
+import { inQuietHours, localTime } from "./time";
 
 export interface ProbeTarget {
   name: string;
@@ -204,7 +205,7 @@ interface PipelineState {
   /**
    * Черга кроків. Раз на годину першими йдуть кроки ботів: bot:universe, bot:data:N (спільні), bot:<id>:run.
    * Для кожного режиму: scan:<desk>:N, scan:<desk>:done, news:<desk>, signals:<desk>, review:<desk>:N, pick:<desk>;
-   * потім forecasts, reports:<desk>, weekly:<desk>, cleanup.
+   * потім context і cleanup.
    */
   steps: string[];
   log: { step: string; ms: number; requests: number; error?: string }[];
@@ -213,32 +214,8 @@ interface PipelineState {
 const PIPELINE_KEY = "pipeline";
 const PIPELINE_STALE_MS = 25 * 60_000;
 
-export interface ReportSummary {
-  id: number;
-  kind: ReportKind;
-  date: string;
-  model: string;
-  costUsd: number;
-  forecasts: number;
-  push: PushOutcome;
-  /** Некритичні збої: джерела фону ринку. */
-  warnings: string[];
-}
-
-/** Тіло звіту в reports.body. */
-export interface ReportBody {
-  v: 1;
-  content: ReportContent;
-  market: MarketRegime;
-  /** Фон ринку крипто; null у звітах по акціях. */
-  context: Awaited<ReturnType<typeof marketContext>>["context"] | null;
-  /** Запуск скану, зі знімків якого складено звіт. */
-  snapshotRunId: number;
-  /** Новини, поля яких бачила модель. */
-  newsIds: number[];
-  /** Прогнози попереднього звіту з результатами на момент складання. */
-  prior: PriorForecast[];
-}
+/** Як часто оновлювати фон ринку (домінація BTC, страх і жадібність): числа добові, джерел два. */
+const CONTEXT_TTL_MS = 6 * 3_600_000;
 
 /** Тіло ідеї скану в picks.body. */
 export interface PickBody {
@@ -293,6 +270,9 @@ interface SignalRow {
 }
 
 const HOUR = 3_600_000;
+/** Монети, які кожен бот реальної торгівлі веде зараз: `{ <бот>: ["BTCUSDT", …] }`. */
+const LIVE_CLAIMS_KEY = "live-claims";
+
 /** Скільки рушій тримає прочитані налаштування, не перечитуючи таблицю (див. settingsMap). */
 const SETTINGS_TTL_MS = 60_000;
 /** Паузи стрічок новин у сховищі рушія, окремо на кожен режим (функції — у news/pause.ts). */
@@ -824,7 +804,6 @@ export function channelCoins(detail: Partial<ChannelCycleDetail> & { symbol?: un
 }
 
 const coin = (symbol: string) => symbol.replace(/USDT$/, "");
-const REPORT_TITLE: Record<ReportKind, string> = { morning: "Ранковий звіт готовий", evening: "Вечірній звіт готовий" };
 /** Префікс сповіщень режиму акцій: крипто лишається як було. */
 const deskTitle = (desk: Desk, title: string) => (desk === "crypto" ? title : `${DESK_LABEL[desk]} · ${title}`);
 /** Посилання зі сповіщення відкриває застосунок у потрібному режимі. */
@@ -874,6 +853,9 @@ export class Engine extends DurableObject<Env> {
     // тож кожна хвилина від стрибка до рішення — це гірша ціна входу, і чекати на скан чи новини
     // йому нема чого. Сканування ділиться на порції монет, останнім іде крок рішення.
     steps.push(...(await this.spikeSteps()));
+    // Реальна торгівля — одразу за кроками ботів: намір уже порахований, і що менше часу між
+    // рішенням бота й ордером на біржі, то ближча ціна виконання до паперової.
+    steps.push(...(await this.liveSteps()));
     const active = await this.activeDesks();
     for (const desk of active) {
       const leader = await this.leader(desk);
@@ -895,7 +877,7 @@ export class Engine extends DurableObject<Env> {
         ...AI_EXTRA_IDS.map((id) => `pick:${desk}:${id}`),
       );
     }
-    steps.push("forecasts", ...active.map((d) => `reports:${d}`), ...active.map((d) => `weekly:${d}`), "cleanup");
+    steps.push("context", "cleanup");
     await this.ctx.storage.put<PipelineState>(PIPELINE_KEY, { startedAt: now, desks, steps, log: [] });
     await this.ctx.storage.setAlarm(Date.now());
     return { queued: true, steps };
@@ -930,6 +912,10 @@ export class Engine extends DurableObject<Env> {
   private async runStep(step: string, state: PipelineState): Promise<void> {
     const now = Date.now();
     if (step.startsWith("bot:")) return this.runBotStep(step, now);
+    if (step.startsWith("live:")) {
+      const bot = step.slice("live:".length);
+      return isLiveBot(bot) ? this.liveRun(bot, now) : undefined;
+    }
     const [name, deskArg, arg] = step.split(":");
     const desk = parseDesk(deskArg);
     const ds = state.desks[desk];
@@ -952,18 +938,10 @@ export class Engine extends DurableObject<Env> {
         if (!isAiBot(bot)) return;
         return this.runPick(desk, ds, now, bot);
       }
-      case "forecasts":
-        return this.resolveForecasts(now);
-      case "reports":
-        for (const due of await this.dueReports(now, desk)) await this.runReport(desk, due.kind, due.date);
-        return;
-      case "weekly":
-        // Тижневий розбір — про сигнали: без них нема чого розбирати, а виклик Opus коштує.
-        if ((await this.setting("signals_enabled", "on")) === "off") return;
-        await this.runWeekly(now, desk);
-        return;
       case "cleanup":
         return this.cleanup(now);
+      case "context":
+        return this.refreshContext(now);
     }
   }
 
@@ -992,22 +970,6 @@ export class Engine extends DurableObject<Env> {
       );
     }
     await db.batch(statements);
-  }
-
-  /** Ручний запуск звіту з API. null, якщо рушій зайнятий; помилка, якщо звіт за цю дату вже є. */
-  async reportNow(kind: ReportKind, desk: Desk = "crypto"): Promise<ReportSummary | { error: string } | null> {
-    if (await this.busy()) return null;
-    try {
-      const now = Date.now();
-      if (desk === "stocks" && !(await this.deskEnabled("stocks"))) return { error: "режим акцій вимкнено в налаштуваннях" };
-      const date = localTime(now, await this.setting("timezone", "Europe/Kyiv")).date;
-      if (await this.reportExists(desk, kind, date)) return { error: "звіт за цю дату вже є" };
-      await this.runNews(now, desk).catch((e) => console.error("крок news:", e));
-      await this.resolveForecasts(now).catch((e) => console.error("крок forecasts:", e));
-      return await this.runReport(desk, kind, date);
-    } catch (e) {
-      return { error: String(e) };
-    }
   }
 
   /** Пробне сповіщення на всі підписки й у Telegram. */
@@ -1546,189 +1508,6 @@ export class Engine extends DurableObject<Env> {
     if (fatal && !added && !triaged) throw new Error(fatal);
   }
 
-  // ── Прогнози ─────────────────────────────────────────────────────────────
-
-  /** Закриває прогнози, чий термін настав: результат рахує код за свічками 1h. */
-  private async resolveForecasts(now: number): Promise<void> {
-    const due = await this.env.DB.prepare(
-      "SELECT id, desk, rule, resolve_at FROM forecasts WHERE outcome IS NULL AND resolve_at <= ? ORDER BY resolve_at LIMIT 30",
-    )
-      .bind(new Date(now).toISOString())
-      .all<{ id: number; desk: string; rule: string; resolve_at: string }>();
-    if (!due.results.length) return;
-    // Свічки беремо з джерела того режиму, до якого належить прогноз.
-    const bySymbol = new Map<string, { desk: Desk; list: { id: number; rule: ForecastRule; resolveAt: number }[] }>();
-    for (const row of due.results) {
-      try {
-        const rule = JSON.parse(row.rule) as ForecastRule;
-        const desk = parseDesk(row.desk);
-        const key = `${desk}:${rule.symbol}`;
-        const group = bySymbol.get(key) ?? { desk, list: [] };
-        group.list.push({ id: row.id, rule, resolveAt: Date.parse(row.resolve_at) });
-        bySymbol.set(key, group);
-      } catch {
-        // Зіпсоване правило лишається відкритим і видимим у статистиці.
-      }
-    }
-    const update = this.env.DB.prepare("UPDATE forecasts SET outcome = ?, resolved_at = ? WHERE id = ? AND outcome IS NULL");
-    for (const { desk, list } of bySymbol.values()) {
-      const symbol = list[0]!.rule.symbol;
-      const market = await this.market(desk);
-      const oldest = Math.min(...list.map((f) => Date.parse(f.rule.from)));
-      const limit = Math.min(498, Math.ceil((now - oldest) / HOUR) + 2);
-      const candles = await market.candles(symbol, "1h", limit);
-      const statements = list.flatMap((f) => {
-        const outcome = resolveForecast(f.rule, candles, f.resolveAt);
-        return outcome === null ? [] : [update.bind(outcome, new Date(now).toISOString(), f.id)];
-      });
-      if (statements.length) await this.env.DB.batch(statements);
-    }
-  }
-
-  // ── Звіти ────────────────────────────────────────────────────────────────
-
-  private async reportExists(desk: Desk, kind: ReportKind | "weekly", date: string): Promise<boolean> {
-    return (await this.env.DB.prepare("SELECT 1 AS x FROM reports WHERE desk = ? AND kind = ? AND date = ?").bind(desk, kind, date).first()) !== null;
-  }
-
-  /**
-   * Звіти, час яких настав за місцевим часом і яких ще немає в базі.
-   * Звіти по акціях — лише в торгові дні США: у вихідні ринок стоїть і писати немає про що.
-   */
-  private async dueReports(now: number, desk: Desk = "crypto"): Promise<{ kind: ReportKind; date: string }[]> {
-    if (desk === "stocks" && !usTradingDay(now)) return [];
-    const timezone = await this.setting("timezone", "Europe/Kyiv");
-    const fallback = desk === "crypto" ? { morning: "07:30", evening: "20:30" } : { morning: "16:00", evening: "23:15" };
-    const times = await this.setting<ReportTimes>(deskKey(desk, "report_times"), fallback);
-    const out: { kind: ReportKind; date: string }[] = [];
-    for (const due of dueReports(now, timezone, times)) {
-      if (!(await this.reportExists(desk, due.kind, due.date))) out.push(due);
-    }
-    return out;
-  }
-
-  private async runReport(desk: Desk, kind: ReportKind, date: string): Promise<ReportSummary> {
-    const started = Date.now();
-    try {
-      const summary = await this.buildReport(desk, kind, date, started);
-      await this.logRun(`${kind}_report`, started, summary, null, desk);
-      return summary;
-    } catch (e) {
-      await this.logRun(`${kind}_report`, started, null, String(e), desk);
-      throw e;
-    }
-  }
-
-  private async buildReport(desk: Desk, kind: ReportKind, date: string, now: number): Promise<ReportSummary> {
-    const db = this.env.DB;
-    const timezone = await this.setting("timezone", "Europe/Kyiv");
-    const leader = await this.leader(desk);
-
-    // 1. Знімки останнього скану: звіт не складається зі застарілих даних.
-    const scanRun = await db
-      .prepare("SELECT id, detail FROM runs WHERE kind = 'scan' AND desk = ? AND started_at >= ? ORDER BY id DESC LIMIT 1")
-      .bind(desk, new Date(now - 1.5 * HOUR).toISOString())
-      .first<{ id: number; detail: string | null }>();
-    const rows = scanRun
-      ? await db.prepare("SELECT features FROM snapshots WHERE run_id = ? ORDER BY id").bind(scanRun.id).all<{ features: string }>()
-      : null;
-    const snapshots = (rows?.results ?? []).map((r) => JSON.parse(r.features) as Snapshot);
-    if (!scanRun || !snapshots.length) throw new Error("немає свіжих знімків ринку: останній скан не вдався");
-    const market = (JSON.parse(scanRun.detail ?? "{}") as { market: MarketRegime }).market;
-
-    // 2. Фон ринку крипто (домінація BTC, страх і жадібність). Збій джерела не зупиняє звіт; для акцій його немає.
-    const { context, errors: warnings } =
-      desk === "crypto" ? await marketContext(this.http, this.env.COINGECKO_API_KEY) : { context: null, errors: [] as string[] };
-
-    // 3. Новини за 12 годин: до 8 найважливіших, лише поля сортувальника.
-    const newsRows = await db
-      .prepare(
-        "SELECT id, ts, category, impact, sentiment, symbols, relevance FROM news WHERE desk = ? AND ts >= ? AND relevance >= 0.4 ORDER BY relevance DESC, ts DESC LIMIT 8",
-      )
-      .bind(desk, new Date(now - 12 * HOUR).toISOString())
-      .all<{ id: number; ts: string; category: string; impact: string; sentiment: string; symbols: string; relevance: number }>();
-    const news: NewsField[] = newsRows.results.map((n) => ({
-      category: n.category,
-      impact: n.impact,
-      sentiment: n.sentiment,
-      symbols: JSON.parse(n.symbols || "[]") as string[],
-      relevance: n.relevance,
-      age_hours: Math.round(((now - Date.parse(n.ts)) / HOUR) * 10) / 10,
-    }));
-
-    // 4. Прогнози попереднього звіту з результатами, які порахував код.
-    const previous = await db
-      .prepare("SELECT id FROM reports WHERE desk = ? AND kind IN ('morning', 'evening') AND created_at >= ? ORDER BY created_at DESC LIMIT 1")
-      // Між звітами по акціях бувають вихідні: попередній шукаємо глибше.
-      .bind(desk, new Date(now - (desk === "stocks" ? 96 : 36) * HOUR).toISOString())
-      .first<{ id: number }>();
-    const priorRows = previous
-      ? await db
-          .prepare("SELECT statement, probability, rule, outcome FROM forecasts WHERE source = ? ORDER BY id")
-          .bind(`report:${previous.id}`)
-          .all<{ statement: string; probability: number; rule: string; outcome: number | null }>()
-      : null;
-    const prior: PriorForecast[] = (priorRows?.results ?? []).map((f) => ({
-      title: (JSON.parse(f.rule) as ForecastRule).title,
-      statement: f.statement,
-      probability_pct: Math.round(f.probability * 100),
-      outcome: f.outcome === null ? "pending" : f.outcome === 1 ? "happened" : "did_not_happen",
-    }));
-
-    // 5. Відкриті сигнали (з'являться на етапі «Сигнали»).
-    const signals = await db
-      .prepare("SELECT symbol, side, setup, status FROM signals WHERE desk = ? AND status IN ('pending', 'active') ORDER BY id")
-      .bind(desk)
-      .all<{ symbol: string; side: string; setup: string; status: string }>();
-
-    // 6. Автор звіту.
-    const symbols = snapshots.map((s) => s.symbol);
-    const input = reportInput({
-      kind,
-      localDate: date,
-      localClock: clock(now, timezone),
-      market,
-      context,
-      snapshots,
-      news,
-      priorForecasts: prior,
-      openSignals: signals.results,
-    });
-    const res = await this.llm(`${kind}_report`, {
-      system: forDesk(reportSystem(kind, desk), desk, leader),
-      user: JSON.stringify(input),
-      schema: reportSchema(symbols),
-    });
-    if (!res) throw new Error("стеля витрат не дозволяє звіт");
-
-    // 7. Перевірка відповіді кодом і запис.
-    const content = sanitizeReport(res.data, {
-      prices: new Map(snapshots.map((s) => [s.symbol, s.price])),
-      now,
-      deadlineLabel: (resolveAt) => `${clock(resolveAt, timezone)} ${localTime(resolveAt, timezone).date.slice(5).split("-").reverse().join(".")}`,
-    });
-    const body: ReportBody = { v: 1, content, market, context, snapshotRunId: scanRun.id, newsIds: newsRows.results.map((n) => n.id), prior };
-    const inserted = await db
-      .prepare("INSERT INTO reports (desk, kind, date, body, model, cost_usd, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id")
-      .bind(desk, kind, date, JSON.stringify(body), res.model, res.costUsd, new Date(now).toISOString())
-      .first<{ id: number }>();
-    const id = inserted!.id;
-
-    // Кожна ймовірність стає рядком у forecasts із правилом перевірки.
-    const insertForecast = db.prepare(
-      "INSERT INTO forecasts (desk, source, statement, probability, resolve_at, rule) VALUES (?, ?, ?, ?, ?, ?)",
-    );
-    const forecasts = content.scenarios.flatMap((s) =>
-      s.rule && s.statement && s.resolveAt
-        ? [insertForecast.bind(desk, `report:${id}`, s.statement, s.probability, s.resolveAt, JSON.stringify(s.rule))]
-        : [],
-    );
-    if (forecasts.length) await db.batch(forecasts);
-
-    const push = await this.push({ title: deskTitle(desk, REPORT_TITLE[kind]), body: content.headline, url: deskUrl(desk, `/?report=${id}`), tag: `report-${id}` });
-    return { id, kind, date, model: res.model, costUsd: res.costUsd, forecasts: forecasts.length, push, warnings };
-  }
-
   // ── Сигнали ──────────────────────────────────────────────────────────────
 
   /**
@@ -2247,6 +2026,18 @@ export class Engine extends DurableObject<Env> {
     const need = await this.botUniverseNeed();
     const data = need ? ["bot:universe", ...Array.from({ length: Math.ceil(size / BOT_CHUNK) }, (_, i) => `bot:data:${i}`)] : [];
     return [...data, ...due.filter((id) => id !== "evt" && id !== "spk").map((id) => `bot:${id}:run`)];
+  }
+
+  /**
+   * Кроки реальної торгівлі: по одному на бота, стан якого не off, і лише коли ввімкнено головний
+   * вимикач. Ідуть у КОЖНОМУ циклі, а не раз на годину, і після кроків самих ботів: намір береться
+   * з уже оновлених паперових таблиць, а відкриту позицію на біржі краще звіряти частіше — саме цей
+   * крок переносить на неї підтягнутий стоп і закриває те, що бот уже закрив.
+   */
+  private async liveSteps(): Promise<string[]> {
+    const values = Object.fromEntries(await this.settingsMap());
+    if (values[LIVE_ENABLED_KEY] !== "on") return [];
+    return LIVE_BOT_IDS.filter((id) => liveConfig(id, values).status !== "off").map((id) => `live:${id}`);
   }
 
   private async runBotStep(step: string, now: number): Promise<void> {
@@ -4169,83 +3960,74 @@ export class Engine extends DurableObject<Env> {
     await this.logRun("bot", started, detail, null, "crypto");
   }
 
-  // ── Тижневий розбір ──────────────────────────────────────────────────────
+  // ── Реальна торгівля ─────────────────────────────────────────────────────
 
   /**
-   * У неділю рахує статистику тижня й просить агента «Тижневий розбір» пояснити її.
-   * Якщо стеля витрат не дозволяє або виклик не вдався, звіт виходить зі статистикою без розбору моделі.
+   * Торговий рахунок біржі. Ключі беруться з секретів і нікуди більше не йдуть: ні в базу, ні в
+   * журнал, ні у відповідь API. Без пари ключів повертається null — бот тоді нічого не робить,
+   * хоч би що стояло в його налаштуваннях.
    */
-  private async runWeekly(now: number, desk: Desk = "crypto", force = false): Promise<{ status: "saved" | "exists" | "not_due"; id?: number }> {
-    const db = this.env.DB;
-    const timezone = await this.setting("timezone", "Europe/Kyiv");
-    const due = force ? { date: localTime(now, timezone).date } : dueWeekly(now, timezone, await this.setting("weekly_review_time", "12:00"));
-    if (!due) return { status: "not_due" };
-    if (await this.reportExists(desk, "weekly", due.date)) return { status: "exists" };
+  private liveAccount(cfg: LiveConfig): ExchangeAccount | null {
+    if (cfg.exchange === "binance") {
+      const { BINANCE_API_KEY: key, BINANCE_API_SECRET: secret } = this.env;
+      return key && secret ? new BinanceAccount(key, secret, this.http) : null;
+    }
+    const { BYBIT_API_KEY: key, BYBIT_API_SECRET: secret } = this.env;
+    return key && secret ? new BybitAccount(key, secret, this.http) : null;
+  }
 
+  /**
+   * Крок `live:<бот>`: прочитати намір бота з його ж паперових таблиць і повторити його на біржі.
+   * Стратегія тут не змінюється й не додається — див. `src/worker/live/`.
+   *
+   * Головний вимикач перевіряється ще раз, уже на виконанні: між плануванням циклу й цим кроком
+   * могли минути хвилини, і вимкнути торгівлю мають змогу зупинити саме її, а не лише наступний цикл.
+   */
+  private async liveRun(bot: LiveBotId, now: number): Promise<void> {
     const started = Date.now();
-    const leader = await this.leader(desk);
-    const [week, allTime] = await Promise.all([
-      loadStats(db, { from: new Date(now - 7 * 24 * HOUR).toISOString(), now, desk, leader }),
-      loadStats(db, { from: null, now, desk, leader }),
-    ]);
-    const stats = { week, allTime };
-
-    const playbook = await this.playbook();
-    const notes = await db
-      .prepare(
-        "SELECT j.ts, j.action, j.note FROM journal j JOIN signals s ON s.id = j.signal_id WHERE s.desk = ? AND j.ts >= ? AND j.note IS NOT NULL ORDER BY j.id DESC LIMIT 20",
-      )
-      .bind(desk, new Date(now - 7 * 24 * HOUR).toISOString())
-      .all<{ ts: string; action: string | null; note: string }>();
-    const settings = Object.fromEntries(
-      await Promise.all(
-        ["min_stop_pct", "skeptic_threshold", "max_active_signals", "signal_max_hold_hours", "fee_maker_pct", "fee_taker_pct"].map(async (k) => [k, await this.setting<unknown>(k, null)] as const),
-      ),
-    );
-    const input = weeklyInput({ week, allTime, playbook: { version: playbook.version, rules: playbook.rules as Record<string, string> }, settings, notes: notes.results.map((n) => ({ ...n, note: n.note.slice(0, 300) })) });
-    let review: WeeklyReview | null = null;
-    let note: string | null = null;
-    let llm: { model: string; cost: number } | null = null;
-    try {
-      const res = await this.llm("weekly_review", { system: forDesk(WEEKLY_SYSTEM, desk, leader), user: JSON.stringify(input), schema: WEEKLY_SCHEMA });
-      if (!res) note = "стеля витрат вичерпана: розбір моделі пропущено";
-      else {
-        llm = { model: res.model, cost: res.costUsd };
-        review = sanitizeWeekly(res.data);
-      }
-    } catch (e) {
-      note = `розбір моделі не вдався: ${e instanceof Error ? e.message : String(e)}`;
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = liveConfig(bot, values);
+    if (!liveActive(values[LIVE_ENABLED_KEY] === "on", cfg)) return;
+    // Монети сусідніх ботів: рахунок в односторонньому режимі один на всіх, тож позиція в ньому
+    // спільна. Без цього бот, у якого наміру по монеті немає, закривав би чужу позицію щоциклу.
+    const claims = (await this.ctx.storage.get<Record<string, string[]>>(LIVE_CLAIMS_KEY)) ?? {};
+    const foreign = new Set(Object.entries(claims).flatMap(([id, list]) => (id === bot ? [] : list)));
+    const account = this.liveAccount(cfg);
+    if (!account) {
+      const detail: Pick<LiveCycleDetail, "bot" | "status"> & { note: string } = {
+        bot,
+        status: cfg.status,
+        note: `ключі ${cfg.exchange} не задано: потрібні секрети через wrangler secret put`,
+      };
+      await this.logRun("live", started, detail, detail.note);
+      return;
     }
-    return { status: "saved", id: await this.saveWeekly(desk, due.date, stats, review, note, started, llm) };
+    let detail: LiveCycleDetail | undefined;
+    let error: string | null = null;
+    try {
+      detail = await runLive({ db: this.env.DB, account, bot, cfg, values, foreign, now });
+      await this.ctx.storage.put<Record<string, string[]>>(LIVE_CLAIMS_KEY, { ...claims, [bot]: detail.claims });
+      if (detail.errors.length) error = detail.errors.join("; ").slice(0, 2000);
+    } catch (e) {
+      error = String(e).slice(0, 500);
+    }
+    await this.logRun("live", started, detail ?? { bot, status: cfg.status }, error);
   }
 
-  /** Тижневий розбір поза розкладом: за сьогоднішньою місцевою датою. */
-  async weeklyNow(desk: Desk = "crypto"): Promise<{ status: string; id?: number; error?: string } | null> {
-    if (await this.busy()) return null;
-    try {
-      return await this.runWeekly(Date.now(), desk, true);
-    } catch (e) {
-      return { status: "error", error: String(e) };
-    }
-  }
+  // ── Фон ринку ────────────────────────────────────────────────────────────
 
-  private async saveWeekly(
-    desk: Desk,
-    date: string,
-    stats: { week: Awaited<ReturnType<typeof loadStats>>; allTime: Awaited<ReturnType<typeof loadStats>> },
-    review: WeeklyReview | null,
-    note: string | null,
-    started: number,
-    llm: { model: string; cost: number } | null = null,
-  ): Promise<number | undefined> {
-    if (await this.reportExists(desk, "weekly", date)) return undefined;
-    const body = weeklyBody(stats.week, stats.allTime, review, note);
-    const row = await this.env.DB.prepare("INSERT INTO reports (desk, kind, date, body, model, cost_usd, created_at) VALUES (?, 'weekly', ?, ?, ?, ?, ?) RETURNING id")
-      .bind(desk, date, JSON.stringify(body), llm?.model ?? null, llm?.cost ?? null, new Date().toISOString())
-      .first<{ id: number }>();
-    await this.logRun("weekly_review", started, { id: row!.id, date, review: review !== null, note }, null, desk);
-    await this.push({ title: deskTitle(desk, "Тижневий розбір готовий"), body: body.content.headline, url: deskUrl(desk, `/?report=${row!.id}`), tag: `report-${row!.id}` });
-    return row!.id;
+  /**
+   * Домінація BTC, зміна капіталізації й індекс страху і жадібності — для шкал настрою на сторінці
+   * «AI Analyst». Раніше ці числа приходили зі звітів (двічі на добу); звітів немає, тож крок бере їх
+   * сам, але не частіше ніж раз на `CONTEXT_TTL_MS`: це два зовнішні запити, а числа добові.
+   * Збій джерела не псує цикл — у журналі лишається рядок з помилкою, а застосунок показує попередні.
+   */
+  private async refreshContext(now: number): Promise<void> {
+    const last = await this.env.DB.prepare("SELECT started_at FROM runs WHERE kind = 'context' ORDER BY id DESC LIMIT 1").first<{ started_at: string }>();
+    if (last && now - Date.parse(last.started_at) < CONTEXT_TTL_MS) return;
+    const started = Date.now();
+    const { context, errors } = await marketContext(this.http, this.env.COINGECKO_API_KEY);
+    await this.logRun("context", started, context, errors.length ? errors.join("; ") : null);
   }
 
   // ── Прибирання ───────────────────────────────────────────────────────────

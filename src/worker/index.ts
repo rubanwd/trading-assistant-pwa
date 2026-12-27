@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { channelCoins, type ChannelCycleDetail, type CounterCycleDetail, type EventCycleDetail, type ReportBody, type SpikeCycleDetail, type TubeCycleDetail } from "./engine";
+import { channelCoins, type ChannelCycleDetail, type CounterCycleDetail, type EventCycleDetail, type SpikeCycleDetail, type TubeCycleDetail } from "./engine";
 import { checkAccess } from "./access";
 import { engineStub, type Env } from "./env";
 /**
@@ -9,6 +9,18 @@ import { engineStub, type Env } from "./env";
 const FAST_CRON = "*/2 * * * *";
 import { parseSubscription } from "./push";
 import { SETTINGS, validatePlaybook, validateSettings } from "../shared/settings";
+import {
+  isLiveBot,
+  liveConfig,
+  liveKeys,
+  LIVE_BOT_BLOCKED,
+  LIVE_BOT_IDS,
+  LIVE_ENABLED_KEY,
+  LIVE_LIMITS,
+  type LiveBotId,
+  type LiveConfig,
+} from "../shared/live";
+import type { LiveCycleDetail } from "./live/run";
 import { AGENTS, AI_KEYS, aiFromSettings, DEFAULT_AI, validateAi, type AgentConfig, type AiConfig, type ModelInfo } from "../shared/ai";
 import { PIPELINE_AGENT } from "./llm";
 import { PLAYBOOK_DEFAULT } from "./signals/review";
@@ -113,27 +125,22 @@ function latestRun(db: D1Database, kind: string, desk: Desk | null): Promise<Run
   return stmt.first<RunRow>();
 }
 
-/** Пульс системи для сторінки бота «AI Analyst»: останній скан, останній звіт, витрати за місяць. */
+/** Пульс системи для сторінки бота «AI Analyst»: останній скан, фон ринку, витрати за місяць. */
 app.get("/api/status", async (c) => {
   const db = c.env.DB;
   const desk = deskOf(c);
   const now = new Date();
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
-  const [scanRun, probeRun, report, spent, budget, cycle, ctx, search, opts] = await Promise.all([
+  const [scanRun, probeRun, spent, budget, cycle, ctx, search, opts] = await Promise.all([
     // Два окремі пошуки замість одного з OR: OR змушував SQLite зібрати всі рядки обох видів і відсортувати їх
     // (на добу це були сотні тисяч прочитаних рядків), а так кожен запит бере по індексу рівно один рядок.
     latestRun(db, "scan", desk),
     latestRun(db, "probe", null),
-    db.prepare("SELECT id, kind, date, body, created_at FROM reports WHERE desk = ? ORDER BY created_at DESC LIMIT 1").bind(desk).first<ReportRow>(),
     db.prepare("SELECT COALESCE(SUM(cost_usd), 0) AS usd FROM llm_calls WHERE ts >= ?").bind(monthStart).first<{ usd: number }>(),
     db.prepare("SELECT value FROM settings WHERE key = 'llm_budget_usd'").first<{ value: string }>(),
     db.prepare("SELECT started_at, detail FROM runs WHERE kind = 'pipeline' ORDER BY id DESC LIMIT 1").first<{ started_at: string; detail: string }>(),
-    // Фон ринку крипто (страх і жадібність, домінація BTC) з останнього звіту: рушій бере його лише для звітів.
-    desk === "crypto"
-      ? db
-          .prepare("SELECT json_extract(body, '$.context') AS context, created_at AS at FROM reports WHERE desk = 'crypto' AND kind IN ('morning', 'evening') ORDER BY created_at DESC LIMIT 1")
-          .first<{ context: string | null; at: string }>()
-      : Promise.resolve(null),
+    // Фон ринку крипто (страх і жадібність, домінація BTC): його раз на 6 годин оновлює крок `context`.
+    desk === "crypto" ? latestRun(db, "context", null) : Promise.resolve(null),
     // Останній пошук сетапів: шукаємо лише на свіжій свічці 4h, тож беремо останній запуск, де пошук справді був.
     db
       .prepare("SELECT started_at, detail FROM runs WHERE kind = 'signals' AND desk = ? AND json_extract(detail, '$.detection') = 1 ORDER BY id DESC LIMIT 1")
@@ -157,8 +164,7 @@ app.get("/api/status", async (c) => {
     enabled: desk === "crypto" || opts.stocks_enabled !== "off",
     leader: { symbol: leader, price: price?.price ?? null, at: price?.at ?? null },
     lastRun: last ? { kind: last.kind, started_at: last.started_at, status: last.status, duration_ms: last.duration_ms, error: last.error, detail: last.detail ? JSON.parse(last.detail) : null } : null,
-    lastReport: report ? reportCard(report) : null,
-    context: ctx?.context ? { ...(JSON.parse(ctx.context) as object), at: ctx.at } : null,
+    context: ctx?.detail ? { ...(JSON.parse(ctx.detail) as object), at: ctx.started_at } : null,
     spend: { monthUsd: spent?.usd ?? 0, budgetUsd: budget ? Number(JSON.parse(budget.value)) : null },
     cycle: cycle
       ? { at: cycle.started_at, steps: steps.length, maxRequests: Math.max(0, ...steps.map((x) => x.requests)), failed: steps.filter((x) => x.error).length }
@@ -180,65 +186,6 @@ function searchCard(at: string, detail: string) {
     notes: (d.notes ?? []).slice(0, 5),
   };
 }
-
-interface ReportRow {
-  id: number;
-  kind: string;
-  date: string;
-  body: string;
-  created_at: string;
-}
-
-function reportCard(r: ReportRow) {
-  const body = JSON.parse(r.body) as ReportBody;
-  return { id: r.id, kind: r.kind, date: r.date, created_at: r.created_at, headline: body.content.headline, theses: body.content.theses };
-}
-
-/** Стрічка звітів, від нових. */
-app.get("/api/reports", async (c) => {
-  const rows = await c.env.DB.prepare("SELECT id, kind, date, body, created_at FROM reports WHERE desk = ? ORDER BY created_at DESC LIMIT 30")
-    .bind(deskOf(c))
-    .all<ReportRow>();
-  return c.json({ reports: rows.results.map(reportCard) });
-});
-
-/** Звіт повністю: тіло, прогнози з результатами, новини, які врахував автор. */
-app.get("/api/reports/:id{[0-9]+}", async (c) => {
-  const id = Number(c.req.param("id"));
-  const db = c.env.DB;
-  const row = await db
-    .prepare("SELECT id, desk, kind, date, body, model, cost_usd, created_at FROM reports WHERE id = ?")
-    .bind(id)
-    .first<ReportRow & { model: string | null; cost_usd: number | null }>();
-  if (!row) return c.json({ error: "not found" }, 404);
-  const body = JSON.parse(row.body) as ReportBody;
-  const forecasts = await db
-    .prepare("SELECT id, statement, probability, resolve_at, outcome, resolved_at FROM forecasts WHERE source = ? ORDER BY id")
-    .bind(`report:${id}`)
-    .all();
-  const ids = (body.newsIds ?? []).filter((n) => Number.isInteger(n)).slice(0, 20);
-  const news = ids.length
-    ? await db
-        .prepare(`SELECT id, ts, source, url, title, impact, sentiment, category FROM news WHERE id IN (${ids.map(() => "?").join(",")}) ORDER BY relevance DESC`)
-        .bind(...ids)
-        .all()
-    : { results: [] };
-  return c.json({ ...row, body, forecasts: forecasts.results, news: news.results });
-});
-
-/** Ручний запуск звіту. 409, якщо рушій зайнятий або звіт за сьогодні вже є. */
-app.post("/api/reports/run", async (c) => {
-  const { kind } = await c.req.json<{ kind?: string }>().catch(() => ({ kind: undefined }));
-  const desk = deskOf(c);
-  if (kind === "weekly") {
-    const res = await engineStub(c.env).weeklyNow(desk);
-    return res === null ? c.json({ error: "engine busy" }, 409) : c.json(res);
-  }
-  if (kind !== "morning" && kind !== "evening") return c.json({ error: "kind must be morning, evening or weekly" }, 400);
-  const res = await engineStub(c.env).reportNow(kind, desk);
-  if (res === null) return c.json({ error: "engine busy" }, 409);
-  return "error" in res ? c.json(res, 409) : c.json(res);
-});
 
 const SIGNAL_COLUMNS =
   "id, desk, created_at, symbol, side, setup, entry_low, entry_high, stop, tp1, tp2, rr, p_analyst, p_skeptic, status, expires_at, result_r, fee_r, resolved_at, shadow_status, shadow_r, hit, shadow_hit";
@@ -350,7 +297,9 @@ app.get("/api/settings", async (c) => {
     .catch((e) => (console.error("контракти на акції:", e), null));
   return c.json({
     values,
-    schema: SETTINGS.map(({ check: _check, ...spec }) => spec),
+    // Приховані поля (реальна торгівля) у формі не показуються: їх редагує сторінка бота
+    // в розділі «Трейдінг». У схемі вони лишаються, бо PUT /api/settings їх перевіряє.
+    schema: SETTINGS.filter((s) => !s.hidden).map(({ check: _check, hidden: _hidden, ...spec }) => spec),
     stockSymbols,
   });
 });
@@ -406,7 +355,7 @@ app.post("/api/playbook", async (c) => {
 async function loadAi(db: D1Database): Promise<AiConfig> {
   const rows = await db
     .prepare("SELECT key, value FROM settings WHERE key IN (?, ?, ?, ?)")
-    .bind(AI_KEYS.agents, AI_KEYS.budgetUsd, AI_KEYS.budgetFallbackModel, AI_KEYS.dataCollection)
+    .bind(AI_KEYS.agents, AI_KEYS.budgetUsd, AI_KEYS.dataCollection)
     .all<{ key: string; value: string }>();
   return aiFromSettings(Object.fromEntries(rows.results.map((r) => [r.key, JSON.parse(r.value)])));
 }
@@ -464,7 +413,6 @@ app.put("/api/ai", async (c) => {
   await c.env.DB.batch([
     upsert.bind(AI_KEYS.agents, JSON.stringify(res.config.agents)),
     upsert.bind(AI_KEYS.budgetUsd, JSON.stringify(res.config.budgetUsd)),
-    upsert.bind(AI_KEYS.budgetFallbackModel, JSON.stringify(res.config.budgetFallbackModel)),
     upsert.bind(AI_KEYS.dataCollection, JSON.stringify(res.config.dataCollection)),
   ]);
   return c.json({ ok: true });
@@ -1138,7 +1086,18 @@ app.get("/api/bots", async (c) => {
   const db = c.env.DB;
   const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   // Ризик на угоду потрібен застосунку, щоб звести ботів в R і ботів у % капіталу до одного вимірника для порядку списку.
-  const opts = await settingValues(db, [...BOTS.map((b) => botEnabledKey(b.id)), "risk_per_trade_pct"]);
+  const opts = await settingValues(db, [
+    ...BOTS.map((b) => botEnabledKey(b.id)),
+    "risk_per_trade_pct",
+    // Стан реальної торгівлі: картка бота показує його іконкою й веде на сторінку в «Трейдінгу».
+    LIVE_ENABLED_KEY,
+    ...LIVE_BOT_IDS.flatMap((id) => Object.values(liveKeys(id))),
+  ]);
+  const liveOf = (id: BotId) => {
+    if (!isLiveBot(id)) return null;
+    const cfg = liveConfig(id, opts);
+    return cfg.status === "off" ? null : { status: cfg.status, exchange: cfg.exchange, leverage: cfg.leverage, master: opts[LIVE_ENABLED_KEY] === "on" };
+  };
   const bots = await Promise.all(
     BOTS.map(async (b) => {
       if (b.id === "trend") {
@@ -1151,6 +1110,7 @@ app.get("/api/bots", async (c) => {
         return {
           ...b,
           enabled: opts[botEnabledKey(b.id)] !== "off",
+          live: liveOf(b.id),
           trend: { ...period, open: open.results.map((r) => r.symbol), weight: Number(open.results.reduce((sum, r) => sum + Math.abs(r.weight), 0).toFixed(4)) },
           lastCycle: last ? { at: last.at, bias: null, chosen: last.detail.chosen, placed: last.detail.placed, open: last.detail.open, note: last.detail.note } : null,
         };
@@ -1169,6 +1129,7 @@ app.get("/api/bots", async (c) => {
         return {
           ...b,
           enabled: opts[botEnabledKey(b.id)] !== "off",
+          live: liveOf(b.id),
           counter: {
             ...period,
             open: open ? { symbol: open.symbol, side: open.side, adds: open.adds, share: open.share, roiPct: price === null ? null : Number(counterRoiPct({ side: open.side, entry: open.entry, leverage: open.leverage }, price).toFixed(2)) } : null,
@@ -1186,6 +1147,7 @@ app.get("/api/bots", async (c) => {
         return {
           ...b,
           enabled: opts[botEnabledKey(b.id)] !== "off",
+          live: liveOf(b.id),
           event: { ...period, open: open.results },
           lastCycle: last
             ? { at: last.at, bias: null, chosen: [...new Set(last.detail.events.map((e) => e.symbol))], placed: last.detail.opened, open: last.detail.open, note: last.detail.note }
@@ -1202,6 +1164,7 @@ app.get("/api/bots", async (c) => {
         return {
           ...b,
           enabled: opts[botEnabledKey(b.id)] !== "off",
+          live: liveOf(b.id),
           spike: { ...period, open: open.results },
           lastCycle: last
             ? { at: last.at, bias: null, chosen: [...new Set(last.detail.spikes.map((e) => e.symbol))], placed: last.detail.opened, open: last.detail.open, note: last.detail.note }
@@ -1218,6 +1181,7 @@ app.get("/api/bots", async (c) => {
         return {
           ...b,
           enabled: opts[botEnabledKey(b.id)] !== "off",
+          live: liveOf(b.id),
           carry: { ...period, open: open.results.map((r) => r.symbol) },
           lastCycle: last ? { at: last.at, bias: null, chosen: last.detail.chosen, placed: last.detail.placed, open: last.detail.open, note: last.detail.note } : null,
         };
@@ -1227,6 +1191,7 @@ app.get("/api/bots", async (c) => {
       return {
         ...b,
         enabled: opts[botEnabledKey(b.id)] !== "off",
+        live: liveOf(b.id),
         stats30: tubeGroup(rows.results),
         lastCycle: last ? { at: last.at, bias: last.detail.bias, chosen: last.detail.chosen, placed: last.detail.placed, open: last.detail.open, note: last.detail.note } : null,
       };
@@ -1295,6 +1260,107 @@ app.get("/api/bots/:id/orders/:order{[0-9]+}", async (c) => {
     .first<TubeRecord & { body: string }>();
   if (!row) return c.json({ error: "not found" }, 404);
   return c.json({ ...row, body: JSON.parse(row.body), outcome: outcomeOf(row), net_r: tubeNetR(row) });
+});
+
+// ── Трейдінг: реальна торгівля ──────────────────────────────────────────────
+
+/** Останні цикли реальної торгівлі бота. Пошук по `runs_live_id` — один рядок на один LIMIT. */
+async function liveCycles(db: D1Database, bot: LiveBotId, limit: number): Promise<{ at: string; status: string; error: string | null; detail: Partial<LiveCycleDetail> }[]> {
+  const rows = await db
+    .prepare("SELECT started_at, status, error, detail FROM runs WHERE kind = 'live' AND json_extract(detail, '$.bot') = ? ORDER BY id DESC LIMIT ?")
+    .bind(bot, limit)
+    .all<{ started_at: string; status: string; error: string | null; detail: string }>();
+  return rows.results.map((r) => ({ at: r.started_at, status: r.status, error: r.error, detail: JSON.parse(r.detail) as Partial<LiveCycleDetail> }));
+}
+
+/**
+ * Розділ «Трейдінг»: боти, у яких реальна торгівля не вимкнена, плюс головний вимикач і стан ключів.
+ * Самі ключі не віддаються ніколи — лише те, чи вони взагалі задані.
+ */
+app.get("/api/live", async (c) => {
+  const db = c.env.DB;
+  const keys = [LIVE_ENABLED_KEY, ...LIVE_BOT_IDS.flatMap((id) => Object.values(liveKeys(id))), ...LIVE_BOT_IDS.map((id) => botEnabledKey(id))];
+  const values = await settingValues(db, keys);
+  const master = values[LIVE_ENABLED_KEY] === "on";
+  const bots = await Promise.all(
+    LIVE_BOT_IDS.map(async (id) => {
+      const cfg = liveConfig(id, values);
+      const last = cfg.status === "off" ? [] : await liveCycles(db, id, 1);
+      return {
+        ...BOTS.find((b) => b.id === id)!,
+        live: cfg,
+        /** Чи працює сам бот: вимкнений паперовий бот наміру не створює, тож на біржу не піде нічого. */
+        paperEnabled: values[botEnabledKey(id)] !== "off",
+        last: last[0] ?? null,
+      };
+    }),
+  );
+  return c.json({
+    enabled: master,
+    /** Чи задано пару ключів для кожної біржі. Значень ключів тут немає й бути не може. */
+    keys: {
+      bybit: !!(c.env.BYBIT_API_KEY && c.env.BYBIT_API_SECRET),
+      binance: !!(c.env.BINANCE_API_KEY && c.env.BINANCE_API_SECRET),
+    },
+    bots,
+    blocked: Object.entries(LIVE_BOT_BLOCKED).map(([id, why]) => ({ id, why, name: BOTS.find((b) => b.id === id)?.name ?? id })),
+  });
+});
+
+/** Один бот у розділі «Трейдінг»: налаштування, останні цикли й журнал дій на біржі. */
+app.get("/api/live/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!isLiveBot(id)) return c.json({ error: "not found" }, 404);
+  const db = c.env.DB;
+  const [values, cycles, orders] = await Promise.all([
+    settingValues(db, [LIVE_ENABLED_KEY, ...Object.values(liveKeys(id)), botEnabledKey(id)]),
+    liveCycles(db, id, 24),
+    db
+      .prepare("SELECT id, ts, exchange, action, symbol, side, kind, client_id, qty, price, stop, target, status, note FROM live_orders WHERE bot = ? ORDER BY id DESC LIMIT 60")
+      .bind(id)
+      .all(),
+  ]);
+  const cfg = liveConfig(id, values);
+  return c.json({
+    bot: BOTS.find((b) => b.id === id),
+    enabled: values[LIVE_ENABLED_KEY] === "on",
+    paperEnabled: values[botEnabledKey(id)] !== "off",
+    keyReady: cfg.exchange === "binance" ? !!(c.env.BINANCE_API_KEY && c.env.BINANCE_API_SECRET) : !!(c.env.BYBIT_API_KEY && c.env.BYBIT_API_SECRET),
+    live: cfg,
+    limits: LIVE_LIMITS,
+    last: cycles[0] ?? null,
+    cycles,
+    orders: orders.results,
+  });
+});
+
+/**
+ * Зміна налаштувань реальної торгівлі бота. Поля ті самі, що в `settings`, і перевіряє їх та сама
+ * схема, що й `PUT /api/settings`: іншого шляху до цих ключів немає.
+ */
+app.put("/api/live/:id", async (c) => {
+  const id = c.req.param("id");
+  if (!isLiveBot(id)) return c.json({ error: "not found" }, 404);
+  const body = await c.req.json<Partial<Record<keyof LiveConfig, unknown>>>().catch(() => null);
+  if (!body || typeof body !== "object" || Array.isArray(body)) return c.json({ error: "очікується об'єкт поле: значення" }, 400);
+  const k = liveKeys(id);
+  const changes: Record<string, unknown> = {};
+  for (const [field, value] of Object.entries(body)) {
+    const key = k[field as keyof LiveConfig];
+    if (!key) return c.json({ error: `невідоме поле: ${field}` }, 400);
+    changes[key] = value;
+  }
+  const { values, errors } = validateSettings(changes);
+  if (Object.keys(errors).length) {
+    // Помилки повертаються полями, а не ключами таблиці: форма на сторінці знає саме поля.
+    const byField = Object.fromEntries(Object.entries(errors).map(([key, msg]) => [Object.entries(k).find(([, v]) => v === key)?.[0] ?? key, msg]));
+    return c.json({ error: "некоректні значення", errors: byField }, 400);
+  }
+  const upsert = c.env.DB.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value");
+  const entries = Object.entries(values);
+  if (entries.length) await c.env.DB.batch(entries.map(([key, v]) => upsert.bind(key, JSON.stringify(v))));
+  const fresh = await settingValues(c.env.DB, Object.values(k));
+  return c.json({ ok: true, live: liveConfig(id, fresh) });
 });
 
 /** Публічний ключ VAPID для підписки в браузері. */

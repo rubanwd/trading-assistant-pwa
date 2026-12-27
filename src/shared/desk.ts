@@ -1,6 +1,6 @@
 /**
  * Режими застосунку: крипто (ф'ючерси Binance або Bybit) і акції (безстрокові USDT-контракти Bybit на акції та ETF США).
- * Кожен режим має свій список інструментів, скан, сигнали, ідеї скану, новини й звіти; ризик і пороги спільні.
+ * Кожен режим має свій список інструментів, скан, сигнали, ідеї скану й новини; ризик і пороги спільні.
  */
 
 export const DESKS = ["crypto", "stocks"] as const;
@@ -20,7 +20,7 @@ export const STOCKS_LEADER_DEFAULT = "SPYUSDT";
  * Налаштування, які в режимі акцій мають власне значення з префіксом stocks_.
  * Решта (ризик, пороги, ліміти, макроподії) спільні для обох режимів.
  */
-export const DESK_KEYS = ["watchlist", "news_feeds", "report_times"] as const;
+export const DESK_KEYS = ["watchlist", "news_feeds"] as const;
 export type DeskKey = (typeof DESK_KEYS)[number];
 export const deskKey = (desk: Desk, key: DeskKey): string => (desk === "crypto" ? key : `stocks_${key}`);
 
