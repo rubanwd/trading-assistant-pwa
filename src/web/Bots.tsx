@@ -2,8 +2,9 @@ import { useEffect, useState, type ReactNode } from "react";
 import { AI_BOT, BOT_IDS, botResultPct, isBotSort, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type BotRankInput, type BotSort, type CounterBotId, type TubeConfig } from "../shared/bots";
 import { AI_EXTRA_IDS, aiBotInfo, isAiBot, isAiExtra, type AiBotId } from "../shared/aiBots";
 import { AiBotView } from "./AiBot";
+import { EXCHANGE_NAME, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
 import { positionSize } from "../shared/risk";
-import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
 import { CounterView } from "./CounterBot";
 import { EventView } from "./EventBot";
@@ -15,7 +16,7 @@ import { fmtPrice, useLivePrice } from "./live";
 import { type PickGroup } from "./Pick";
 import { EquityCurve } from "./Stats";
 import { Today } from "./Today";
-import { api, c, card, coin, day, dim, h2, label, num, p, pct, resultCard, secondary, signed, STRATEGY, time, tone, useDesk } from "./ui";
+import { api, c, card, coin, day, dim, goLive, h2, label, num, p, pct, resultCard, secondary, signed, STRATEGY, time, tone, useDesk } from "./ui";
 import { LiveDot, Meter, Pill, PriceChart, Ring, Segmented, Skeleton, Stat, useCandles } from "./viz";
 
 type Bias = "bull" | "bear" | "neutral";
@@ -85,6 +86,8 @@ interface BotListItem extends BotInfo {
   /** Volume Spike: те саме, але лічильник стрибків замість подій. */
   spike?: { days: number; netR: number; avgR: number | null; trades: number; spikes: number; traded: number; perDay: number | null; open: { symbol: string; side: Side }[] };
   lastCycle: { at: string; bias: Bias | null; chosen: string[]; placed: number; open: number; note: string | null } | null;
+  /** Стан реальної торгівлі; null — бот у ній не бере участі. `master` — головний вимикач. */
+  live?: { status: LiveStatus; exchange: LiveExchange; leverage: number; master: boolean } | null;
 }
 
 const BIAS: Record<Bias, { text: string; icon: string; color: string }> = {
@@ -276,12 +279,42 @@ function AiView({ onBack, onOpenPicks }: { onBack: () => void; onOpenPicks: () =
  * нечитабельно довгим і живе на сторінці бота. Фон картки задає результат (`resultCard`):
  * зелений відтінок у плюсі, червоний у мінусі, звичайний у вимкнених і в тих, у кого результату ще немає.
  */
+/**
+ * Ярлик реальної торгівлі на картці: кружечок стану, біржа й плече. Це кнопка — натиск веде на
+ * сторінку бота в розділі «Трейдінг», а не відкриває паперову сторінку під нею.
+ */
+function LiveTag({ live }: { live: { id: BotId; status: LiveStatus; exchange: LiveExchange; leverage: number; master: boolean } }) {
+  // Увімкнений бот при вимкненому головному перемикачі нічого не торгує, тож і ярлик не зелений.
+  const running = live.status === "running" && live.master;
+  const color = !live.master ? c.faint : live.status === "running" ? c.up : c.orange;
+  const icon = running ? "●" : live.status === "paused" ? "❙❙" : "○";
+  const what = !live.master ? "головний вимикач off" : STATUS_NAME[live.status];
+  return (
+    <button
+      type="button"
+      className="press"
+      onClick={(e) => {
+        e.stopPropagation();
+        goLive(live.id);
+      }}
+      aria-label={`Реальна торгівля на ${EXCHANGE_NAME[live.exchange]}: ${what}. Відкрити в розділі «Трейдінг»`}
+      title={`Реальна торгівля: ${what} · ${EXCHANGE_NAME[live.exchange]} · плече ×${live.leverage}`}
+      style={{ border: 0, background: "transparent", padding: 0, font: "inherit", cursor: "pointer" }}
+    >
+      <Pill color={color} style={{ fontSize: 11, letterSpacing: 0.2 }}>
+        {icon} {EXCHANGE_NAME[live.exchange]} ×{live.leverage}
+      </Pill>
+    </button>
+  );
+}
+
 function CardFrame({
   name,
   mode,
   enabled,
   resultPct,
   tag,
+  live,
   children,
   footer,
   onOpen,
@@ -292,6 +325,8 @@ function CardFrame({
   resultPct: number | null;
   /** Другий ярлик праворуч від типу: «рішення за тобою» в родини асистента. */
   tag?: ReactNode;
+  /** Стан реальної торгівлі: ярлик веде на сторінку бота в розділі «Трейдінг». */
+  live?: { id: BotId; status: LiveStatus; exchange: LiveExchange; leverage: number; master: boolean } | null;
   children: ReactNode;
   footer?: ReactNode;
   onOpen: () => void;
@@ -315,6 +350,7 @@ function CardFrame({
           {s.text}
         </Pill>
         {tag}
+        {live && <LiveTag live={live} />}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>{children}</div>
       {footer}
@@ -332,6 +368,7 @@ function TrendCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
+      live={b.live ? { id: b.id, ...b.live } : null}
       onOpen={onOpen}
       footer={
         last && (
@@ -357,6 +394,7 @@ function CarryCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
+      live={b.live ? { id: b.id, ...b.live } : null}
       onOpen={onOpen}
       footer={
         last && (
@@ -383,6 +421,7 @@ function CounterCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => v
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
+      live={b.live ? { id: b.id, ...b.live } : null}
       onOpen={onOpen}
       footer={
         last && (
@@ -415,6 +454,7 @@ function EventCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
+      live={b.live ? { id: b.id, ...b.live } : null}
       onOpen={onOpen}
       footer={
         last && (
@@ -443,6 +483,7 @@ function SpikeCard({ b, onOpen, resultPct }: { b: BotListItem; onOpen: () => voi
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
+      live={b.live ? { id: b.id, ...b.live } : null}
       onOpen={onOpen}
       footer={
         last && (
@@ -482,6 +523,7 @@ function BotCard({ b, onOpen, riskPct }: { b: BotListItem; onOpen: () => void; r
       mode={b.mode}
       enabled={b.enabled}
       resultPct={resultPct}
+      live={b.live ? { id: b.id, ...b.live } : null}
       onOpen={onOpen}
       footer={
         last &&
@@ -1127,6 +1169,7 @@ function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | Counte
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
+      <LiveSwitch id={id} />
       {!data && !error && (
         <>
           <Skeleton height={170} />

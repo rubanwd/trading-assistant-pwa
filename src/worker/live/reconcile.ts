@@ -1,0 +1,196 @@
+import {
+  clientId,
+  liveSize,
+  parseClientId,
+  type LiveBotId,
+  type LiveConfig,
+  type LiveInstrument,
+  type LiveIntent,
+  type LiveSize,
+} from "../../shared/live";
+import type { ExchangeOrder, ExchangePosition } from "../exchange/types";
+
+/**
+ * Звірка наміру бота зі станом рахунку: чисті функції, жодних запитів.
+ *
+ * Вхід — намір (що на біржі має бути зараз, за паперовими таблицями бота) і факт (ордери й позиції
+ * рахунку). Вихід — список дій. Рушій просто виконує дії по черзі; рішення про те, ЩО торгувати,
+ * ухвалив бот, а не цей код.
+ *
+ * Правила, які варто читати як правила, а не як деталі:
+ *
+ * 1. Чужого не чіпаємо. Ордер без нашого `clientId` (поставлений руками на тому самому рахунку)
+ *    не скасовується й не рахується своїм.
+ * 2. Пропущений вхід не наздоганяється. Якщо папір уже в позиції, а на біржі її немає, намір
+ *    позначається `missed`: лімітка на біржі стоїть у черзі й часто не наливається саме там, де
+ *    папір «виконався» дотиком. Виняток — боти, які входять за ринком: їм дається вікно
+ *    `entryGraceMin` хвилин, бо для них пізній вхід за ринком — це та сама угода з гіршою ціною,
+ *    а не інша стратегія.
+ * 3. Пауза зупиняє лише нові входи. Захист, підтягування стопа й виходи працюють завжди: кинути
+ *    відкриту позицію без стопа небезпечніше за будь-яку угоду.
+ * 4. Позиція, якої немає в намірі, закривається reduce-only за ринком. Це головний механізм
+ *    виходу: бот закрив паперову позицію (стоп, тейк, час) — значить, на біржі її теж не має бути.
+ *    «Немає в намірі» означає саме монету: позицію в монеті, по якій у бота стоїть будь-який намір
+ *    (зокрема лімітка, що ще чекає), ми не закриваємо. Біржа наливає ордер раніше, ніж паперовий
+ *    крок це побачить, і в цьому вікні намір ще каже «лімітка», а позиція вже є — закриття тут
+ *    означало б вихід одразу після входу, щоциклу й за комісію. Ціна помилки несиметрична: зайво
+ *    закрита позиція — це збиток, а зайвий цикл з відкритою позицією минає сам, щойно бот прибере
+ *    свій ордер.
+ * 5. Розмір підганяється лише там, де цього хоче стратегія (`resize`, тобто Trend Basket з його
+ *    смугою перебалансування). Решті ботів часткове виконання — нормальний стан, і доливати до
+ *    «правильної» кількості означало б торгувати не те, що бот вирішив.
+ * 6. Позицію в монеті, яку веде ІНШИЙ бот реальної торгівлі (`foreign`), цей бот не закриває.
+ *    Рахунок в односторонньому режимі один на всіх, і позиція в ньому спільна: без цього правила
+ *    бот, у якого наміру по монеті немає, закривав би чужу позицію щоциклу. Це пом'якшення, а не
+ *    рішення: якщо два боти справді візьмуть ту саму монету, вони додадуться в одну позицію з одним
+ *    стопом. Правильний спосіб — окремий субрахунок на бота; перекриття видно в розділі «Трейдінг».
+ */
+
+export type LiveSkip = "paused" | "missed" | "no_instrument" | NonNullable<LiveSize["reason"]>;
+
+export type LiveAction =
+  /** Поставити ордер входу (або добору) за наміром. */
+  | { type: "place"; intent: LiveIntent; qty: number; ids: { entry: string; stop: string; target: string } }
+  /** Зняти наш ордер, якого вже немає в намірі. */
+  | { type: "cancel"; order: ExchangeOrder; reason: "no_intent" | "moved" }
+  /** Привести стоп і тейк відкритої позиції до наміру (родина каналу щодня підтягує стоп). */
+  | { type: "protect"; intent: LiveIntent; position: ExchangePosition; ids: { stop: string; target: string } }
+  /** Змінити розмір позиції до наміру: лише для кошика з його смугою перебалансування. */
+  | { type: "resize"; intent: LiveIntent; position: ExchangePosition; qty: number; reduce: boolean }
+  /** Закрити позицію за ринком. */
+  | { type: "close"; position: ExchangePosition; reason: "no_intent" }
+  /** Нічого не зроблено, і це варто показати на сторінці «Трейдінг». */
+  | { type: "skip"; intent: LiveIntent; reason: LiveSkip };
+
+export interface ReconcileInput {
+  bot: LiveBotId;
+  now: number;
+  cfg: LiveConfig;
+  intents: LiveIntent[];
+  orders: ExchangeOrder[];
+  positions: ExchangePosition[];
+  instruments: Map<string, LiveInstrument>;
+  /** Монети, які зараз веде інший бот реальної торгівлі: їхні позиції не чіпаємо. */
+  foreign?: ReadonlySet<string>;
+}
+
+/** Наскільки кількість кошика може розійтися з наміром, щоб її не чіпати: та сама ідея, що смуга бота. */
+const RESIZE_BAND = 0.1;
+
+const near = (a: number, b: number, tick: number): boolean => Math.abs(a - b) <= Math.max(tick, Math.abs(b) * 1e-6);
+
+export function reconcile(input: ReconcileInput): LiveAction[] {
+  const { bot, now, cfg, intents, orders, positions, instruments, foreign } = input;
+  const actions: LiveAction[] = [];
+
+  // Наші ордери: за ключем наміру. Чужі лишаються поза індексом і поза діями.
+  const ours = new Map<string, ExchangeOrder>();
+  for (const o of orders) {
+    const parsed = parseClientId(o.clientId);
+    if (!parsed || parsed.bot !== bot) continue;
+    if (parsed.role === "entry") ours.set(parsed.key, o);
+  }
+  const bySymbol = new Map<string, ExchangePosition>(positions.map((p) => [p.symbol, p]));
+
+  const seenOrders = new Set<string>();
+  const heldSymbols = new Set<string>();
+
+  for (const intent of intents) {
+    const ids = {
+      entry: clientId(bot, intent.key, "entry"),
+      stop: clientId(bot, intent.key, "sl"),
+      target: clientId(bot, intent.key, "tp"),
+    };
+    const inst = instruments.get(intent.symbol);
+    if (!inst) {
+      actions.push({ type: "skip", intent, reason: "no_instrument" });
+      continue;
+    }
+    const position = bySymbol.get(intent.symbol);
+
+    // ── Намір тримати відкриту паперову позицію ─────────────────────────────
+    if (intent.role === "position") {
+      heldSymbols.add(intent.symbol);
+      if (!position || position.side !== intent.side) {
+        // Папір у позиції, біржа ні. Ринковим ботам дається вікно на запізнілий вхід.
+        const fresh = now - intent.at <= cfg.entryGraceMin * 60_000;
+        if (intent.kind !== "market" || !fresh) {
+          actions.push({ type: "skip", intent, reason: "missed" });
+          continue;
+        }
+        if (cfg.status === "paused") {
+          actions.push({ type: "skip", intent, reason: "paused" });
+          continue;
+        }
+        const size = liveSize(intent, cfg, inst);
+        if (!size.qty) {
+          actions.push({ type: "skip", intent, reason: size.reason ?? "min_qty" });
+          continue;
+        }
+        actions.push({ type: "place", intent, qty: size.qty, ids });
+        continue;
+      }
+      // Позиція є: тримаємо стоп і тейк в тому стані, який зараз у стратегії.
+      actions.push({ type: "protect", intent, position, ids });
+      if (intent.resize) {
+        const size = liveSize(intent, cfg, inst);
+        const diff = size.qty - position.qty;
+        if (size.qty > 0 && Math.abs(diff) > position.qty * RESIZE_BAND && Math.abs(diff) >= inst.step) {
+          actions.push({ type: "resize", intent, position, qty: Number(Math.abs(diff).toFixed(8)), reduce: diff < 0 });
+        }
+      }
+      continue;
+    }
+
+    // ── Намір поставити ордер входу або добору ──────────────────────────────
+    seenOrders.add(intent.key);
+    // Монета під наміром — не «зайва»: позицію в ній цей крок не закриває (правило 4).
+    heldSymbols.add(intent.symbol);
+    // Добір іде до вже відкритої позиції, тож її присутність йому не заважає; вхід —
+    // навпаки: позиція вже є, значить, ордер входу свою справу зробив.
+    if (intent.role === "entry" && position) continue;
+
+    const existing = ours.get(intent.key);
+    const size = liveSize(intent, cfg, inst);
+    if (existing) {
+      // Ордер стоїть. Стратегія могла переставити його (боти «труби» щогодини ставлять заново,
+      // але з новим рядком і новим ключем), тож тут лишається тільки перевірка ціни й кількості.
+      if (near(existing.price, intent.entry, inst.tick) && near(existing.qty, size.qty, inst.step)) continue;
+      actions.push({ type: "cancel", order: existing, reason: "moved" });
+      if (cfg.status === "paused") {
+        actions.push({ type: "skip", intent, reason: "paused" });
+        continue;
+      }
+    }
+    if (cfg.status === "paused") {
+      actions.push({ type: "skip", intent, reason: "paused" });
+      continue;
+    }
+    if (!size.qty) {
+      actions.push({ type: "skip", intent, reason: size.reason ?? "min_qty" });
+      continue;
+    }
+    actions.push({ type: "place", intent, qty: size.qty, ids });
+  }
+
+  // ── Наше, чого в намірі вже немає ───────────────────────────────────────────
+  for (const [key, order] of ours) {
+    if (!seenOrders.has(key)) actions.push({ type: "cancel", order, reason: "no_intent" });
+  }
+  for (const p of positions) {
+    if (heldSymbols.has(p.symbol) || foreign?.has(p.symbol)) continue;
+    actions.push({ type: "close", position: p, reason: "no_intent" });
+  }
+  return actions;
+}
+
+/** Підписи причин для сторінки «Трейдінг». */
+export const SKIP_REASON: Record<LiveSkip, string> = {
+  paused: "бот на паузі: нові входи не ставляться",
+  missed: "паперовий вхід не повторився на біржі — ордер не налився, а наздоганяти ціну ринком бот не буде",
+  no_instrument: "біржа не дає такого контракту",
+  min_qty: "менше за мінімальний лот біржі",
+  min_notional: "менше за мінімальний обсяг ордера",
+  no_stop: "стратегія не дала стопа, а розмір рахується від нього",
+  no_capital: "капітал бота не задано",
+};

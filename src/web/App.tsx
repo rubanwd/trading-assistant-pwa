@@ -4,17 +4,20 @@ import { Bots } from "./Bots";
 import { PickHistory } from "./PickHistory";
 import { Settings } from "./Settings";
 import { Spend } from "./Stats";
-import { c, DeskContext, getDesk, OFFLINE_EVENT, p, setDesk as storeDesk, time } from "./ui";
+import { Trading } from "./Trading";
+import { c, DeskContext, getDesk, GO_LIVE_EVENT, OFFLINE_EVENT, p, setDesk as storeDesk, time } from "./ui";
 import { DESK_LABEL, DESKS, type Desk } from "../shared/desk";
 import { AI_BOT } from "../shared/bots";
 
-type Tab = "bots" | "stats" | "settings" | "ai" | "picks";
-const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["bots", "stats"];
-const TABS: Record<Tab, string> = { bots: "Боти", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
+type Tab = "bots" | "trading" | "stats" | "settings" | "ai" | "picks";
+const NAV: Exclude<Tab, "settings" | "ai" | "picks">[] = ["bots", "trading", "stats"];
+const TABS: Record<Tab, string> = { bots: "Боти", trading: "Трейдінг", stats: "Статистика", settings: "Налаштування", ai: "Моделі ШІ", picks: "Історія ідей" };
 
 /** Іконки нижньої панелі: прості лінії, колір бере від тексту кнопки. */
 const ICON: Record<Exclude<Tab, "settings" | "ai" | "picks">, ReactNode> = {
   stats: <path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />,
+  // Трейдінг: блискавка — реальні гроші на біржі, на відміну від паперових ботів.
+  trading: <path d="M13 2 5 13h6l-1 9 8-11h-6l1-9z" />,
   bots: (
     <>
       <rect x="5" y="8" width="14" height="11" rx="3" />
@@ -92,8 +95,11 @@ function OfflineBanner() {
 export function App() {
   const query = new URLSearchParams(location.search);
   const initialBot = query.get("bot");
-  const [tab, setTab] = useState<Tab>("bots");
+  const initialLive = query.get("live");
+  const [tab, setTab] = useState<Tab>(initialLive ? "trading" : "bots");
   const [botId, setBotId] = useState<string | null>(initialBot);
+  // Який бот відкритий у розділі «Трейдінг». Окремо від botId: це різні сторінки того самого бота.
+  const [liveId, setLiveId] = useState<string | null>(initialLive);
   // Куди повертатись з «Історії ідей»: її одкривають і з асистента, і зі «Статистики».
   const [picksBack, setPicksBack] = useState<{ tab: Tab; bot: string | null }>({ tab: "bots", bot: null });
   const [desk, setDeskState] = useState<Desk>(getDesk);
@@ -113,11 +119,25 @@ export function App() {
     history.replaceState(null, "", id ? `/?bot=${id}` : "/");
     window.scrollTo(0, 0);
   };
+  /** Перехід з картки бота на його сторінку в розділі «Трейдінг». */
+  const openLive = (id: string | null) => {
+    setLiveId(id);
+    setTab("trading");
+    history.replaceState(null, "", id ? `/?live=${id}` : "/");
+    window.scrollTo(0, 0);
+  };
 
   const go = (t: Tab) => {
     setTab(t);
     window.scrollTo(0, 0);
   };
+  // Кнопка «у трейдінг» з картки бота або з його сторінки.
+  useEffect(() => {
+    const on = (e: Event) => openLive((e as CustomEvent<string>).detail);
+    window.addEventListener(GO_LIVE_EVENT, on);
+    return () => window.removeEventListener(GO_LIVE_EVENT, on);
+  });
+
   const openPicks = () => {
     setPicksBack({ tab, bot: botId });
     go("picks");
@@ -170,7 +190,8 @@ export function App() {
             </div>
           )}
         </div>
-        {tab !== "settings" && tab !== "ai" && <DeskSwitch desk={desk} onChange={switchDesk} />}
+        {/* У «Трейдінгу» перемикача режиму немає: реально торгують лише крипто-боти. */}
+        {tab !== "settings" && tab !== "ai" && tab !== "trading" && <DeskSwitch desk={desk} onChange={switchDesk} />}
         <OfflineBanner />
         {/* key: при зміні режиму екрани монтуються заново й беруть дані нового режиму. */}
         <DeskContext.Provider value={desk} key={desk}>
@@ -184,6 +205,7 @@ export function App() {
           )}
           {tab === "picks" && <PickHistory onBack={closePicks} />}
         </DeskContext.Provider>
+        {tab === "trading" && <Trading openId={liveId} onOpen={openLive} />}
         {tab === "settings" && <Settings onBack={() => go("bots")} onOpenAi={() => go("ai")} />}
         {tab === "ai" && <AiSettings onBack={() => go("bots")} />}
       </main>
@@ -209,6 +231,7 @@ export function App() {
               setTab(t);
               history.replaceState(null, "", "/");
               if (t === "bots") setBotId(null);
+              if (t === "trading") setLiveId(null);
             }}
             style={{
               flex: 1,

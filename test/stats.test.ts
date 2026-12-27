@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { LIVE_BOT_IDS, liveDefaults, liveKeys } from "../src/shared/live";
 import { SETTINGS, validatePlaybook, validateSettings } from "../src/shared/settings";
 import { calibration, computeStats, hit, type SignalStatRow, type StatsInput } from "../src/worker/stats";
 
@@ -170,10 +171,21 @@ describe("налаштування", () => {
       ais_horizon_hours: 48, ais_entry: "market", ais_regime: "off", ais_neutral: "both", ais_min_score: 0,
       aiw_enabled: "on", aiw_style: "swing", aiw_min_rsi_1h: 65, aiw_target_r: 3, aiw_stop_atr: 2.5, aiw_stop_tf: "4h",
       aiw_horizon_hours: 48, aiw_entry: "market", aiw_regime: "off", aiw_neutral: "both", aiw_min_score: 0,
+      // Реальна торгівля: 8 полів на кожного з 16 ботів. Сюди вони не переписуються руками, бо це
+      // 128 рядків однакових значень; що міграція 0040 наливає саме їх, перевіряє test/migrations.test.ts.
+      live_enabled: "off",
+      ...Object.fromEntries(
+        LIVE_BOT_IDS.flatMap((id) => {
+          const keys = liveKeys(id);
+          const values = liveDefaults(id);
+          return (Object.keys(keys) as (keyof typeof keys)[]).map((field) => [keys[field], values[field]]);
+        }),
+      ),
     };
     expect(validateSettings(defaults).errors).toEqual({});
     expect(SETTINGS.map((s) => s.key).sort()).toEqual(Object.keys(defaults).sort());
   });
+
 
   it("правила сетапів: кожен активний сетап і розумна довжина", () => {
     const text = "x".repeat(60);

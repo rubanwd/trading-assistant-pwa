@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, CounterBotId, CounterConfig, DualExtras } from "../shared/bots";
 import { COUNTER_BACKTEST, DUAL_BACKTEST } from "../shared/tubeBacktest";
-import { PERIODS, SIDE, type Period, type Side } from "./botParts";
+import { LiveSwitch, PERIODS, SIDE, type Period, type Side } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice, useLivePrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -508,6 +508,7 @@ export function CounterView({ id, onBack }: { id: CounterBotId; onBack: () => vo
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
+      <LiveSwitch id={id} />
       {!data && !error && (
         <>
           <Skeleton height={190} />

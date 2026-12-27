@@ -18,6 +18,15 @@ export interface Env {
   TELEGRAM_CHAT_ID?: string;
   /** Ключ плану Demo CoinGecko; без нього працює загальний ліміт. */
   COINGECKO_API_KEY?: string;
+  /**
+   * Ключі торгових рахунків для розділу «Трейдінг». Лише через `wrangler secret put`, лише без
+   * права виведення коштів. У базу, в налаштування, у відповіді API й у журнал не потрапляють.
+   * Без пари ключів бот у реальну торгівлю не піде, хоч би що стояло в його налаштуваннях.
+   */
+  BYBIT_API_KEY?: string;
+  BYBIT_API_SECRET?: string;
+  BINANCE_API_KEY?: string;
+  BINANCE_API_SECRET?: string;
   /** Адреса застосунку для посилань у Telegram, наприклад https://assistant.example.com */
   APP_ORIGIN?: string;
   DEV?: string;

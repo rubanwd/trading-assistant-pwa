@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, TrendBasketConfig } from "../shared/bots";
 import { TREND_BACKTEST } from "../shared/tubeBacktest";
-import { PERIODS, SIDE, type Period } from "./botParts";
+import { LiveSwitch, PERIODS, SIDE, type Period } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -219,6 +219,7 @@ export function TrendView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
+      <LiveSwitch id="trend" />
       {!data && !error && (
         <>
           <Skeleton height={170} />

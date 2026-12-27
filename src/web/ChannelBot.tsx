@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotId, BotInfo, ChannelConfig, CounterBotId } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, GroupLine, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -459,6 +459,7 @@ export function ChannelView({ id, onBack }: { id: Exclude<BotId, "carry" | "tren
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
+      <LiveSwitch id={id} />
       {!data && !error && (
         <>
           <Skeleton height={170} />

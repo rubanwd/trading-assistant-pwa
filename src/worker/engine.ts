@@ -1,6 +1,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { isTeamDomain, type AccessJwk } from "./access";
 import { marketContext } from "./context";
+import { BinanceAccount } from "./exchange/binance";
+import { BybitAccount } from "./exchange/bybit";
+import type { ExchangeAccount } from "./exchange/types";
+import { runLive, type LiveCycleDetail } from "./live/run";
+import { isLiveBot, liveActive, liveConfig, LIVE_BOT_IDS, LIVE_ENABLED_KEY, type LiveBotId, type LiveConfig } from "../shared/live";
 import type { NewsField } from "./modelInput";
 import type { Env } from "./env";
 import { AGENTS, AI_KEYS, aiFromSettings, type AgentConfig, type AgentId, type AiConfig, type ModelInfo } from "../shared/ai";
@@ -265,6 +270,9 @@ interface SignalRow {
 }
 
 const HOUR = 3_600_000;
+/** Монети, які кожен бот реальної торгівлі веде зараз: `{ <бот>: ["BTCUSDT", …] }`. */
+const LIVE_CLAIMS_KEY = "live-claims";
+
 /** Скільки рушій тримає прочитані налаштування, не перечитуючи таблицю (див. settingsMap). */
 const SETTINGS_TTL_MS = 60_000;
 /** Паузи стрічок новин у сховищі рушія, окремо на кожен режим (функції — у news/pause.ts). */
@@ -845,6 +853,9 @@ export class Engine extends DurableObject<Env> {
     // тож кожна хвилина від стрибка до рішення — це гірша ціна входу, і чекати на скан чи новини
     // йому нема чого. Сканування ділиться на порції монет, останнім іде крок рішення.
     steps.push(...(await this.spikeSteps()));
+    // Реальна торгівля — одразу за кроками ботів: намір уже порахований, і що менше часу між
+    // рішенням бота й ордером на біржі, то ближча ціна виконання до паперової.
+    steps.push(...(await this.liveSteps()));
     const active = await this.activeDesks();
     for (const desk of active) {
       const leader = await this.leader(desk);
@@ -901,6 +912,10 @@ export class Engine extends DurableObject<Env> {
   private async runStep(step: string, state: PipelineState): Promise<void> {
     const now = Date.now();
     if (step.startsWith("bot:")) return this.runBotStep(step, now);
+    if (step.startsWith("live:")) {
+      const bot = step.slice("live:".length);
+      return isLiveBot(bot) ? this.liveRun(bot, now) : undefined;
+    }
     const [name, deskArg, arg] = step.split(":");
     const desk = parseDesk(deskArg);
     const ds = state.desks[desk];
@@ -2011,6 +2026,18 @@ export class Engine extends DurableObject<Env> {
     const need = await this.botUniverseNeed();
     const data = need ? ["bot:universe", ...Array.from({ length: Math.ceil(size / BOT_CHUNK) }, (_, i) => `bot:data:${i}`)] : [];
     return [...data, ...due.filter((id) => id !== "evt" && id !== "spk").map((id) => `bot:${id}:run`)];
+  }
+
+  /**
+   * Кроки реальної торгівлі: по одному на бота, стан якого не off, і лише коли ввімкнено головний
+   * вимикач. Ідуть у КОЖНОМУ циклі, а не раз на годину, і після кроків самих ботів: намір береться
+   * з уже оновлених паперових таблиць, а відкриту позицію на біржі краще звіряти частіше — саме цей
+   * крок переносить на неї підтягнутий стоп і закриває те, що бот уже закрив.
+   */
+  private async liveSteps(): Promise<string[]> {
+    const values = Object.fromEntries(await this.settingsMap());
+    if (values[LIVE_ENABLED_KEY] !== "on") return [];
+    return LIVE_BOT_IDS.filter((id) => liveConfig(id, values).status !== "off").map((id) => `live:${id}`);
   }
 
   private async runBotStep(step: string, now: number): Promise<void> {
@@ -3931,6 +3958,60 @@ export class Engine extends DurableObject<Env> {
     if (newDay) await this.ctx.storage.put(`chn-days:${id}`, seen);
     if (!enabled && !detail.note) detail.note = "бот вимкнено: нових входів немає, відкриті позиції ведуться до стопа";
     await this.logRun("bot", started, detail, null, "crypto");
+  }
+
+  // ── Реальна торгівля ─────────────────────────────────────────────────────
+
+  /**
+   * Торговий рахунок біржі. Ключі беруться з секретів і нікуди більше не йдуть: ні в базу, ні в
+   * журнал, ні у відповідь API. Без пари ключів повертається null — бот тоді нічого не робить,
+   * хоч би що стояло в його налаштуваннях.
+   */
+  private liveAccount(cfg: LiveConfig): ExchangeAccount | null {
+    if (cfg.exchange === "binance") {
+      const { BINANCE_API_KEY: key, BINANCE_API_SECRET: secret } = this.env;
+      return key && secret ? new BinanceAccount(key, secret, this.http) : null;
+    }
+    const { BYBIT_API_KEY: key, BYBIT_API_SECRET: secret } = this.env;
+    return key && secret ? new BybitAccount(key, secret, this.http) : null;
+  }
+
+  /**
+   * Крок `live:<бот>`: прочитати намір бота з його ж паперових таблиць і повторити його на біржі.
+   * Стратегія тут не змінюється й не додається — див. `src/worker/live/`.
+   *
+   * Головний вимикач перевіряється ще раз, уже на виконанні: між плануванням циклу й цим кроком
+   * могли минути хвилини, і вимкнути торгівлю мають змогу зупинити саме її, а не лише наступний цикл.
+   */
+  private async liveRun(bot: LiveBotId, now: number): Promise<void> {
+    const started = Date.now();
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = liveConfig(bot, values);
+    if (!liveActive(values[LIVE_ENABLED_KEY] === "on", cfg)) return;
+    // Монети сусідніх ботів: рахунок в односторонньому режимі один на всіх, тож позиція в ньому
+    // спільна. Без цього бот, у якого наміру по монеті немає, закривав би чужу позицію щоциклу.
+    const claims = (await this.ctx.storage.get<Record<string, string[]>>(LIVE_CLAIMS_KEY)) ?? {};
+    const foreign = new Set(Object.entries(claims).flatMap(([id, list]) => (id === bot ? [] : list)));
+    const account = this.liveAccount(cfg);
+    if (!account) {
+      const detail: Pick<LiveCycleDetail, "bot" | "status"> & { note: string } = {
+        bot,
+        status: cfg.status,
+        note: `ключі ${cfg.exchange} не задано: потрібні секрети через wrangler secret put`,
+      };
+      await this.logRun("live", started, detail, detail.note);
+      return;
+    }
+    let detail: LiveCycleDetail | undefined;
+    let error: string | null = null;
+    try {
+      detail = await runLive({ db: this.env.DB, account, bot, cfg, values, foreign, now });
+      await this.ctx.storage.put<Record<string, string[]>>(LIVE_CLAIMS_KEY, { ...claims, [bot]: detail.claims });
+      if (detail.errors.length) error = detail.errors.join("; ").slice(0, 2000);
+    } catch (e) {
+      error = String(e).slice(0, 500);
+    }
+    await this.logRun("live", started, detail ?? { bot, status: cfg.status }, error);
   }
 
   // ── Фон ринку ────────────────────────────────────────────────────────────

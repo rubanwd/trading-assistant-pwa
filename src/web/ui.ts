@@ -77,6 +77,14 @@ export function resultCard(resultPct: number | null, enabled: boolean) {
 /** Service worker позначає відповідь із кешу заголовком x-cached-at; застосунок показує, що дані офлайн. */
 export const OFFLINE_EVENT = "offline-data";
 
+/**
+ * «Відкрити бота в розділі «Трейдінг»»: подія вікна з його id у `detail`. Саме подія, а не колбек,
+ * бо кнопка живе і на картках списку, і на восьми сторінках ботів у різних файлах — протягувати
+ * через них усіх один перехід означало б міняти кожен заради однієї кнопки.
+ */
+export const GO_LIVE_EVENT = "go-live";
+export const goLive = (id: string) => window.dispatchEvent(new CustomEvent(GO_LIVE_EVENT, { detail: id }));
+
 // ── Режим: крипто або акції ─────────────────────────────────────────────────
 
 const DESK_STORAGE = "desk";

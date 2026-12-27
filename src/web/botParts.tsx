@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { BotId, BotMode, CounterBotId } from "../shared/bots";
 import { BOT_BACKTESTS } from "../shared/tubeBacktest";
-import { c, card, dim, h2, num, p, pct, signed, tone } from "./ui";
-import { Stat } from "./viz";
+import { EXCHANGE_NAME, LIVE_BOT_BLOCKED, LIVE_STATUSES, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
+import { api, c, card, dim, goLive, h2, num, p, pct, secondary, signed, tone } from "./ui";
+import { Pill, Segmented, Skeleton, Stat } from "./viz";
 
 /** Спільне для сторінок ботів: підсумок групи угод, напрямок, результат угоди, бектест, періоди. */
 
@@ -138,3 +139,92 @@ export function Backtest({ id, mode }: { id: Exclude<BotId, "carry" | "trend" | 
 
 export type Period = "all" | "30" | "7";
 export const PERIODS: [Period, string][] = [["all", "Увесь час"], ["30", "30 днів"], ["7", "7 днів"]];
+
+// ── Реальна торгівля ────────────────────────────────────────────────────────
+
+/**
+ * Перемикач реальної торгівлі на сторінці бота. Вмикає не стратегію, а її повторення на біржі:
+ * бот однаково рахує той самий намір, просто з увімкненим перемикачем ордери йдуть на рахунок.
+ * Гроші, плече й біржу бот отримує в розділі «Трейдінг» — сюди винесено лише сам стан.
+ */
+export function LiveSwitch({ id }: { id: BotId }) {
+  const [state, setState] = useState<{ status: LiveStatus; exchange: LiveExchange; keyReady: boolean; master: boolean } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const blocked = LIVE_BOT_BLOCKED[id];
+
+  useEffect(() => {
+    if (blocked) return;
+    api<{ live: { status: LiveStatus; exchange: LiveExchange }; keyReady: boolean; enabled: boolean }>(`/api/live/${id}`).then(
+      (d) => setState({ status: d.live.status, exchange: d.live.exchange, keyReady: d.keyReady, master: d.enabled }),
+      (e) => setNote(String(e)),
+    );
+  }, [id, blocked]);
+
+  if (blocked) {
+    return (
+      <section style={card}>
+        <h2 style={h2}>Реальна торгівля</h2>
+        <p style={{ ...dim, fontSize: 13 }}>{blocked}</p>
+      </section>
+    );
+  }
+
+  const choose = async (status: LiveStatus) => {
+    if (!state) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const res = await fetch(`/api/live/${id}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ status }) });
+      const data = (await res.json()) as { live?: { status: LiveStatus; exchange: LiveExchange }; error?: string };
+      if (!res.ok || !data.live) {
+        setNote(data.error ?? `HTTP ${res.status}`);
+        return;
+      }
+      setState({ ...state, status: data.live.status, exchange: data.live.exchange });
+      setNote(status === "off" ? "Бота знято з реальної торгівлі. Позиції, які вже стоять на біржі, цим не закрились." : "Збережено.");
+    } catch (e) {
+      setNote(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section style={{ ...card, borderColor: state && state.status !== "off" ? `${c.orange}66` : c.line }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <h2 style={h2}>Реальна торгівля</h2>
+        {state && state.status !== "off" && (
+          <span style={{ marginLeft: "auto" }}>
+            <Pill color={state.status === "running" ? c.up : c.orange}>{STATUS_NAME[state.status]}</Pill>
+          </span>
+        )}
+      </div>
+      {!state && <Skeleton height={44} />}
+      {state && (
+        <>
+          <p style={{ ...dim, fontSize: 13 }}>
+            Увімкнено — бот з'являється в розділі «Трейдінг» і той самий намір іде справжніми ордерами на {EXCHANGE_NAME[state.exchange]}. Правила, пороги й розміри в R
+            лишаються ті самі; гроші, плече й біржу задає сторінка бота в «Трейдінгу».
+          </p>
+          <Segmented options={LIVE_STATUSES.map((v) => [v, STATUS_NAME[v]] as [LiveStatus, string])} value={state.status} onChange={(v) => void choose(v)} />
+          {busy && <p style={{ ...dim, fontSize: 12 }}>Зберігаю…</p>}
+          {state.status !== "off" && !state.master && (
+            <p style={{ ...dim, fontSize: 13, color: c.orange }}>Головний вимикач «Реальна торгівля» в «Налаштуваннях» стоїть off: на біржу поки не йде нічого.</p>
+          )}
+          {state.status !== "off" && !state.keyReady && (
+            <p style={{ ...dim, fontSize: 13, color: c.orange }}>
+              Ключі {EXCHANGE_NAME[state.exchange]} не задано: потрібні секрети через <code>wrangler secret put</code>.
+            </p>
+          )}
+          {state.status !== "off" && (
+            <button type="button" className="press" style={{ ...secondary, alignSelf: "flex-start" }} onClick={() => goLive(id)}>
+              Налаштування грошей і плеча →
+            </button>
+          )}
+          {note && <p style={{ ...dim, fontSize: 13 }}>{note}</p>}
+        </>
+      )}
+    </section>
+  );
+}
