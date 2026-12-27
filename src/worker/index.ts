@@ -23,6 +23,7 @@ import {
   type LiveConfig,
 } from "../shared/live";
 import { dropKeys, saveKeys } from "./live/keys";
+import { settingValues } from "./settingsRead";
 import type { LiveCycleDetail } from "./live/run";
 import { AGENTS, AI_KEYS, aiFromSettings, DEFAULT_AI, validateAi, type AgentConfig, type AiConfig, type ModelInfo } from "../shared/ai";
 import { PIPELINE_AGENT } from "./llm";
@@ -92,14 +93,6 @@ app.get("/api/health", (c) => c.json({ ok: true }));
 const deskOf = (c: { req: { query: (k: string) => string | undefined } }): Desk => parseDesk(c.req.query("desk"));
 
 /** Значення налаштувань одним запитом. */
-async function settingValues(db: D1Database, keys: string[]): Promise<Record<string, unknown>> {
-  const rows = await db
-    .prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`)
-    .bind(...keys)
-    .all<{ key: string; value: string }>();
-  return Object.fromEntries(rows.results.map((r) => [r.key, JSON.parse(r.value) as unknown]));
-}
-
 /** Орієнтир ринку режиму: BTC або ETF індексу для акцій. */
 async function leaderOf(db: D1Database, desk: Desk): Promise<string> {
   if (desk === "crypto") return CRYPTO_LEADER;

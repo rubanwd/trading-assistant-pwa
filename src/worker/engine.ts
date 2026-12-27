@@ -1285,6 +1285,8 @@ export class Engine extends DurableObject<Env> {
       const cached = this.settingsCache.values;
       return Object.fromEntries(keys.map((k) => [k, cached.get(k)]));
     }
+    // Тут ключів завжди два-три. Якби їх стало більше ста, запит відмовився б: межа D1 — 100
+    // змінних на запит (див. `settingsRead.ts`, через це 28.12 лягли «Боти» й «Трейдінг»).
     const rows = await this.env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`)
       .bind(...keys)
       .all<{ key: string; value: string }>();
