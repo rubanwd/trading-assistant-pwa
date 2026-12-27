@@ -42,4 +42,13 @@ describe("міграція 0040: реальна торгівля", () => {
     // поки людина не ввімкне це свідомо.
     expect(liveMigrationDefaults()[LIVE_ENABLED_KEY]).toBe("off");
   });
+
+  it("таблиця ключів не зберігає жодного значення наперед", () => {
+    // Міграція створює порожню таблицю: ключ з'являється лише тоді, коли людина його ввела.
+    // Будь-який INSERT тут означав би ключ у репозиторії — найгірше місце для нього.
+    const sql = readFileSync(new URL("../migrations/0041_exchange_keys.sql", import.meta.url), "utf-8");
+    expect(sql).toContain("CREATE TABLE exchange_keys");
+    expect(sql).toMatch(/demo\s+TEXT NOT NULL DEFAULT 'off'/);
+    expect(sql.toUpperCase()).not.toContain("INSERT");
+  });
 });

@@ -1,5 +1,6 @@
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { SETUP_KEYS } from "../shared/settings";
+import { ExchangeKeys } from "./ExchangeKeys";
 import { api, c, card, day, dim, h2, p, primary, secondary, SETUP } from "./ui";
 
 interface Spec {
@@ -302,6 +303,7 @@ export function Settings({ onBack, onOpenAi }: { onBack: () => void; onOpenAi: (
         <span style={{ ...p, fontWeight: 600 }}>Моделі ШІ та бюджет →</span>
         <span style={dim}>Модель для кожного агента через OpenRouter, рівень міркування, стеля витрат, приватність.</span>
       </button>
+      <ExchangeKeys />
       <SettingsForm />
       <PlaybookEditor />
     </>

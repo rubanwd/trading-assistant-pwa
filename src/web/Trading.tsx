@@ -6,10 +6,12 @@ import {
   LIVE_STATUSES,
   MARGIN_MODES,
   STATUS_NAME,
+  type ExchangeKeyState,
   type LiveConfig,
   type LiveExchange,
   type LiveStatus,
 } from "../shared/live";
+import { ExchangeKeys } from "./ExchangeKeys";
 import { api, c, card, coin, dim, h2, label, num, p, primary, secondary, signed, STRATEGY, time, tone } from "./ui";
 import { Pill, Segmented, Skeleton, Stat } from "./viz";
 
@@ -58,7 +60,7 @@ interface LiveBotItem {
 
 interface LiveList {
   enabled: boolean;
-  keys: Record<LiveExchange, boolean>;
+  keys: Record<LiveExchange, ExchangeKeyState>;
   bots: LiveBotItem[];
   blocked: { id: string; name: string; why: string }[];
 }
@@ -85,6 +87,7 @@ interface LiveBotPage {
   enabled: boolean;
   paperEnabled: boolean;
   keyReady: boolean;
+  keyDemo: boolean;
   live: LiveConfig;
   limits: Record<string, { min: number; max: number; integer: boolean }>;
   last: LiveCycle | null;
@@ -294,7 +297,14 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
           <b> вимкнено</b> — бота в розділі немає; позиції, які вже стоять на біржі, цим не закриваються.
         </p>
         {!page.enabled && <p style={{ ...dim, fontSize: 13, color: c.orange }}>Головний вимикач «Реальна торгівля» в «Налаштуваннях» стоїть off: на біржу не йде нічого, хоч би що стояло тут.</p>}
-        {!page.keyReady && <p style={{ ...dim, fontSize: 13, color: c.orange }}>Ключі {EXCHANGE_NAME[draft.exchange]} не задано: потрібні секрети через <code>wrangler secret put</code>.</p>}
+        {!page.keyReady && (
+          <p style={{ ...dim, fontSize: 13, color: c.orange }}>
+            Ключі {EXCHANGE_NAME[draft.exchange]} не задано: бот нічого не виставить. Додай їх у «Ключах бірж» — на початку цього розділу або в «Налаштуваннях».
+          </p>
+        )}
+        {page.keyReady && page.keyDemo && (
+          <p style={{ ...dim, fontSize: 13, color: c.orange }}>Ключ {EXCHANGE_NAME[draft.exchange]} — від демо-рахунку: ордери йдуть на демо-біржу, не на справжні гроші.</p>
+        )}
         {!page.paperEnabled && <p style={{ ...dim, fontSize: 13, color: c.orange }}>Сам бот вимкнений у розділі «Боти»: нового наміру він не створює.</p>}
       </section>
 
@@ -444,10 +454,17 @@ export function Trading({ openId, onOpen }: { openId: string | null; onOpen: (id
         </p>
         <div style={{ display: "flex", gap: 14 }}>
           {LIVE_EXCHANGES.map((x) => (
-            <Stat key={x} label={EXCHANGE_NAME[x]} value={list.keys[x] ? "ключі є" : "без ключів"} color={list.keys[x] ? c.up : c.faint} />
+            <Stat
+              key={x}
+              label={EXCHANGE_NAME[x]}
+              value={list.keys[x].set ? (list.keys[x].demo ? "демо-ключ" : "ключі є") : "без ключів"}
+              color={list.keys[x].set ? (list.keys[x].demo ? c.orange : c.up) : c.faint}
+            />
           ))}
         </div>
       </section>
+
+      <ExchangeKeys />
 
       {on.length === 0 && (
         <section style={card}>
