@@ -4,6 +4,7 @@ import {
   COUNTER_H1_LIMIT,
   counterFeePct,
   counterFeatures,
+  counterSlipPct,
   counterLevel,
   counterPnlPct,
   counterRoiPct,
@@ -28,9 +29,10 @@ import type { SymbolCandles } from "./simulate";
  * закрились; лімітки живуть годину; виконання, добір, тейк, ліквідація й закриття за часом — за свічками 15m.
  * Облік у % капіталу бота, а не в R: розмір позиції задано часткою капіталу, а не ризиком.
  *
- * Чого бектест не бачить: черги в стакані (лімітка вважається виконаною, коли ціна її пройшла), проковзування
- * ліквідації в різкому русі (вона рахується за розрахунковою ціною), тарифної сітки підтримуючої маржі Bybit
- * і того, що біржа може закрити позицію раніше через комісії. Фандинг — історичні ставки Binance.
+ * Чого бектест не бачить: черги в стакані (лімітка вважається виконаною, коли ціна її пройшла — частково це
+ * моделює `fillDepthPct`, який вимагає проходу на задану частку ціни), проковзування ліквідації в різкому русі
+ * (вона рахується за розрахунковою ціною), тарифної сітки підтримуючої маржі Bybit і того, що біржа може закрити
+ * позицію раніше через комісії. Фандинг — історичні ставки Binance.
  */
 
 const HOUR = 3_600_000;
@@ -87,7 +89,11 @@ export function counterHours(symbols: SymbolCandles[], from: number, to: number,
 export interface CounterBacktestConfig {
   cfg: CounterConfig & Partial<DualExtras>;
   fees: Fees;
-  /** Проковзування на ринкових виконаннях (закриття за часом, ліквідація), % від ціни. */
+  /**
+   * Проковзування на ринкових виконаннях (стоп, закриття за часом, ліквідація), % від ціни.
+   * Це припущення бектесту про біржу, а не налаштування бота: у ботів, які проковзування не книжать
+   * (`cfg.slippagePct` = 0), воно все одно рахується, бо реальний рахунок його платить.
+   */
   slippagePct: number;
   /** Фактично нараховані ставки фандингу по монетах; без них фандинг не враховується. */
   funding?: Map<string, { at: number; paid: number }[]>;
@@ -205,7 +211,7 @@ export function simulateCounter(hours: CounterHour[], m15: Map<string, Candle[]>
         const taker = ev.reason !== "target";
         feePct += counterFeePct(share, cfg.leverage, taker ? "taker" : "maker", bt.fees);
         // Проковзування лише на ринкових виходах: тейк — лімітка.
-        if (taker) slipPct += share * cfg.leverage * bt.slippagePct;
+        if (taker) slipPct += counterSlipPct(share, cfg.leverage, bt.slippagePct);
         const pnl = counterPnlPct({ side: p.side, entry: p.entry, leverage: cfg.leverage, share }, ev.price);
         const fund = fundingFor(bt.funding?.get(p.symbol), p.side, cfg.leverage, legs, p.filledAt, ev.at);
         const netPct = pnl - feePct - slipPct + fund;

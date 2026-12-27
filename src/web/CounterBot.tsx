@@ -25,13 +25,15 @@ interface Detail {
   resolved: { filled: number; cancelled: number; added: number; target: number; stop: number; timeout: number; liquidation: number };
   pnlPct: number;
   feePct: number;
+  /** Проковзування ринкових виходів, % капіталу; 0 у ботів, які його не книжать. */
+  slipPct?: number;
   fundingPct: number;
   chosen: string[];
   placed: number;
   open: number;
   /** Настрій ринку, за яким працювало сито режиму; null — сита немає. */
   bias?: "bull" | "bear" | "neutral" | null;
-  skipped?: { symbol: string; reason: "level" | "side" | "regime" }[];
+  skipped?: { symbol: string; reason: "level" | "side" | "regime" | "turnover" }[];
   note: string | null;
   errors: string[];
 }
@@ -53,6 +55,7 @@ interface Position {
   reason: Reason | null;
   pnl_pct: number;
   fee_pct: number;
+  slip_pct: number;
   funding_pct: number;
   funding_events: number;
   net_pct: number;
@@ -84,7 +87,7 @@ interface Page {
   depositUsd: number | null;
   last: { at: string; status: string; error: string | null; detail: Detail } | null;
   cycles: { at: string; status: string; error: string | null; detail: Detail }[];
-  period: { days: number; pnlPct: number; feePct: number; fundingPct: number; netPct: number; aprPct: number | null; trades: number; busyDays: number };
+  period: { days: number; pnlPct: number; feePct: number; slipPct: number; fundingPct: number; netPct: number; aprPct: number | null; trades: number; busyDays: number };
   curve: { day: string; net: number }[];
   open: Position[];
   closed: Position[];
@@ -149,6 +152,17 @@ function Header({ d }: { d: Page }) {
           <>Сита режиму немає: бік залежить лише від того, де ціна відносно EMA20 1h.</>
         )}
       </p>
+      {(cfg.minTurnoverM || cfg.slippagePct || cfg.fillDepthPct) && (
+        <p style={{ ...p, fontSize: 13 }}>
+          <b>Реальне виконання.</b> Цей бот рахує те, що рахував би рахунок на біржі, а не те, що найкраще виглядає на папері.{" "}
+          {cfg.minTurnoverM ? `Монета з обігом менше ${cfg.minTurnoverM} млн $ за добу лімітки не отримує: на таких контрактах ціна Bybit ходить осторонь інших бірж. ` : ""}
+          {cfg.fillDepthPct
+            ? `Лімітка (і вхід, і тейк) зараховується, лише коли ціна пройшла її на ${cfg.fillDepthPct}%, а не торкнулась: на біржі ордер стоїть у черзі, і дотик-з-розворотом частіше не наливається — а це саме найкращі входи. `
+            : ""}
+          {cfg.slippagePct ? `Ринкові виходи — стоп, вихід за часом і ліквідація — коштують ${cfg.slippagePct}% ціни понад комісію. ` : ""}
+          Решта правил збігається з Counter Trend до останнього значення, тож різниця двох кривих — це ціна паперового виконання.
+        </p>
+      )}
       <p style={{ ...p, fontSize: 13 }}>
         Тейк — {cfg.takePct}% від суми позиції (рух ціни на {(cfg.takePct / cfg.leverage).toFixed(1)}%). Якщо через {cfg.addAfterHours} год збиток дійшов до {cfg.addLossPct}% від
         суми позиції, бот добирає ще {cfg.maxAdds === 1 ? "одну частину" : `до ${cfg.maxAdds} частин`} далі проти тренду й переставляє тейк на {cfg.addTakePct}% — вихід майже в
@@ -225,7 +239,9 @@ function Summary({ d }: { d: Page }) {
       </div>
       {d.curve.length > 1 && <Spark values={[0, ...d.curve.map((x) => x.net)]} width={320} height={64} />}
       <span style={{ ...num, fontSize: 12, color: c.dim }}>
-        рух цін {pctText(s.pnlPct)} · комісії −{s.feePct.toFixed(2)}% · фандинг {pctText(s.fundingPct)} · зайнято {s.days ? Math.round((s.busyDays / s.days) * 100) : 0}% днів
+        рух цін {pctText(s.pnlPct)} · комісії −{s.feePct.toFixed(2)}%
+        {s.slipPct > 0 ? ` · проковзування −${s.slipPct.toFixed(2)}%` : ""} · фандинг {pctText(s.fundingPct)} · зайнято{" "}
+        {s.days ? Math.round((s.busyDays / s.days) * 100) : 0}% днів
       </span>
       {d.closedSummary.count > 0 && (
         <span style={{ ...num, fontSize: 12, color: c.dim }}>
@@ -380,6 +396,9 @@ function Pending({ d }: { d: Page }) {
 }
 
 /** Рейтинг монет останньої години: сила руху й бік, у який бот входив би. */
+/** Монети, які цикл пропустив із цієї причини. */
+const skippedFor = (det: Detail, reason: "level" | "side" | "regime" | "turnover") => (det.skipped ?? []).filter((x) => x.reason === reason).map((x) => x.symbol);
+
 function Ranking({ d }: { d: Page }) {
   const det = d.last?.detail;
   if (!det || !det.ranked.length) return null;
@@ -403,6 +422,11 @@ function Ranking({ d }: { d: Page }) {
         </div>
       ))}
       <span style={{ fontSize: 11, color: c.faint }}>Бал руху — ATR% × √активності обсягу. Стрілка — бік лімітки: проти руху монети відносно EMA20 1h.</span>
+      {skippedFor(det, "turnover").length > 0 && (
+        <span style={{ fontSize: 11, color: c.faint }}>
+          За ситом обігу (менше {d.config.minTurnoverM} млн $ за добу) цієї години пропущено: {skippedFor(det, "turnover").map(coin).join(", ")}.
+        </span>
+      )}
       {det.errors.length > 0 && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Помилки: {det.errors.slice(0, 3).join("; ")}</p>}
     </section>
   );
@@ -464,7 +488,7 @@ function Journal({ cycles }: { cycles: Page["cycles"] }) {
   );
 }
 
-/** Сторінка будь-якого з трьох контртрендових ботів: різняться лише ідентифікатором і карткою бектесту. */
+/** Сторінка будь-якого контртрендового бота: різняться лише ідентифікатором і карткою бектесту. */
 export function CounterView({ id, onBack }: { id: CounterBotId; onBack: () => void }) {
   const [period, setPeriod] = useState<Period>("all");
   const [data, setData] = useState<Page | null>(null);

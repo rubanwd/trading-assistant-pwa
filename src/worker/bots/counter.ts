@@ -3,6 +3,7 @@ import type { Fees, Side } from "../../shared/risk";
 import type { Candle } from "../market/types";
 import { round, type TimeframeFeatures } from "../snapshot";
 import { volumeProfile, type VolumeProfile } from "./profile";
+import { turnoverM } from "./spike";
 import { tubeFeatures, tubeMarket, type TubeBias, type TubeFeatures } from "./tube";
 
 /**
@@ -51,6 +52,9 @@ const PIVOTS_KEPT = 12;
  */
 const HVN_RATIO = 1.2;
 
+/** Скільки останніх свічок 1h входить в обіг за добу. */
+const TURNOVER_HOURS = 24;
+
 /** Ознаки монети на момент циклу: усе, що є в ботів «труби», плюс профіль обсягу й рівні. */
 export interface CounterFeatures extends TubeFeatures {
   /** Горизонтальний профіль обсягу за profileHours останніх свічок 1h; null — свічок замало. */
@@ -58,6 +62,12 @@ export interface CounterFeatures extends TubeFeatures {
   /** Локальні максимуми (опори) і мінімуми (підтримки) вікна, від найближчих до ціни. */
   highs: number[];
   lows: number[];
+  /**
+   * Обіг монети за останню добу, млн $ (та сама функція, що в бота стрибків). Потрібен лише ситу
+   * ліквідності; у ботів з minTurnoverM = 0 він просто лежить в ознаках. Поле може бути відсутнє
+   * у старих ознаках зі сховища рушія — там воно читається як null.
+   */
+  turnoverM: number | null;
 }
 
 /** Локальні екстремуми: свічка, вище (нижче) за PIVOT сусідів з кожного боку. */
@@ -81,7 +91,8 @@ export function counterFrom(base: TubeFeatures, h1: Candle[], cfg: Pick<CounterC
   const window = h1.slice(-cfg.profileHours);
   const profile = window.length >= Math.min(cfg.profileHours, 48) ? volumeProfile(window, cfg.bins, 70) : null;
   const near = (xs: number[]) => xs.sort((a, b) => Math.abs(a - base.price) - Math.abs(b - base.price)).slice(0, PIVOTS_KEPT);
-  return { ...base, profile, highs: near(pivots(window, "high")), lows: near(pivots(window, "low")) };
+  const turnover = h1.length >= TURNOVER_HOURS ? Number(turnoverM(h1, h1.length - 1, TURNOVER_HOURS).toFixed(2)) : null;
+  return { ...base, profile, highs: near(pivots(window, "high")), lows: near(pivots(window, "low")), turnoverM: turnover };
 }
 
 /** Ознаки однієї монети. h4 — ознаки 4h (timeframeFeatures), як у решті ботів. null, якщо свічок замало. */
@@ -194,6 +205,13 @@ export const counterPnlPct = (p: { side: Side; entry: number; leverage: number; 
 export const counterFeePct = (share: number, leverage: number, kind: "maker" | "taker", fees: Fees) =>
   share * leverage * Math.max(0, kind === "maker" ? fees.makerPct : fees.takerPct);
 
+/**
+ * Проковзування одного ринкового виконання у % капіталу бота: обсяг × відсоток від ціни.
+ * Рахується так само, як комісія, і лише на ринкових виходах — лімітка виконується за своєю ціною.
+ */
+export const counterSlipPct = (share: number, leverage: number, slippagePct: number | undefined) =>
+  share * leverage * Math.max(0, slippagePct ?? 0);
+
 // ── Паперове виконання ─────────────────────────────────────────────────────
 
 /** Лімітка бота: entry — поки чекає, add — добір до відкритої позиції. */
@@ -246,8 +264,15 @@ export interface CounterReplay {
   trackedTo: number | null;
 }
 
-/** Чи ціна пройшла лімітку в цій свічці. Лімітка лонга — під ціною, шорта — над нею; торкання не рахується. */
-const crossed = (c: Candle, side: Side, price: number) => (side === "long" ? c.low < price : c.high > price);
+/**
+ * Чи ціна пройшла лімітку в цій свічці. Лімітка лонга — під ціною, шорта — над нею; торкання не рахується.
+ *
+ * depth — наскільки глибше за лімітку має зайти ціна, частка від 1 (0.0005 — це 0.05%). Нуль лишає
+ * поведінку решти ботів: досить проходу на тік. Ненульова глибина моделює чергу в стакані: ордер, який
+ * ціна лише зачепила й розвернулась, на біржі частіше не наливається зовсім.
+ */
+const crossed = (c: Candle, side: Side, price: number, depth = 0) =>
+  side === "long" ? c.low < price * (1 - depth) : c.high > price * (1 + depth);
 
 /** Остання свічка 15m години: за нею бот ухвалює щогодинні рішення (закриття за часом). */
 const endsHour = (c: Candle) => (c.openTime % HOUR) + M15 >= HOUR;
@@ -272,6 +297,8 @@ export function replayCounter(
   },
 ): CounterReplay {
   const { cfg, now } = input;
+  // Глибина проходу лімітки: 0.05% записується як 0.0005. Нуль — як у решти ботів, досить проходу на тік.
+  const depth = Math.max(0, cfg.fillDepthPct ?? 0) / 100;
   const from = input.trackedTo ?? -Infinity;
   const events: CounterEvent[] = [];
   let position = input.position ? { ...input.position } : null;
@@ -310,7 +337,7 @@ export function replayCounter(
         continue;
       }
       // 2. Стоп і добір: обидва проти позиції, тож спрацьовує той, що ближче до входу — ціна дійде до нього раніше.
-      const add = pending.find((o) => o.kind === "add" && o.symbol === symbol && c.openTime >= o.placedAt && crossed(c, position!.side, o.entry));
+      const add = pending.find((o) => o.kind === "add" && o.symbol === symbol && c.openTime >= o.placedAt && crossed(c, position!.side, o.entry, depth));
       const stop = position.stop;
       const stopHit = stop !== null && (position.side === "long" ? c.low <= stop : c.high >= stop);
       const addFirst = add !== undefined && (!stopHit || Math.abs(add.entry - position.entry) < Math.abs(stop! - position.entry));
@@ -335,8 +362,9 @@ export function replayCounter(
         events.push({ type: "add", at: c.openTime, orderId: add.id, price: add.entry, entry, share: total, target: position.target, stop: position.stop });
         continue;
       }
-      // 3. Тейк-профіт.
-      if (position.side === "long" ? c.high > position.target : c.low < position.target) {
+      // 3. Тейк-профіт. Він теж лімітка, тож вимога проходу стосується і його: продаж лонга стоїть над
+      //    ціною, купівля шорта — під нею, тож бік перевірки протилежний боку позиції.
+      if (crossed(c, position.side === "long" ? "short" : "long", position.target, depth)) {
         close(position.target, c.closeTime, "target");
         pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
         continue;
@@ -354,7 +382,7 @@ export function replayCounter(
     if (position) continue;
     // Позиції немає: шукаємо першу лімітку, яку пройшла ціна.
     const hit = pending.find(
-      (o) => o.kind === "entry" && o.symbol === symbol && c.openTime >= o.placedAt && (o.expiresAt === null || c.closeTime < o.expiresAt) && crossed(c, o.side, o.entry),
+      (o) => o.kind === "entry" && o.symbol === symbol && c.openTime >= o.placedAt && (o.expiresAt === null || c.closeTime < o.expiresAt) && crossed(c, o.side, o.entry, depth),
     );
     if (!hit) continue;
     position = {
@@ -416,15 +444,27 @@ export interface CounterCyclePlan {
   orders: CounterOrderPlan[];
   /**
    * Монети, які цикл пропустив: side — бік заборонений налаштуванням sides, regime — бік не збігається
-   * зі старшим трендом (лише боти з шортами), level — не вдалося порахувати рівень лімітки.
+   * зі старшим трендом (лише боти з шортами), turnover — обіг монети за добу нижчий за поріг
+   * (лише боти з minTurnoverM), level — не вдалося порахувати рівень лімітки.
    */
-  skipped: { symbol: string; reason: "level" | "side" | "regime" }[];
+  skipped: { symbol: string; reason: "level" | "side" | "regime" | "turnover" }[];
   /** Настрій ринку, за яким працювало сито режиму; null — сита немає. */
   bias: TubeBias | null;
 }
 
 /** Чи бот бере цей бік: налаштування sides (both — обидва, long — лише купівля падінь, short — лише продаж ривків). */
 export const sideAllowed = (side: Side, cfg: Pick<CounterConfig, "sides">): boolean => cfg.sides === "both" || cfg.sides === side;
+
+/**
+ * Сито ліквідності: чи наторгували на монеті за добу досить, щоб паперова угода мала сенс.
+ * Поріг 0 вимикає сито. Монета без обігу в ознаках (старий запис у сховищі) сито НЕ проходить:
+ * краще пропустити годину, ніж узяти угоду, про ліквідність якої нічого не відомо.
+ */
+export const turnoverAllowed = (f: Pick<CounterFeatures, "turnoverM">, cfg: Partial<DualExtras>): boolean => {
+  const min = cfg.minTurnoverM ?? 0;
+  if (!(min > 0)) return true;
+  return f.turnoverM !== null && f.turnoverM !== undefined && f.turnoverM >= min;
+};
 
 /**
  * Сито режиму ботів Counter Trend Short і Counter Trend Dual: контртрендовий вхід береться лише в бік
@@ -473,6 +513,10 @@ export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig
     }
     if (bias !== null && !regimeAllows(side, f, bias, cfg)) {
       skipped.push({ symbol: f.symbol, reason: "regime" });
+      continue;
+    }
+    if (!turnoverAllowed(f, cfg)) {
+      skipped.push({ symbol: f.symbol, reason: "turnover" });
       continue;
     }
     const level = counterLevel(f, side, cfg);

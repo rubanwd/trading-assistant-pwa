@@ -49,7 +49,7 @@ const HELP = `Бектест бота Counter Trend: лімітки проти �
 
   npm run backtest:counter -- [параметри]
 
-  --bot ID            ctr (лише лонги), cts (лише шорти) або ctd (обидва боки); стартові значення бота (ctr)
+  --bot ID            ctr (лише лонги), cts (лише шорти), ctd (обидва боки), cte (реальне виконання); стартові значення бота (ctr)
   --from YYYY-MM      перший місяць (2023-11)
   --to YYYY-MM        останній місяць (попередній повний місяць)
   --symbols A,B       монети (топ-20 на листопад 2026, TUBE_FALLBACK)
@@ -67,6 +67,8 @@ const HELP = `Бектест бота Counter Trend: лімітки проти �
   --regime S          сито режиму: off | market | coin | both (лише cts і ctd)
   --neutral S         що брати в нейтральному ринку: both | long | short | none (лише cts і ctd)
   --hard-hold N       закривати за ринком через N год навіть у мінусі; 0 — лише в плюсі (лише cts і ctd)
+  --min-turnover N    сито обігу: монета бере лімітку від N млн $ за добу; 0 — без сита (лише cte)
+  --fill-depth N      лімітка зараховується, лише коли ціна пройшла її на N % ; 0 — досить проходу (лише cte)
   --window N          вікно профілю обсягу, свічок 1h (${D.profileHours})
   --bins N            смуг у профілі (${D.bins})
   --min-entry N       лімітка не ближче, ATR 1h (${D.minEntryAtr})
@@ -111,7 +113,8 @@ async function main() {
       leverage: { type: "string" }, take: { type: "string" }, stop: { type: "string" }, "add-loss": { type: "string" }, "add-after": { type: "string" },
       "add-take": { type: "string" }, "max-adds": { type: "string" }, hold: { type: "string" }, window: { type: "string" },
       bins: { type: "string" }, "min-entry": { type: "string" }, "max-entry": { type: "string" }, "trend-factor": { type: "string" },
-      sides: { type: "string" }, regime: { type: "string" }, neutral: { type: "string" }, "hard-hold": { type: "string" }, bot: { type: "string" }, "no-funding": { type: "boolean" }, maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" },
+      sides: { type: "string" }, regime: { type: "string" }, neutral: { type: "string" }, "hard-hold": { type: "string" }, "min-turnover": { type: "string" }, "fill-depth": { type: "string" },
+      bot: { type: "string" }, "no-funding": { type: "boolean" }, maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" },
       grid: { type: "boolean" }, "train-to": { type: "string" }, "test-from": { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" },
     },
   });
@@ -150,10 +153,15 @@ async function main() {
     regime: pick("regime", values.regime, DUAL_REGIMES, B.regime),
     neutral: pick("neutral", values.neutral, DUAL_NEUTRALS, B.neutral),
     hardHoldHours: values["hard-hold"] === undefined ? B.hardHoldHours : num(values["hard-hold"], 0),
+    minTurnoverM: num(values["min-turnover"], B.minTurnoverM ?? 0),
+    slippagePct: B.slippagePct ?? 0,
+    fillDepthPct: num(values["fill-depth"], B.fillDepthPct ?? 0),
   };
   // Комісії Bybit VIP 0: maker 0.02%, taker 0.055%. Проковзування — на ринкових виходах і ліквідації.
+  // Стартово 0.02%, а в бота, який книжить власне проковзування (cte), — те, що він книжить: інакше
+  // його бектест і його ж паперова крива міряли б різне.
   const fees = { makerPct: num(values.maker, 0.02), takerPct: num(values.taker, 0.055) };
-  const slippagePct = num(values.slippage, 0.02);
+  const slippagePct = num(values.slippage, cfg.slippagePct || 0.02);
 
   const log = (l: string) => process.stderr.write(l + "\n");
   const data = await loadSymbols(symbols, from, to, log, ["15m", "1h", "4h"]);
@@ -207,10 +215,18 @@ async function main() {
           period("wide", "Тейк 25 / стоп 62", "вершина сітки, сусідні значення стопа в мінусі", hours, { cfg: { ...cfg, takePct: 25, stopPct: 62 } }),
           period("hard", "Жорсткий горизонт 24 год", "закриття за часом і в мінусі", hours, { cfg: { ...cfg, hardHoldHours: 24 } }),
         ]),
+    // Боту з реальним виконанням кожна з трьох складових рахується окремо: інакше з однієї кривої
+    // не видно, що саме коштувало скільки — сито ліквідності, прохід лімітки чи проковзування.
+    ...(cfg.minTurnoverM ? [period("noturnover", "Без сита обігу", `замість ≥ ${cfg.minTurnoverM} млн $ за добу`, hours, { cfg: { ...cfg, minTurnoverM: 0 } })] : []),
+    ...(cfg.fillDepthPct ? [period("nodepth", "Без вимоги проходу", `лімітка від дотику, замість проходу на ${cfg.fillDepthPct}%`, hours, { cfg: { ...cfg, fillDepthPct: 0 } })] : []),
+    ...(cfg.minTurnoverM || cfg.fillDepthPct
+      ? [period("asctr", "Як рахує Counter Trend", "без сита обігу, без проходу, проковзування 0.02%", hours, { cfg: { ...cfg, minTurnoverM: 0, fillDepthPct: 0 }, slippagePct: 0.02 })]
+      : []),
     period("nostop", "Без стопа", "позицію закриває лише ліквідація", hours, { cfg: { ...cfg, stopPct: 0 } }),
     period("noadd", "Без доборів", "увесь період, maxAdds = 0", hours, { cfg: { ...cfg, maxAdds: 0 } }),
     period("lev3", "Плече ×3", "увесь період", hours, { cfg: { ...cfg, leverage: 3 } }),
     period("slip5", "Проковзування 0.05%", "увесь період, на ринкових виходах", hours, { slippagePct: 0.05 }),
+    period("slip0", "Без проковзування", "як рахує паперовий рушій решти ботів", hours, { slippagePct: 0 }),
   ];
   const lines = periods.map((x) => formatCounterLine(x.label, x.summary));
   const years = Object.entries(report.byYear).map(([y, v]) => `  ${y}: угод ${v.trades} · у плюсі ${Math.round(v.winRate * 100)}% · разом ${v.netPct > 0 ? "+" : ""}${v.netPct}% · ліквідацій ${v.liquidations}`);

@@ -91,6 +91,7 @@ import {
   counterFeatures,
   counterLiq,
   counterPnlPct,
+  counterSlipPct,
   counterRoiPct,
   counterStop,
   counterSide,
@@ -670,6 +671,10 @@ export interface CounterOrderBody {
     regime: DualRegime | null;
     neutral: DualNeutral | null;
     hardHoldHours: number | null;
+    /** Реальне виконання (Counter Trend Real); null — бот його не книжить. */
+    minTurnoverM: number | null;
+    slippagePct: number | null;
+    fillDepthPct: number | null;
   };
 }
 
@@ -688,6 +693,7 @@ interface CounterPositionRow {
   adds: number;
   tracked_to: string | null;
   fee_pct: number;
+  slip_pct: number;
   body: string;
 }
 
@@ -729,11 +735,13 @@ export interface CounterCycleDetail {
   /** Результат закритих цього циклу позицій, % капіталу бота. */
   pnlPct: number;
   feePct: number;
+  /** Проковзування ринкових виходів, % капіталу бота; 0 у ботів, які його не книжать. */
+  slipPct: number;
   fundingPct: number;
   /** Настрій ринку, за яким працювало сито режиму; null — сита немає (Counter Trend). */
   bias: TubeBias | null;
   /** Монети, які цикл пропустив, і чому. */
-  skipped: { symbol: string; reason: "level" | "side" | "regime" }[];
+  skipped: { symbol: string; reason: "level" | "side" | "regime" | "turnover" }[];
   chosen: string[];
   placed: number;
   open: number;
@@ -2283,7 +2291,7 @@ export class Engine extends DurableObject<Env> {
     const values = Object.fromEntries(await this.settingsMap());
     const size = await this.botUniverseSize();
     const vpCfg = values[botEnabledKey("vp")] !== "off" ? profileConfig(values) : null;
-    // Контртрендових ботів троє, і кожен має власне вікно профілю. Ознаки рахуються один раз на кожне
+    // Контртрендових ботів кілька, і кожен має власне вікно профілю. Ознаки рахуються один раз на кожне
     // вікно (стартово воно в усіх однакове, тож набір один) і лежать у частині за ключем «години:смуги».
     const ctrCfgs = new Map<string, CounterConfig>();
     for (const id of COUNTER_BOT_IDS) {
@@ -2575,7 +2583,7 @@ export class Engine extends DurableObject<Env> {
     const started = Date.now();
     const db = this.env.DB;
     const values = Object.fromEntries(await this.settingsMap());
-    // Counter Trend має власні налаштування без сит режиму; два молодші боти — спільну схему з ними.
+    // Схема налаштувань у всієї родини спільна: сита режиму й поля реального виконання є в кожного, просто вимкнені нулем.
     const cfg: CounterConfig & Partial<DualExtras> = counterCfg(id, values);
     const enabled = values[botEnabledKey(id)] !== "off";
     const fees = botFees(values);
@@ -2590,7 +2598,7 @@ export class Engine extends DurableObject<Env> {
     const [row, pendingRows] = await Promise.all([
       db
         .prepare(
-          "SELECT id, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body FROM ctr_positions WHERE bot = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
+          "SELECT id, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, slip_pct, body FROM ctr_positions WHERE bot = ? AND status = 'open' ORDER BY id DESC LIMIT 1",
         )
         .bind(id)
         .first<CounterPositionRow>(),
@@ -2634,8 +2642,10 @@ export class Engine extends DurableObject<Env> {
     let posId = row?.id ?? null;
     let body: CounterPositionBody | null = row ? (JSON.parse(row.body) as CounterPositionBody) : null;
     let feePct = row?.fee_pct ?? 0;
+    let slipPct = row?.slip_pct ?? 0;
     let cyclePnl = 0;
     let cycleFee = 0;
+    let cycleSlip = 0;
     let cycleFunding = 0;
     let closedTrades = 0;
     const bybit = new BybitLinear(this.http);
@@ -2653,6 +2663,7 @@ export class Engine extends DurableObject<Env> {
         const fee = counterFeePct(legShare, cfg.leverage, "maker", fees);
         live = { symbol: ev.symbol, side: ev.side, share: legShare, leverage: cfg.leverage, entry: ev.price, target, stop, liq, adds: 0, filledAt: ev.at };
         feePct = fee;
+        slipPct = 0;
         cycleFee += fee;
         resolved.filled++;
         body = {
@@ -2662,8 +2673,8 @@ export class Engine extends DurableObject<Env> {
         };
         const inserted = await db
           .prepare(
-            `INSERT INTO ctr_positions (bot, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, body)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?) RETURNING id`,
+            `INSERT INTO ctr_positions (bot, opened_at, symbol, side, leverage, share, entry, target, stop, liq, adds, tracked_to, fee_pct, slip_pct, body)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?) RETURNING id`,
           )
           .bind(id, iso(ev.at), ev.symbol, ev.side, cfg.leverage, legShare, ev.price, target, stop, liq, iso(ev.at), r4(fee), JSON.stringify(body))
           .first<{ id: number }>();
@@ -2683,9 +2694,15 @@ export class Engine extends DurableObject<Env> {
             .bind(live.share, live.entry, live.target, live.stop, live.liq, live.adds, r4(feePct), JSON.stringify(body), posId),
         );
       } else if (ev.type === "close" && live) {
-        const fee = counterFeePct(live.share, live.leverage, ev.reason === "target" ? "maker" : "taker", fees);
+        const taker = ev.reason !== "target";
+        const fee = counterFeePct(live.share, live.leverage, taker ? "taker" : "maker", fees);
         feePct += fee;
         cycleFee += fee;
+        // Проковзування лише на ринкових виходах (стоп, час, ліквідація): тейк — лімітка, вона
+        // виконується за своєю ціною. Боти з slippagePct = 0 нічого не книжать, як і раніше.
+        const slip = taker ? counterSlipPct(live.share, live.leverage, cfg.slippagePct) : 0;
+        slipPct += slip;
+        cycleSlip += slip;
         const pnl = counterPnlPct(live, ev.price);
         // Фандинг за час позиції: ставки Bybit у моменти нарахування, на обсяг, який позиція мала саме тоді.
         let funding = 0;
@@ -2709,14 +2726,15 @@ export class Engine extends DurableObject<Env> {
         statements.push(
           db
             .prepare(
-              "UPDATE ctr_positions SET status = 'closed', closed_at = ?, exit_price = ?, reason = ?, pnl_pct = ?, fee_pct = ?, funding_pct = ?, funding_events = ?, tracked_to = ?, body = ? WHERE id = ?",
+              "UPDATE ctr_positions SET status = 'closed', closed_at = ?, exit_price = ?, reason = ?, pnl_pct = ?, fee_pct = ?, slip_pct = ?, funding_pct = ?, funding_events = ?, tracked_to = ?, body = ? WHERE id = ?",
             )
-            .bind(iso(ev.at), ev.price, ev.reason, r4(pnl), r4(feePct), r4(funding), fundingEvents, iso(ev.at), JSON.stringify(body), posId),
+            .bind(iso(ev.at), ev.price, ev.reason, r4(pnl), r4(feePct), r4(slipPct), r4(funding), fundingEvents, iso(ev.at), JSON.stringify(body), posId),
         );
         live = null;
         posId = null;
         body = null;
         feePct = 0;
+        slipPct = 0;
       }
     }
 
@@ -2751,6 +2769,7 @@ export class Engine extends DurableObject<Env> {
           parts: cfg.parts, leverage: cfg.leverage, takePct: cfg.takePct, stopPct: cfg.stopPct, addLossPct: cfg.addLossPct, addTakePct: cfg.addTakePct, maxAdds: cfg.maxAdds,
           maxHoldHours: cfg.maxHoldHours, profileHours: cfg.profileHours, bins: cfg.bins, minEntryAtr: cfg.minEntryAtr, maxEntryAtr: cfg.maxEntryAtr, trendFactor: cfg.trendFactor,
           sides: cfg.sides, regime: cfg.regime ?? null, neutral: cfg.neutral ?? null, hardHoldHours: cfg.hardHoldHours ?? null,
+          minTurnoverM: cfg.minTurnoverM ?? null, slippagePct: cfg.slippagePct ?? null, fillDepthPct: cfg.fillDepthPct ?? null,
         },
       };
     };
@@ -2817,11 +2836,11 @@ export class Engine extends DurableObject<Env> {
     statements.push(
       db
         .prepare(
-          `INSERT INTO ctr_days (bot, day, pnl_pct, fee_pct, funding_pct, trades, open) VALUES (?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO ctr_days (bot, day, pnl_pct, fee_pct, slip_pct, funding_pct, trades, open) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT (bot, day) DO UPDATE SET pnl_pct = pnl_pct + excluded.pnl_pct, fee_pct = fee_pct + excluded.fee_pct,
-             funding_pct = funding_pct + excluded.funding_pct, trades = trades + excluded.trades, open = excluded.open`,
+             slip_pct = slip_pct + excluded.slip_pct, funding_pct = funding_pct + excluded.funding_pct, trades = trades + excluded.trades, open = excluded.open`,
         )
-        .bind(id, iso(now).slice(0, 10), r4(cyclePnl), r4(cycleFee), r4(cycleFunding), closedTrades, live ? 1 : 0),
+        .bind(id, iso(now).slice(0, 10), r4(cyclePnl), r4(cycleFee), r4(cycleSlip), r4(cycleFunding), closedTrades, live ? 1 : 0),
     );
     if (statements.length) await db.batch(statements);
 
@@ -2842,6 +2861,7 @@ export class Engine extends DurableObject<Env> {
       resolved,
       pnlPct: r4(cyclePnl),
       feePct: r4(cycleFee),
+      slipPct: r4(cycleSlip),
       fundingPct: r4(cycleFunding),
       bias: plan?.bias ?? null,
       skipped: plan?.skipped ?? [],
