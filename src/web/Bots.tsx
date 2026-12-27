@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AI_BOT, botResultPct, isBotSort, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type BotRankInput, type BotSort, type CounterBotId, type TubeConfig } from "../shared/bots";
+import { AI_BOT, BOT_IDS, botResultPct, isBotSort, isChannelBot, isCounterBot, sortBots, type BotId, type BotInfo, type BotMode, type BotRankInput, type BotSort, type CounterBotId, type TubeConfig } from "../shared/bots";
 import { AI_EXTRA_IDS, aiBotInfo, isAiBot, isAiExtra, type AiBotId } from "../shared/aiBots";
 import { AiBotView } from "./AiBot";
 import { positionSize } from "../shared/risk";
@@ -609,7 +609,6 @@ function ListControls({
  * Першим іде асистент (огляд ринку, ідея скану й сигнали), далі паперові боти — вони лише для крипто.
  * Порядок паперових ботів — за результатом (`sortBots`): увімкнені вище вимкнених, прибутковіші вище збиткових.
  */
-const BOT_IDS_WEB: BotId[] = ["hvt", "hvb", "c2010", "cm5", "cm10", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "evt"];
 
 export function Bots({
   openId,
@@ -670,7 +669,8 @@ export function Bots({
       </>
     );
   }
-  const bot = BOT_IDS_WEB.find((x) => x === openId);
+  // Список беремо з BOT_IDS: свій перелік тут уже забували оновити, і сторінка нового бота не відкривалась.
+  const bot = BOT_IDS.find((x) => x === openId);
   if (isChannelBot(bot)) return <ChannelView key={bot} id={bot} onBack={() => onOpen(null)} />;
   if (bot === "carry") return <CarryView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "trend") return <TrendView key={bot} onBack={() => onOpen(null)} />;
