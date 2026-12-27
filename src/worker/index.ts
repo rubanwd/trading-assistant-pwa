@@ -759,6 +759,7 @@ interface CounterPositionRow {
   reason: string | null;
   pnl_pct: number;
   fee_pct: number;
+  slip_pct: number;
   funding_pct: number;
   funding_events: number;
   body: string;
@@ -785,24 +786,26 @@ interface CounterOrderRow {
   body: string;
 }
 
-/** Результат позиції Counter Trend у % капіталу бота: рух ціни мінус комісії плюс фандинг. */
-const counterNetPct = (p: Pick<CounterPositionRow, "pnl_pct" | "fee_pct" | "funding_pct">) => Number((p.pnl_pct - p.fee_pct + p.funding_pct).toFixed(4));
+/** Результат позиції Counter Trend у % капіталу бота: рух ціни мінус комісії й проковзування плюс фандинг. */
+const counterNetPct = (p: Pick<CounterPositionRow, "pnl_pct" | "fee_pct" | "slip_pct" | "funding_pct">) =>
+  Number((p.pnl_pct - p.fee_pct - (p.slip_pct ?? 0) + p.funding_pct).toFixed(4));
 
 /** Підсумок Counter Trend за дні з ctr_days, % капіталу бота. */
 async function counterPeriod(db: D1Database, bot: CounterBotId, since: string) {
   const r = await db
     .prepare(
-      "SELECT COUNT(*) AS days, COALESCE(SUM(pnl_pct), 0) AS pnl, COALESCE(SUM(fee_pct), 0) AS fee, COALESCE(SUM(funding_pct), 0) AS funding, COALESCE(SUM(trades), 0) AS trades, COALESCE(SUM(open > 0), 0) AS busy FROM ctr_days WHERE bot = ? AND day >= ?",
+      "SELECT COUNT(*) AS days, COALESCE(SUM(pnl_pct), 0) AS pnl, COALESCE(SUM(fee_pct), 0) AS fee, COALESCE(SUM(slip_pct), 0) AS slip, COALESCE(SUM(funding_pct), 0) AS funding, COALESCE(SUM(trades), 0) AS trades, COALESCE(SUM(open > 0), 0) AS busy FROM ctr_days WHERE bot = ? AND day >= ?",
     )
     .bind(bot, since)
-    .first<{ days: number; pnl: number; fee: number; funding: number; trades: number; busy: number }>();
+    .first<{ days: number; pnl: number; fee: number; slip: number; funding: number; trades: number; busy: number }>();
   const days = r?.days ?? 0;
-  const net = (r?.pnl ?? 0) - (r?.fee ?? 0) + (r?.funding ?? 0);
+  const net = (r?.pnl ?? 0) - (r?.fee ?? 0) - (r?.slip ?? 0) + (r?.funding ?? 0);
   const r4 = (v: number) => Number(v.toFixed(4));
   return {
     days,
     pnlPct: r4(r?.pnl ?? 0),
     feePct: r4(r?.fee ?? 0),
+    slipPct: r4(r?.slip ?? 0),
     fundingPct: r4(r?.funding ?? 0),
     netPct: r4(net),
     aprPct: days >= 7 ? Number(((net / days) * 365).toFixed(2)) : null,
@@ -814,7 +817,7 @@ async function counterPeriod(db: D1Database, bot: CounterBotId, since: string) {
 /** Денна крива контртрендового бота: накопичений результат, % капіталу. */
 async function counterCurve(db: D1Database, bot: CounterBotId, since: string) {
   const rows = await db
-    .prepare("SELECT day, pnl_pct + funding_pct - fee_pct AS net FROM ctr_days WHERE bot = ? AND day >= ? ORDER BY day")
+    .prepare("SELECT day, pnl_pct + funding_pct - fee_pct - slip_pct AS net FROM ctr_days WHERE bot = ? AND day >= ? ORDER BY day")
     .bind(bot, since)
     .all<{ day: string; net: number }>();
   let sum = 0;

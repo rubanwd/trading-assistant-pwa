@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COUNTER_DEFAULTS, COUNTER_KEYS, counterCfg, counterConfig, DUAL_DEFAULTS, DUAL_KEYS, dualConfig, type CounterConfig } from "../src/shared/bots";
+import { COUNTER_BOT_IDS, COUNTER_DEFAULTS, COUNTER_KEYS, counterCfg, counterConfig, DUAL_DEFAULTS, DUAL_KEYS, dualConfig, type CounterConfig, type DualConfig } from "../src/shared/bots";
 import { validateSettings } from "../src/shared/settings";
 import {
   counterFeatures,
@@ -16,6 +16,8 @@ import {
   regimeAllows,
   sideAllowed,
   replayCounter,
+  counterSlipPct,
+  turnoverAllowed,
   type CounterFeatures,
   type CounterOrder,
   type CounterPosition,
@@ -54,6 +56,7 @@ const feat = (over: Partial<CounterFeatures> & Pick<CounterFeatures, "symbol" | 
   profile: null,
   highs: [],
   lows: [],
+  turnoverM: 1000,
   ...over,
 });
 
@@ -433,9 +436,10 @@ describe("налаштування молодших контртрендових
     expect(DUAL_KEYS.ctd.sides).toBe("ctd_sides");
     expect(DUAL_KEYS.ctr.regime).toBe("ctr_regime");
     expect(DUAL_KEYS.ctb.takePct).toBe("ctb_take_pct");
-    // Старі ключі Counter Trend лишились тими самими, нових три.
+    // Старі ключі Counter Trend лишились тими самими; понад них у схемі родини три сита й три поля виконання.
     for (const [field, key] of Object.entries(COUNTER_KEYS)) expect(DUAL_KEYS.ctr[field as keyof typeof COUNTER_KEYS]).toBe(key);
-    expect(counterCfg("ctr", {})).toEqual({ ...COUNTER_DEFAULTS, regime: "off", neutral: "long", hardHoldHours: 0 });
+    expect(DUAL_KEYS.cte.minTurnoverM).toBe("cte_min_turnover_m");
+    expect(counterCfg("ctr", {})).toEqual({ ...COUNTER_DEFAULTS, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 0, slippagePct: 0, fillDepthPct: 0 });
   });
 
   it("Counter Trend Bull — це Counter Trend плюс сито: у ведмежому ринку лонгів немає", () => {
@@ -567,5 +571,85 @@ describe("жорсткий горизонт", () => {
     expect(hard.events.map((e) => e.type)).toEqual(["close"]);
     expect(hard.events[0]).toMatchObject({ type: "close", reason: "timeout" });
     expect(hard.position).toBeNull();
+  });
+});
+
+describe("Counter Trend Real: реальне виконання", () => {
+  const real = DUAL_DEFAULTS.cte;
+
+  it("стартово відрізняється від Counter Trend лише трьома полями виконання", () => {
+    const diff = (Object.keys(real) as (keyof DualConfig)[]).filter((k) => real[k] !== DUAL_DEFAULTS.ctr[k]);
+    expect(diff.sort()).toEqual(["fillDepthPct", "minTurnoverM", "slippagePct"]);
+    expect(real).toMatchObject({ minTurnoverM: 25, slippagePct: 0.05, fillDepthPct: 0.05 });
+  });
+
+  it("решта ботів родини нічого з цього не книжить", () => {
+    for (const id of COUNTER_BOT_IDS) {
+      if (id === "cte") continue;
+      expect(DUAL_DEFAULTS[id]).toMatchObject({ minTurnoverM: 0, slippagePct: 0, fillDepthPct: 0 });
+    }
+  });
+
+  it("усі ключі всіх ботів родини є у схемі налаштувань", () => {
+    for (const id of COUNTER_BOT_IDS) {
+      const values = Object.fromEntries(Object.entries(DUAL_KEYS[id]).map(([f, k]) => [k, DUAL_DEFAULTS[id][f as keyof DualConfig]]));
+      expect(validateSettings(values).errors).toEqual({});
+    }
+  });
+
+  it("сито обігу: монета нижче порога лімітки не отримує, а невідомий обіг сито не проходить", () => {
+    expect(turnoverAllowed({ turnoverM: 10 }, { minTurnoverM: 0 })).toBe(true);
+    expect(turnoverAllowed({ turnoverM: 10 }, { minTurnoverM: 50 })).toBe(false);
+    expect(turnoverAllowed({ turnoverM: 50 }, { minTurnoverM: 50 })).toBe(true);
+    expect(turnoverAllowed({ turnoverM: null }, { minTurnoverM: 50 })).toBe(false);
+    expect(turnoverAllowed({ turnoverM: null }, {})).toBe(true);
+  });
+
+  it("план години пропускає неліквідні монети з причиною turnover, порядок решти не міняється", () => {
+    const features = [
+      feat({ symbol: "AUSDT", price: 96, ema20: 100, score: 5, turnoverM: 10 }),
+      feat({ symbol: "BUSDT", price: 97, ema20: 100, score: 4, turnoverM: 400 }),
+      feat({ symbol: "CUSDT", price: 98, ema20: 100, score: 3, turnoverM: 60 }),
+    ];
+    const plan = planCounterCycle(features, { ...COUNTER_DEFAULTS, minTurnoverM: 50 });
+    expect(plan.chosen).toEqual(["BUSDT", "CUSDT"]);
+    expect(plan.skipped).toEqual([{ symbol: "AUSDT", reason: "turnover" }]);
+    // Без сита береться й перша монета.
+    expect(planCounterCycle(features, COUNTER_DEFAULTS).chosen).toEqual(["AUSDT", "BUSDT", "CUSDT"]);
+  });
+
+  it("лімітка з вимогою проходу не виконується від дотику, а від проходу — виконується", () => {
+    const deep: CounterConfig & { fillDepthPct: number } = { ...COUNTER_DEFAULTS, fillDepthPct: 0.5 };
+    const o = [order({ id: 1, symbol: "AUSDT", side: "long", entry: 98 })];
+    // Ціна зайшла за лімітку на 0.1% — для 0.5% замало.
+    const touch = new Map<string, Candle[]>([["AUSDT", [m15(0, 97.9, 100)]]]);
+    expect(replayCounter({ orders: o, position: null, candles: touch, now: T0 + M15, cfg: deep }).events).toEqual([]);
+    // Та сама свічка без вимоги проходу лімітку наливає.
+    expect(replayCounter({ orders: o, position: null, candles: touch, now: T0 + M15, cfg: COUNTER_DEFAULTS }).events.map((e) => e.type)).toEqual(["fill"]);
+    // Прохід на 1% — більше за вимогу: вхід за ціною лімітки, не за ціною свічки.
+    const through = new Map<string, Candle[]>([["AUSDT", [m15(0, 97, 100)]]]);
+    const r = replayCounter({ orders: o, position: null, candles: through, now: T0 + M15, cfg: deep });
+    expect(r.events.map((e) => e.type)).toEqual(["fill"]);
+    expect(r.position).toMatchObject({ entry: 98 });
+  });
+
+  it("вимога проходу стосується й тейка: дотик його не зараховує", () => {
+    const deep: CounterConfig & { fillDepthPct: number } = { ...COUNTER_DEFAULTS, fillDepthPct: 0.5 };
+    const o = [order({ id: 1, symbol: "AUSDT", side: "long", entry: 98 })];
+    // Вхід на першій свічці, далі ціна сягає тейка 99.96 рівно, але не проходить його на 0.5%.
+    const candles = new Map<string, Candle[]>([["AUSDT", [m15(0, 97, 98.5), m15(1, 99, 100.2), m15(2, 99, 100.3)]]]);
+    const r = replayCounter({ orders: o, position: null, candles, now: T0 + 3 * M15, cfg: deep });
+    expect(r.events.filter((e) => e.type === "close")).toEqual([]);
+    expect(r.position).not.toBeNull();
+    // Без вимоги проходу та сама друга свічка тейк забирає.
+    const plain = replayCounter({ orders: o, position: null, candles, now: T0 + 3 * M15, cfg: COUNTER_DEFAULTS });
+    expect(plain.events.find((e) => e.type === "close")).toMatchObject({ reason: "target" });
+  });
+
+  it("проковзування рахується як комісія — від обсягу позиції, і лише коли воно задане", () => {
+    // Чверть капіталу з плечем 5 — це 1.25 капіталу обсягу; 0.05% від нього це 0.0625% капіталу.
+    expect(counterSlipPct(0.25, 5, 0.05)).toBeCloseTo(0.0625, 10);
+    expect(counterSlipPct(0.25, 5, 0)).toBe(0);
+    expect(counterSlipPct(0.25, 5, undefined)).toBe(0);
   });
 });

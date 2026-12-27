@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "cm5", "cm10", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "evt", "spk"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "cm5", "cm10", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "cte", "evt", "spk"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -166,6 +166,15 @@ export const BOTS: BotInfo[] = [
       "Counter Trend Dual без сита настрою ринку: бере обидва боки будь-коли, лише за положенням ціни відносно EMA20 1h. Це найгірший варіант усієї родини за бектестом (−88% капіталу на рік), і саме тому він увімкнений: шортових ліміток удвічі більше, вони першими займають єдине місце під позицію й витісняють лонги, а живий ринок має показати, чи справді це так.",
   },
   {
+    id: "cte",
+    since: 38,
+    name: "Counter Trend Real",
+    desk: "crypto",
+    mode: "counter",
+    summary:
+      "Той самий Counter Trend — ті самі монети, рівні, тейк, стоп і добір, — але його паперове виконання рахує те, що рахував би реальний рахунок. Монети з обігом менше 25 млн $ за добу лімітки не отримують: на них ціна Bybit ходить осторонь інших бірж, і паперовий результат там нічим не повторити. Ринкові виходи коштують 0.05% проковзування. Лімітка зараховується, лише коли ціна пройшла її на 0.05%, а не торкнулась: на біржі ордер стоїть у черзі, і дотик-з-розворотом частіше не наливається — а це саме найкращі входи. Бот існує, щоб показати на живому ринку, скільки з результату Counter Trend зроблено паперовим виконанням.",
+  },
+  {
     id: "evt",
     since: 24,
     name: "Event Driven",
@@ -296,7 +305,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", cm5: "cm5", cm10: "cm10", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", ctb: "ctb", cts: "cts", csr: "csr", ctd: "ctd", cdr: "cdr", evt: "evt", spk: "spk" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", cm5: "cm5", cm10: "cm10", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", ctb: "ctb", cts: "cts", csr: "csr", ctd: "ctd", cdr: "cdr", cte: "cte", evt: "evt", spk: "spk" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -863,12 +872,41 @@ export interface DualExtras {
    * 0 — як у Counter Trend: за часом виходять лише позиції в плюсі, решту тримає стоп.
    */
   hardHoldHours: number;
+  /**
+   * Сито обігу: монета бере лімітку, лише якщо за добу перед циклом на ній наторгували стільки мільйонів
+   * доларів. 0 — сита немає.
+   *
+   * Навіщо: список бота — топ-50 за капіталізацією, і в його хвості трапляються контракти, чия ціна на Bybit
+   * ходить осторонь інших бірж. Перевірка виконання за свічками Gate.io і MEXC показала саме це: 10 з 25 угод
+   * першого місяця припали на монету, перп якої на Bybit відхилявся на 2–7%. Паперовий результат на такій
+   * монеті реальним ордером не повторити.
+   */
+  minTurnoverM: number;
+  /**
+   * Проковзування на ринкових виконаннях (стоп, вихід за часом, ліквідація), % від ціни. 0 — не рахується.
+   *
+   * Лімітки (вхід, добір, тейк) проковзування не мають: там виконання за своєю ціною або краще.
+   * Бектест це завжди рахував (стартово 0.02%), а паперовий рушій — ні, тож його крива була оптимістичнішою
+   * за бектестову на ту саму величину.
+   */
+  slippagePct: number;
+  /**
+   * Наскільки ціна має пройти ЗА лімітку, щоб та вважалась виконаною, % від ціни лімітки. 0 — досить дотику
+   * з проходом (як у решти ботів).
+   *
+   * Навіщо: у паперовому виконанні лімітка наливається повністю, щойно свічка 15m пройшла її рівень хоч на
+   * тік. На біржі ордер стоїть у черзі, і дотик-з-розворотом частіше не наливається зовсім, тоді як прохід
+   * наскрізь наливається завжди. Для контртренду це зсув саме в бік переможців: вхід на самому екстремумі
+   * відкату — це найкращі угоди, і в реальності частина з них не відбулась би. Те саме з тейком: він теж
+   * лімітка, тож вимога проходу застосовується й до нього.
+   */
+  fillDepthPct: number;
 }
 
 export interface DualConfig extends CounterConfig, DualExtras {}
 
 /** Контртрендові боти: ті самі правила й той самий код, різні боки й сита. */
-export const COUNTER_BOT_IDS = ["ctr", "ctb", "cts", "csr", "ctd", "cdr"] as const;
+export const COUNTER_BOT_IDS = ["ctr", "ctb", "cts", "csr", "ctd", "cdr", "cte"] as const;
 export type CounterBotId = (typeof COUNTER_BOT_IDS)[number];
 export const isCounterBot = (v: unknown): v is CounterBotId => typeof v === "string" && (COUNTER_BOT_IDS as readonly string[]).includes(v);
 
@@ -894,6 +932,9 @@ export const dualKeys = (prefix: string): Record<keyof DualConfig, string> => ({
   regime: `${prefix}_regime`,
   neutral: `${prefix}_neutral`,
   hardHoldHours: `${prefix}_hard_hold_hours`,
+  minTurnoverM: `${prefix}_min_turnover_m`,
+  slippagePct: `${prefix}_slippage_pct`,
+  fillDepthPct: `${prefix}_fill_depth_pct`,
 });
 
 /**
@@ -908,16 +949,20 @@ export const DUAL_KEYS: Record<CounterBotId, Record<keyof DualConfig, string>> =
   csr: dualKeys("csr"),
   ctd: dualKeys("ctd"),
   cdr: dualKeys("cdr"),
+  cte: dualKeys("cte"),
 };
 
 /** Межі числових полів: спільні з Counter Trend плюс жорсткий горизонт. */
 export const DUAL_LIMITS: Record<Exclude<keyof DualConfig, "sides" | "regime" | "neutral">, { min: number; max: number; integer?: boolean }> = {
   ...COUNTER_LIMITS,
   hardHoldHours: { min: 0, max: 168 },
+  minTurnoverM: { min: 0, max: 5000 },
+  slippagePct: { min: 0, max: 1 },
+  fillDepthPct: { min: 0, max: 1 },
 };
 
 /**
- * Стартові значення трьох контртрендових ботів. Відрізняються лише тим, що бектест 2023-11 — 2026-11
+ * Стартові значення решти контртрендових ботів. Відрізняються лише тим, що бектест 2023-11 — 2026-11
  * показав інакшим (докладні числа — у DUAL_BACKTEST):
  *
  *   regime = market — головна зміна. Контртрендовий вхід береться лише в бік настрою ринку: падіння
@@ -938,30 +983,51 @@ export const DUAL_LIMITS: Record<Exclude<keyof DualConfig, "sides" | "regime" | 
  * Жорсткий горизонт (hardHoldHours) перевірено й вимкнено: закриття в мінусі псує підсумок у кожному
  * варіанті (−93…−7% річних), бо ріже саме ті позиції, які система виводить у плюс відкатом.
  */
+const EXEC_OFF = { minTurnoverM: 0, slippagePct: 0, fillDepthPct: 0 } as const;
+
 export const DUAL_DEFAULTS: Record<CounterBotId, DualConfig> = {
   /**
    * Counter Trend лишається без сита: він уже місяць на паперовому форвард-тесті, і міняти правила
    * під ним означало б порізати історію надвоє. Версія із ситом — окремий бот ctb, щоб обидві
    * конфігурації йшли поруч на тому самому живому ринку.
    */
-  ctr: { ...COUNTER_DEFAULTS, regime: "off", neutral: "long", hardHoldHours: 0 },
+  ctr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, regime: "off", neutral: "long", hardHoldHours: 0 },
   /**
    * Counter Trend Bull: Counter Trend плюс сито режиму, більше нічого. На тій самій геометрії воно
    * міняє −25.4% капіталу на рік на +13.4% і єдине з усього перебраного тримає знак на обох половинах
    * вибірки (навчання +12.5%, тест +15.5%). neutral = long для одностороннього бота те саме, що both:
    * шорти однаково відсікає sides.
    */
-  ctb: { ...COUNTER_DEFAULTS, regime: "market", neutral: "long", hardHoldHours: 0 },
-  cts: { ...COUNTER_DEFAULTS, sides: "short", regime: "market", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
-  ctd: { ...COUNTER_DEFAULTS, sides: "both", regime: "market", neutral: "long", hardHoldHours: 0 },
+  ctb: { ...COUNTER_DEFAULTS, ...EXEC_OFF, regime: "market", neutral: "long", hardHoldHours: 0 },
+  cts: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "short", regime: "market", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
+  ctd: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "both", regime: "market", neutral: "long", hardHoldHours: 0 },
   /**
    * Два «сирих» боти — ті самі cts і ctd з вимкненим ситом, на прохання користувача: без них ціну сита
    * на живому ринку нема з чим порівняти, бо бектест бачив лише один цикл ринку. Усі інші значення
    * збігаються з материнськими до останнього, інакше порівняння нічого не означає. Пара для ctb — це ctr,
    * який і так іде без сита, тож третього «сирого» бота немає: він був би точною копією ctr.
    */
-  csr: { ...COUNTER_DEFAULTS, sides: "short", regime: "off", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
-  cdr: { ...COUNTER_DEFAULTS, sides: "both", regime: "off", neutral: "long", hardHoldHours: 0 },
+  csr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "short", regime: "off", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
+  cdr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "both", regime: "off", neutral: "long", hardHoldHours: 0 },
+  /**
+   * Counter Trend Real: той самий Counter Trend, але його паперове виконання рахує те, що рахував би
+   * реальний рахунок. Три відмінності, і жодна з них не міняє правил входу:
+   *
+   *   minTurnoverM — монета з обігом менше 25 млн $ за добу лімітки не отримує. Це єдина зміна, яка
+   *     міняє набір угод, і зроблена вона не за бектестом (у його списку з 20 монет неліквідних немає),
+   *     а за перевіркою живого місяця: 10 з 25 угод припали на монету, перп якої на Bybit ходив
+   *     на 2–7% осторонь інших бірж. Сам поріг — питання ліквідності, а не підбір: на бектесті 0, 10
+   *     і 25 млн дають одне й те саме (−56, −55 і −49% річних), а 50 і вище помітно гірше, тож узято
+   *     найменш інвазивне значення, яке все одно зрізає хвіст списку (у топ-50 це монети на 4–20 млн $
+   *     за добу — саме той рівень, де ціна перпа може жити окремо від решти ринку).
+   *   slippagePct — ринкові виходи (стоп, вихід за часом, ліквідація) коштують 0.05% ціни. Бектест це
+   *     рахував завжди, рушій не рахував нічого, тож жива крива була кращою за бектестову «безкоштовно».
+   *   fillDepthPct — лімітка зараховується, лише коли ціна пройшла її на 0.05%. Це найважливіше:
+   *     дотик-з-розворотом у реальності часто не наливається, а саме такі входи дають найкращі угоди.
+   *
+   * Решта збігається з ctr до останнього значення, інакше порівняння двох кривих нічого не означає.
+   */
+  cte: { ...COUNTER_DEFAULTS, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 25, slippagePct: 0.05, fillDepthPct: 0.05 },
 };
 
 /** Налаштування контртрендового бота з таблиці settings; непридатне значення замінюється стартовим. */
@@ -985,12 +1051,12 @@ export function dualConfig(id: CounterBotId, values: Record<string, unknown>): D
   return out;
 }
 
-/** Налаштування будь-якого з трьох контртрендових ботів: схема в них спільна. */
+/** Налаштування будь-якого контртрендового бота: схема в них спільна. */
 export const counterCfg = (id: CounterBotId, values: Record<string, unknown>): DualConfig => dualConfig(id, values);
 
 /**
  * Ключ вікна профілю обсягу: ознаки з однаковим вікном і числом смуг однакові, тож крок bot:data рахує їх
- * один раз на ключ, а боти беруть свої. Стартово всі троє мають 240h/50, тож набір ознак один.
+ * один раз на ключ, а боти беруть свої. Стартово в усіх 240h/50, тож набір ознак один.
  */
 export const counterWindowKey = (cfg: Pick<CounterConfig, "profileHours" | "bins">) => `${cfg.profileHours}:${cfg.bins}`;
 
