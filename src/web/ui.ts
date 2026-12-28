@@ -53,6 +53,7 @@ export const STRATEGY: Record<BotMode | "ai", { text: string; color: string }> =
   channel: { text: "Тренд каналу", color: c.up },
   trend: { text: "Тренд кошика", color: c.up },
   breakout: { text: "Пробій", color: c.orange },
+  retest: { text: "Пробій і відкат", color: c.orange },
   fade: { text: "Контртренд", color: c.violet },
   counter: { text: "Контртренд ×5", color: c.violet },
   profile: { text: "Рівні обсягу", color: c.yellow },

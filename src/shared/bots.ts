@@ -5,7 +5,7 @@ import type { Desk } from "./desk";
  * Поки це паперова торгівля на публічних даних Bybit: ордери не йдуть на біржу, виконання рахує код за свічками.
  */
 
-export const BOT_IDS = ["hvt", "hvb", "c2010", "cm5", "cm10", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "cte", "evt", "spk"] as const;
+export const BOT_IDS = ["hvt", "hvb", "c2010", "cm5", "cm10", "carry", "trend", "vp", "ctr", "ctb", "cts", "csr", "ctd", "cdr", "cte", "evt", "spk", "rts"] as const;
 export type BotId = (typeof BOT_IDS)[number];
 export const isBotId = (v: unknown): v is BotId => typeof v === "string" && (BOT_IDS as readonly string[]).includes(v);
 
@@ -25,9 +25,11 @@ export const isTubeBot = (v: unknown): v is TubeBotId => typeof v === "string" &
  * counter — лімітки проти тренду на рівнях обсягу, одна позиція з плечем, добір на просадці
  *   (Counter Trend — лише лонги, Counter Trend Short — лише шорти, Counter Trend Dual — обидва боки);
  * event — подія з надійного джерела плюс цінове підтвердження плюс згода моделі (Event Driven);
- * spike — стрибок обсягу на свічці 5m по широкому списку монет, без новини й без моделі (Volume Spike).
+ * spike — стрибок обсягу на свічці 5m по широкому списку монет, без новини й без моделі (Volume Spike);
+ * retest — пробій попереднього максимуму на 15m, лімітка на відкаті під ним і тейк на самому максимумі
+ *   (Breakout Retest).
  */
-export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile" | "counter" | "event" | "spike";
+export type BotMode = "fade" | "breakout" | "channel" | "carry" | "trend" | "profile" | "counter" | "event" | "spike" | "retest";
 
 export interface BotInfo {
   id: BotId;
@@ -192,6 +194,15 @@ export const BOTS: BotInfo[] = [
     summary:
       "Та сама геометрія, що в бота подій, але без новини: бот щопівгодини перебирає весь свій список монет і шукає свічку 5m, де обсяг у 20 разів вище звичайного, а рух виразний, але ще не відпрацьований. Такий стрибок і є подією — хтось уже знає новину й торгує. Частота набирається шириною списку, а не слабшими порогами: саме ці пороги й перевіряв бектест. Вхід за ринком у бік стрибка, стоп від ATR 1h, тейк у R, без моделі.",
   },
+  {
+    id: "rts",
+    since: 42,
+    name: "Breakout Retest",
+    desk: "crypto",
+    mode: "retest",
+    summary:
+      "Щопівгодини бере 20 найгарячіших монет Bybit — не за капіталізацією, а за обігом за добу — і шукає на 15m свічку, що закрилась вище максимуму попередніх годин. Під цим новим максимумом ставиться лімітка: бот не женеться за пробоєм, а чекає відкату. Тейк — на самому максимумі, тобто рівно та відстань, яку ціна щойно пройшла вгору. Одночасно тільки одна монета.",
+  },
 ];
 
 /**
@@ -305,7 +316,7 @@ export const BOT_DEFAULTS: Record<TubeBotId, TubeConfig> = {
 export const TUBE_DEFAULTS = BOT_DEFAULTS.hvt;
 
 /** Префікс налаштувань бота: tube_* для High Value Tube, brk_* для High Value Breakout. */
-export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", cm5: "cm5", cm10: "cm10", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", ctb: "ctb", cts: "cts", csr: "csr", ctd: "ctd", cdr: "cdr", cte: "cte", evt: "evt", spk: "spk" };
+export const BOT_PREFIX: Record<BotId, string> = { hvt: "tube", hvb: "brk", c2010: "chn", cm5: "cm5", cm10: "cm10", carry: "cry", trend: "trb", vp: "vp", ctr: "ctr", ctb: "ctb", cts: "cts", csr: "csr", ctd: "ctd", cdr: "cdr", cte: "cte", evt: "evt", spk: "spk", rts: "rts" };
 
 const FIELD_KEY: Record<keyof TubeConfig, string> = {
   topN: "top_n",
@@ -1395,6 +1406,149 @@ export function spikeConfig(values: Record<string, unknown>): SpikeConfig {
   return out;
 }
 
+// ── Breakout Retest ─────────────────────────────────────────────────────────
+
+/** Які боки бере бот родини. Той самий перелік, що в бота подій. */
+export type RetestSides = "both" | "long" | "short";
+
+/**
+ * Breakout Retest: пробій попереднього максимуму на 15m, лімітка на відкаті під ним, тейк на самому максимумі.
+ *
+ * Правила задав користувач: «кожні пів години шукати топ-20 монет з найбільшими обсягами, найбільш
+ * розігрітих, і шукати пробій попереднього максимуму на 15-хвилинці; ставити лімітку на лонг трішки
+ * нижче, щоб узяти на відкаті, тейк на рівні попереднього максимуму; якщо за 2 години тейк не
+ * спрацював, а PnL у плюсі — закривати за часом; одночасно тільки одна монета».
+ *
+ * Що з цього рахує код:
+ *   `prevHigh` — максимум `lookback` свічок 15m ДО свічки пробою (рівень, який пробили);
+ *   `peak`     — максимум від свічки пробою до зараз (новий максимум; саме на ньому тейк);
+ *   `range`    — висота пробою, peak − prevHigh: рівно та відстань, яку ціна щойно пройшла вгору;
+ *   вхід       — лімітка на `entryPullback` цієї висоти нижче максимуму (0.5 — половина відкату);
+ *   тейк       — `peak` (мінус `targetGap` висоти, якщо лімітку треба налити трішки раніше за рівень);
+ *   стоп       — `stopAtr` ATR(14) 15m за входом, не ближче `minStopPct`.
+ *
+ * Стоп у правилах користувача не згаданий, але тут він є: без нього позиція не має ні визначеного
+ * ризику, ні R, у якому порахований кожен бектест проєкту, а правило «стоп-лоси не прибирати»
+ * перевірене на боті «труби». Що справді зроблено за словами користувача — вихід за часом: через
+ * `maxHoldHours` бот закриває позицію, ЛИШЕ якщо вона в плюсі; у мінусі вона лишається до стопа
+ * (або до `hardHoldHours`, якщо його ввімкнути).
+ */
+export interface RetestConfig {
+  /** Скільки монет у списку: топ за обігом за добу (тікери Bybit), а не за капіталізацією. */
+  topN: number;
+  /** Скільки монет перебирає один крок циклу: кожен крок має власні ліміти запитів і процесора. */
+  chunk: number;
+  /** Скільки позицій і ліміток бот тримає разом. За правилами користувача — одна. */
+  maxPositions: number;
+  /** Скільки свічок 15m перед пробоєм дають «попередній максимум» (20 свічок — 5 годин). */
+  lookback: number;
+  /** Закриття свічки пробою має бути вище максимуму хоча б на стільки %. */
+  minBreakPct: number;
+  /** Пробій не старший за стільки свічок 15m: пізній відкат — це вже не та сама подія. */
+  maxAgeBars: number;
+  /** Висота пробою (peak − prevHigh) не менша за стільки ATR(14) 15m: з крихітної немає чого брати. */
+  minRangeAtr: number;
+  /** Лімітка нижче максимуму на цю частку висоти пробою: 0.5 — половина відкату, 1 — рівень, який пробили. */
+  entryPullback: number;
+  /** Тейк нижче максимуму на цю частку висоти пробою; 0 — рівно на максимумі. */
+  targetGap: number;
+  /** Стоп за входом, ATR(14) 15m. */
+  stopAtr: number;
+  /** Стоп не ближче, % від входу: на ближчому комісії з'їдають надто велику частку R. */
+  minStopPct: number;
+  /** Невиконана лімітка живе стільки хвилин; наступний цикл ставить нову за свіжими рівнями. */
+  orderTtlMin: number;
+  /** Через стільки годин позиція В ПЛЮСІ закривається за ринком. */
+  maxHoldHours: number;
+  /** Через стільки годин закривається й позиція в мінусі; 0 — тільки за стопом. */
+  hardHoldHours: number;
+  /** Пауза для тієї самої монети після взятої угоди, год. */
+  cooldownHours: number;
+  /** Обіг монети за добу не менше, млн $; 0 — без порога (список і так за обігом). */
+  minTurnoverM: number;
+  /** Які боки бот бере: за правилами користувача — лише лонг (пробій максимуму). */
+  sides: RetestSides;
+}
+
+/**
+ * Стартові значення. Геометрія — за правилами користувача, числа — з бектесту
+ * (`npm run backtest:retest`, 2023-11 — 2026-11; повні числа в RETEST_BACKTEST).
+ */
+export const RETEST_DEFAULTS: RetestConfig = {
+  topN: 20,
+  chunk: 10,
+  maxPositions: 1,
+  lookback: 20,
+  minBreakPct: 0.1,
+  maxAgeBars: 4,
+  minRangeAtr: 0.5,
+  entryPullback: 0.5,
+  targetGap: 0,
+  stopAtr: 1.5,
+  minStopPct: 0.5,
+  orderTtlMin: 30,
+  maxHoldHours: 2,
+  hardHoldHours: 0,
+  cooldownHours: 4,
+  minTurnoverM: 0,
+  sides: "long",
+};
+
+type RetestNumeric = Exclude<keyof RetestConfig, "sides">;
+
+export const RETEST_LIMITS: Record<RetestNumeric, { min: number; max: number; integer?: boolean }> = {
+  topN: { min: 5, max: 50, integer: true },
+  chunk: { min: 1, max: 25, integer: true },
+  maxPositions: { min: 1, max: 10, integer: true },
+  lookback: { min: 4, max: 200, integer: true },
+  minBreakPct: { min: 0, max: 5 },
+  maxAgeBars: { min: 1, max: 24, integer: true },
+  minRangeAtr: { min: 0, max: 10 },
+  entryPullback: { min: 0.05, max: 1.5 },
+  targetGap: { min: 0, max: 0.5 },
+  stopAtr: { min: 0.25, max: 8 },
+  minStopPct: { min: 0, max: 5 },
+  orderTtlMin: { min: 15, max: 1440, integer: true },
+  maxHoldHours: { min: 0.5, max: 72 },
+  hardHoldHours: { min: 0, max: 168 },
+  cooldownHours: { min: 0, max: 168 },
+  minTurnoverM: { min: 0, max: 100_000 },
+};
+
+export const RETEST_KEYS: Record<keyof RetestConfig, string> = {
+  topN: "rts_top_n",
+  chunk: "rts_chunk",
+  maxPositions: "rts_max_positions",
+  lookback: "rts_lookback",
+  minBreakPct: "rts_min_break_pct",
+  maxAgeBars: "rts_max_age_bars",
+  minRangeAtr: "rts_min_range_atr",
+  entryPullback: "rts_entry_pullback",
+  targetGap: "rts_target_gap",
+  stopAtr: "rts_stop_atr",
+  minStopPct: "rts_min_stop_pct",
+  orderTtlMin: "rts_order_ttl_min",
+  maxHoldHours: "rts_max_hold_hours",
+  hardHoldHours: "rts_hard_hold_hours",
+  cooldownHours: "rts_cooldown_hours",
+  minTurnoverM: "rts_min_turnover_m",
+  sides: "rts_sides",
+};
+
+export const RETEST_SIDES = ["both", "long", "short"] as const;
+
+/** Налаштування Breakout Retest з таблиці settings; непридатне значення замінюється стартовим. */
+export function retestConfig(values: Record<string, unknown>): RetestConfig {
+  const out = { ...RETEST_DEFAULTS };
+  for (const [field, l] of Object.entries(RETEST_LIMITS) as [RetestNumeric, (typeof RETEST_LIMITS)[RetestNumeric]][]) {
+    const v = values[RETEST_KEYS[field]];
+    if (typeof v === "number" && Number.isFinite(v) && v >= l.min && v <= l.max && (!l.integer || Number.isInteger(v))) out[field] = v;
+  }
+  const sides = values[RETEST_KEYS.sides];
+  if (typeof sides === "string" && (RETEST_SIDES as readonly string[]).includes(sides)) out.sides = sides as RetestSides;
+  return out;
+}
+
 // ── Порядок ботів у списку ──────────────────────────────────────────────────
 
 /**
@@ -1436,7 +1590,7 @@ export type BotSort = (typeof BOT_SORTS)[number];
 export const isBotSort = (v: unknown): v is BotSort => typeof v === "string" && (BOT_SORTS as readonly string[]).includes(v);
 
 /** Порядок типів стратегій у сортуванні «за типом»: споріднені боти стоять поруч. */
-export const MODE_ORDER: (BotMode | "ai")[] = ["ai", "channel", "trend", "breakout", "fade", "counter", "profile", "event", "spike", "carry"];
+export const MODE_ORDER: (BotMode | "ai")[] = ["ai", "channel", "trend", "breakout", "retest", "fade", "counter", "profile", "event", "spike", "carry"];
 
 /**
  * Порядок списку. У всіх варіантах вимкнені боти внизу: вони нічого не ставлять, і тримати їх

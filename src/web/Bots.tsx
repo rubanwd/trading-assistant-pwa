@@ -11,6 +11,7 @@ import { EventView } from "./EventBot";
 import { SpikeView } from "./SpikeBot";
 import { ChannelView } from "./ChannelBot";
 import { ProfileView } from "./ProfileBot";
+import { RetestView } from "./RetestBot";
 import { TrendView } from "./TrendBot";
 import { fmtPrice, useLivePrice } from "./live";
 import { type PickGroup } from "./Pick";
@@ -703,6 +704,7 @@ export function Bots({
   }
   // Список беремо з BOT_IDS: свій перелік тут уже забували оновити, і сторінка нового бота не відкривалась.
   const bot = BOT_IDS.find((x) => x === openId);
+  if (bot === "rts") return <RetestView key={bot} onBack={() => onOpen(null)} />;
   if (isChannelBot(bot)) return <ChannelView key={bot} id={bot} onBack={() => onOpen(null)} />;
   if (bot === "carry") return <CarryView key={bot} onBack={() => onOpen(null)} />;
   if (bot === "trend") return <TrendView key={bot} onBack={() => onOpen(null)} />;

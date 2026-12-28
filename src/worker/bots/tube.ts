@@ -239,6 +239,14 @@ export interface TubeTrade {
   maxHoldMs: number;
   /** fade — лімітка (виконується, коли ціна її пройшла); breakout — стоп-ордер (спрацьовує, коли ціна торкнулась). */
   mode?: BotMode;
+  /**
+   * Вихід за часом ЛИШЕ в плюсі (правило користувача в боті Breakout Retest): після maxHold позиція
+   * закривається на першому закритті 15m у плюсі, а в мінусі лишається — до стопа або до hardHoldMs.
+   * Без цього поля поводження старе: за часом закривається будь-яка позиція.
+   */
+  profitOnlyTimeout?: boolean;
+  /** Жорсткий вихід, мс від входу: закриває позицію й у мінусі. 0 або відсутнє — лишається до стопа. */
+  hardHoldMs?: number;
 }
 
 /** pending — лімітка чекає; cancelled — не виконалась і знята; open — позиція; target, stop, timeout — закрита. */
@@ -259,6 +267,10 @@ export interface TubeOutcome {
  * торкнулась ціни входу (виконання за нею; проковзування бектест додає окремо). У свічці входу перевіряється лише стоп:
  * порядок цін усередині свічки невідомий, тож тейк у ній не зараховуємо. Далі стоп має перевагу над тейком.
  * Позиція, що прожила maxHold, закривається за останнім закриттям перед терміном.
+ *
+ * `profitOnlyTimeout` міняє саме це останнє правило: позиція закривається за часом, лише якщо вона в
+ * плюсі (перше закриття 15m після терміну з прибутком), а в мінусі лишається — до стопа або до
+ * `hardHoldMs`. Так задав правила користувач для бота Breakout Retest; решта ботів це поле не передає.
  */
 export function resolveTube(t: TubeTrade, m15: Candle[], now: number): TubeOutcome {
   const long = t.side === "long";
@@ -275,6 +287,8 @@ export function resolveTube(t: TubeTrade, m15: Candle[], now: number): TubeOutco
   let filledAt: number | null = null;
   let lastClose: number | null = null;
   let lastAt: number | null = null;
+  const profitOnly = t.profitOnlyTimeout === true;
+  const hardDeadline = (from: number) => (t.hardHoldMs && t.hardHoldMs > 0 ? from + t.hardHoldMs : Infinity);
   for (const c of m15) {
     if (filledAt === null) {
       if (c.openTime < t.placedAt) continue;
@@ -287,9 +301,13 @@ export function resolveTube(t: TubeTrade, m15: Candle[], now: number): TubeOutco
       lastAt = c.closeTime;
       continue;
     }
-    if (c.openTime >= filledAt + t.maxHoldMs) break;
+    // Межа перегляду: звичайна позиція зупиняється на maxHold, позиція з виходом «лише в плюсі» —
+    // на жорсткому терміні (а без нього йде до стопа чи тейка).
+    if (c.openTime >= (profitOnly ? hardDeadline(filledAt) : filledAt + t.maxHoldMs)) break;
     if (long ? c.low <= t.stop : c.high >= t.stop) return done("stop", t.stop, c.closeTime, filledAt);
     if (long ? c.high > t.target : c.low < t.target) return done("target", t.target, c.closeTime, filledAt);
+    // Вихід за часом у плюсі: перше закриття 15m після терміну, на якому позиція в прибутку.
+    if (profitOnly && c.closeTime >= filledAt + t.maxHoldMs && (c.close - t.entry) * dir > 0) return done("timeout", c.close, c.closeTime, filledAt);
     lastClose = c.close;
     lastAt = c.closeTime;
   }
@@ -298,9 +316,12 @@ export function resolveTube(t: TubeTrade, m15: Candle[], now: number): TubeOutco
       ? { status: "cancelled", filledAt: null, resolvedAt: t.expiresAt, exitPrice: null, resultR: null }
       : { status: "pending", filledAt: null, resolvedAt: null, exitPrice: null, resultR: null };
   }
-  const deadline = filledAt + t.maxHoldMs;
-  // За часом закриваємо, лише коли свічки дійшли до терміну: інакше позиція ще відкрита.
-  if (now >= deadline && lastAt !== null && lastAt >= deadline - M15) return done("timeout", lastClose!, lastAt, filledAt);
+  const endMs = profitOnly ? (t.hardHoldMs && t.hardHoldMs > 0 ? t.hardHoldMs : null) : t.maxHoldMs;
+  if (endMs !== null) {
+    const deadline = filledAt + endMs;
+    // За часом закриваємо, лише коли свічки дійшли до терміну: інакше позиція ще відкрита.
+    if (now >= deadline && lastAt !== null && lastAt >= deadline - M15) return done("timeout", lastClose!, lastAt, filledAt);
+  }
   return { status: "open", filledAt, resolvedAt: null, exitPrice: null, resultR: null };
 }
 

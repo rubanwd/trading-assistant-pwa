@@ -55,6 +55,8 @@ import {
   isBotId,
   PROFILE_KEYS,
   profileConfig,
+  RETEST_KEYS,
+  retestConfig,
   SPIKE_KEYS,
   spikeConfig,
   TREND_KEYS,
@@ -1269,8 +1271,9 @@ app.get("/api/bots/:id", async (c) => {
   const since = days === null ? "" : new Date(Date.now() - days * 86_400_000).toISOString();
   const channel = isChannelBot(id);
   const profile = id === "vp";
+  const retest = id === "rts";
   const keys = [
-    ...Object.values(isChannelBot(id) ? channelKeys(id) : profile ? PROFILE_KEYS : botKeys(id as TubeBotId)),
+    ...Object.values(isChannelBot(id) ? channelKeys(id) : profile ? PROFILE_KEYS : retest ? RETEST_KEYS : botKeys(id as TubeBotId)),
     botEnabledKey(id),
     "risk_per_trade_pct",
     "deposit_usd",
@@ -1288,7 +1291,7 @@ app.get("/api/bots/:id", async (c) => {
   return c.json({
     bot: BOTS.find((b) => b.id === id),
     enabled: values[botEnabledKey(id)] !== "off",
-    config: isChannelBot(id) ? channelCfg(id, values) : profile ? profileConfig(values) : tubeConfig(values, id as TubeBotId),
+    config: isChannelBot(id) ? channelCfg(id, values) : profile ? profileConfig(values) : retest ? retestConfig(values) : tubeConfig(values, id as TubeBotId),
     riskPct: typeof values.risk_per_trade_pct === "number" ? values.risk_per_trade_pct : 0.5,
     depositUsd: typeof values.deposit_usd === "number" ? values.deposit_usd : null,
     from: since || null,

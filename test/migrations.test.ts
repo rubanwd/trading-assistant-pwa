@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { LIVE_BOT_IDS, LIVE_ENABLED_KEY, liveDefaults, liveKeys } from "../src/shared/live";
 
@@ -7,11 +7,18 @@ import { LIVE_BOT_IDS, LIVE_ENABLED_KEY, liveDefaults, liveKeys } from "../src/s
  * решта тестів перевіряється тим самим tsconfig, що й воркер, де `node:fs` немає.
  */
 
-/** Стартові значення реальної торгівлі так, як їх наливає міграція 0040: `('ключ', 'JSON')`. */
+/**
+ * Стартові значення реальної торгівлі так, як їх наливають міграції: `('ключ', 'JSON')`.
+ * Читаються ВСІ міграції, а не лише 0040: кожен новий бот, який уміє торгувати реально, доливає
+ * свої вісім ключів своєю міграцією, і схема вимагає їх так само, як і ключі перших ботів.
+ */
 function liveMigrationDefaults(): Record<string, unknown> {
-  const sql = readFileSync(new URL("../migrations/0040_live_trading.sql", import.meta.url), "utf8");
+  const dir = new URL("../migrations/", import.meta.url);
   const out: Record<string, unknown> = {};
-  for (const [, key, value] of sql.matchAll(/\('(live_[a-z0-9_]+)', '(.+?)'\)/g)) out[key!] = JSON.parse(value!);
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".sql")).sort()) {
+    const sql = readFileSync(new URL(file, dir), "utf8");
+    for (const [, key, value] of sql.matchAll(/\('(live_[a-z0-9_]+)', '(.+?)'\)/g)) out[key!] = JSON.parse(value!);
+  }
   return out;
 }
 
