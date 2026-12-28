@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, CarryConfig } from "../shared/bots";
 import { CARRY_BACKTEST, type CarryBacktest } from "../shared/tubeBacktest";
-import { LiveSwitch, PERIODS, type Period } from "./botParts";
+import { Fold, LiveSwitch, PERIODS, type Period } from "./botParts";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
 import { Meter, Pill, Segmented, Skeleton, Stat } from "./viz";
 
@@ -65,12 +65,13 @@ function Header({ d }: { d: Page }) {
           {d.enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={dim}>{d.bot.summary}</p>
-      <p style={{ ...p, fontSize: 13 }}>
-        Позиція — {Math.round(100 / cfg.maxPositions)}% капіталу бота: купівля на споті й шорт контракту на той самий обсяг, тож зміна ціни гаситься. Коли фандинг
-        додатний, лонги платять шортам — це дохід бота. Раз на добу після 00:00 UTC бот рахує середній фандинг за {cfg.lookbackDays} {cfg.lookbackDays === 1 ? "добу" : "доби"} у %
-        річних: від {cfg.entryApr}% входить (найвищий першим), нижче {cfg.exitApr}% виходить. Комісії taker на обох ногах при вході й виході: спот 0.1%, контракт {d.takerPct}%.
-      </p>
+      <Fold brief={d.bot.summary}>
+        <p style={{ ...p, fontSize: 13 }}>
+          Позиція — {Math.round(100 / cfg.maxPositions)}% капіталу бота: купівля на споті й шорт контракту на той самий обсяг, тож зміна ціни гаситься. Коли фандинг
+          додатний, лонги платять шортам — це дохід бота. Раз на добу після 00:00 UTC бот рахує середній фандинг за {cfg.lookbackDays} {cfg.lookbackDays === 1 ? "добу" : "доби"} у %
+          річних: від {cfg.entryApr}% входить (найвищий першим), нижче {cfg.exitApr}% виходить. Комісії taker на обох ногах при вході й виході: спот 0.1%, контракт {d.takerPct}%.
+        </p>
+      </Fold>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Остання доба: {day(d.last.at)}, {time(d.last.at)}

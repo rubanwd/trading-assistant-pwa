@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { AI_BACKTEST, aiBotInfo, type AiBotId } from "../shared/aiBots";
+import { Fold } from "./botParts";
 import { PickCard, type PickResponse } from "./Pick";
 import { PickHistory } from "./PickHistory";
 import { api, c, card, dim, h2, label, p, secondary, signed, tone, useDesk } from "./ui";
@@ -41,8 +42,9 @@ export function AiBotView({ id, onBack }: { id: Exclude<AiBotId, "ai">; onBack: 
             {data?.enabled === false ? "вимкнено" : "працює"}
           </Pill>
         </div>
-        <p style={{ ...dim, fontSize: 13 }}>{info.summary}</p>
-        <p style={{ ...p, fontSize: 13 }}>{info.edge}</p>
+        <Fold brief={info.summary}>
+          <p style={{ ...p, fontSize: 13 }}>{info.edge}</p>
+        </Fold>
         {cfg && (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
             <Stat label="Фільтр імпульсу" value={cfg.minRsi1h ? `RSI 1h ≥ ${cfg.minRsi1h}` : "вимкнено"} sub="у бік угоди" />

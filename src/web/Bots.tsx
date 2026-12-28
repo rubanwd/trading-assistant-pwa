@@ -4,7 +4,7 @@ import { AI_EXTRA_IDS, aiBotInfo, isAiBot, isAiExtra, type AiBotId } from "../sh
 import { AiBotView } from "./AiBot";
 import { EXCHANGE_NAME, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
 import { positionSize } from "../shared/risk";
-import { Backtest, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, Fold, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { CarryView } from "./CarryBot";
 import { CounterView } from "./CounterBot";
 import { EventView } from "./EventBot";
@@ -772,7 +772,14 @@ function Header({ d }: { d: BotPage }) {
           {d.enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{d.bot.summary}</p>
+      <Fold brief={d.bot.summary}>
+        <p style={{ ...dim, fontSize: 12 }}>
+          Щогодини {cfg.pickN} з {cfg.topN} монет · {WORD[d.bot.mode].one} на {cfg.entryAtr} ATR 1h від ціни (ближчий ÷{cfg.biasRatio}) · стоп {cfg.stopAtr} ATR · тейк {cfg.targetR}R · до{" "}
+          {cfg.maxHoldHours} год · до {cfg.maxPositions} позицій · ризик {d.riskPct}% на угоду
+          {cfg.trendOnly ? " · лише в бік руху" : ""}
+          {cfg.skipNeutral ? " · без ринку без напрямку" : ""}
+        </p>
+      </Fold>
       {last ? (
         <>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -790,12 +797,6 @@ function Header({ d }: { d: BotPage }) {
       ) : (
         <p style={dim}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</p>
       )}
-      <p style={{ ...dim, fontSize: 12 }}>
-        Щогодини {cfg.pickN} з {cfg.topN} монет · {WORD[d.bot.mode].one} на {cfg.entryAtr} ATR 1h від ціни (ближчий ÷{cfg.biasRatio}) · стоп {cfg.stopAtr} ATR · тейк {cfg.targetR}R · до{" "}
-        {cfg.maxHoldHours} год · до {cfg.maxPositions} позицій · ризик {d.riskPct}% на угоду
-        {cfg.trendOnly ? " · лише в бік руху" : ""}
-        {cfg.skipNeutral ? " · без ринку без напрямку" : ""}
-      </p>
     </section>
   );
 }

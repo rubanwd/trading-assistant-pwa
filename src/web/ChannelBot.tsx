@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotId, BotInfo, ChannelConfig, CounterBotId } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, Fold, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -100,21 +100,22 @@ function Header({ d }: { d: Page }) {
           {d.enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{d.bot.summary}</p>
+      <Fold brief={d.bot.summary}>
+        <p style={{ ...dim, fontSize: 12 }}>
+          {list.length === 1 ? list[0] : `${list.length} монет: ${list.join(", ")}`} · свічки 1d UTC · вхід: закриття доби за каналом {cfg.entryDays} діб · стоп: канал {cfg.exitDays} діб, лише в бік
+          зменшення ризику · без тейка · {cfg.maxUnits === 1 ? "одна позиція на монету" : `до ${cfg.maxUnits} позицій на монету`}, разом до {cfg.maxPositions} · вікно входу {cfg.entryWindowHours} год ·
+          ризик {d.riskPct}% на угоду
+        </p>
+        {cfg.maxUnits > 1 && (
+          <p style={{ ...dim, fontSize: 11 }}>
+            Пірамідинг: кожен наступний пробій того самого тренду додає позицію зі своїм входом, стопом і своїм R. Стопи стоять близько один до одного, тож спрацьовують разом — ризик
+            множиться на кількість позицій (до {(cfg.maxPositions * d.riskPct).toFixed(1)}% депозиту одночасно).
+          </p>
+        )}
+      </Fold>
       {d.last?.detail.note && <p style={{ ...dim, fontSize: 12, color: c.orange }}>{d.last.detail.note}</p>}
       {!d.last && <p style={dim}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</p>}
       {stale && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Остання година бота понад 2 години тому: цикл, схоже, не запускався.</p>}
-      <p style={{ ...dim, fontSize: 12 }}>
-        {list.length === 1 ? list[0] : `${list.length} монет: ${list.join(", ")}`} · свічки 1d UTC · вхід: закриття доби за каналом {cfg.entryDays} діб · стоп: канал {cfg.exitDays} діб, лише в бік
-        зменшення ризику · без тейка · {cfg.maxUnits === 1 ? "одна позиція на монету" : `до ${cfg.maxUnits} позицій на монету`}, разом до {cfg.maxPositions} · вікно входу {cfg.entryWindowHours} год ·
-        ризик {d.riskPct}% на угоду
-      </p>
-      {cfg.maxUnits > 1 && (
-        <p style={{ ...dim, fontSize: 11 }}>
-          Пірамідинг: кожен наступний пробій того самого тренду додає позицію зі своїм входом, стопом і своїм R. Стопи стоять близько один до одного, тож спрацьовують разом — ризик
-          множиться на кількість позицій (до {(cfg.maxPositions * d.riskPct).toFixed(1)}% депозиту одночасно).
-        </p>
-      )}
     </section>
   );
 }

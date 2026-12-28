@@ -199,12 +199,7 @@ export function App() {
           {/* «Статистика» — графіки по кожному боту: і паперові, і ті, що торгують реально.
               Облік ідей скану звідси прибрано: він про одного бота з двадцяти й живе на його сторінці. */}
           {tab === "stats" && (
-            <BotStats
-              onOpenBot={(id) => {
-                setTab("bots");
-                openBot(id);
-              }}
-            />
+            <BotStats />
           )}
           {tab === "picks" && <PickHistory onBack={closePicks} />}
         </DeskContext.Provider>

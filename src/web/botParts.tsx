@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import type { BotId, BotMode, CounterBotId } from "../shared/bots";
 import { BOT_BACKTESTS } from "../shared/tubeBacktest";
 import { EXCHANGE_NAME, LIVE_BOT_BLOCKED, LIVE_STATUSES, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
@@ -56,6 +56,32 @@ export const OUTCOME: Record<Outcome, { text: string; icon: string; color: strin
   pending: { text: "чекає", icon: "◷", color: c.blue },
   cancelled: { text: "знята", icon: "–", color: c.faint },
 };
+
+/**
+ * Опис стратегії на сторінці бота: згорнутий за замовчуванням.
+ *
+ * Правила бота — це кілька абзаців, які читають один раз, а далі вони лише відсувають униз те, заради чого сторінку відкривають: позиції,
+ * ордери й результат. Тож згорнутим лишається короткий опис (перші рядки), а повний текст із числами налаштувань розгортається дотиком.
+ */
+export function Fold({ brief, children }: { brief: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  const clamp = { display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical" as const, overflow: "hidden" };
+  return (
+    <>
+      <p style={{ ...dim, fontSize: 13, margin: 0, ...(open ? {} : clamp) }}>{brief}</p>
+      {open && <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>{children}</div>}
+      <button
+        type="button"
+        className="press"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        style={{ alignSelf: "flex-start", border: 0, background: "transparent", color: c.blue, padding: "6px 0", minHeight: 32, font: "600 13px Inter, system-ui, sans-serif", cursor: "pointer" }}
+      >
+        {open ? "Згорнути ▴" : "Як це працює ▾"}
+      </button>
+    </>
+  );
+}
 
 export function GroupLine({ name, g }: { name: string; g: Group }) {
   return (
