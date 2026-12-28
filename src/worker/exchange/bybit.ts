@@ -1,5 +1,5 @@
 import { roundTick, type LiveInstrument, type MarginMode } from "../../shared/live";
-import { ExchangeError, hmacHex, type ExchangeAccount, type ExchangeOrder, type ExchangePosition, type FetchLike, type PlaceOrder } from "./types";
+import { ExchangeError, errorBody, hmacHex, type ExchangeAccount, type ExchangeOrder, type ExchangePosition, type FetchLike, type PlaceOrder } from "./types";
 
 /**
  * Торговий рахунок Bybit: лінійні безстрокові USDT-контракти (v5, `category: "linear"`).
@@ -254,9 +254,12 @@ export class BybitAccount implements ExchangeAccount {
       throw new ExchangeError(`bybit ${path}: ${String(e)}`);
     }
     if (!res.ok) {
-      await res.body?.cancel();
+      // Як і в binance.ts: одне читання тіла, інакше друга помилка затирає першу. Текст відмови
+      // тут потрібен — без нього «HTTP 400» нічого не каже про те, що саме біржа не прийняла.
+      const raw = await res.text().catch(() => "");
+      const { msg } = errorBody(raw, this.apiKey);
       const note = res.status === 403 || res.status === 451 ? " (заборонена локація)" : res.status === 401 ? " (ключі не приймаються)" : "";
-      throw new ExchangeError(`bybit ${path}: HTTP ${res.status}${note}`, res.status);
+      throw new ExchangeError(`bybit ${path}: HTTP ${res.status}${note} ${msg}`.trim(), res.status);
     }
     const body = (await res.json()) as Envelope<T>;
     if (body.retCode !== 0) throw new ExchangeError(`bybit ${path}: ${body.retCode} ${body.retMsg}`, res.status, body.retCode);
