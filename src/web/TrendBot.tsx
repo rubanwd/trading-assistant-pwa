@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, TrendBasketConfig } from "../shared/bots";
 import { TREND_BACKTEST } from "../shared/tubeBacktest";
-import { Fold, LiveSwitch, PERIODS, SIDE, type Period } from "./botParts";
+import { BotPower, Fold, LiveSwitch, type Period, PERIODS, SIDE } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -67,9 +67,7 @@ function Header({ d }: { d: Page }) {
     <section style={card} className="rise">
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <Pill color={d.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {d.enabled ? "працює" : "вимкнено"}
-        </Pill>
+        <BotPower id={d.bot.id} enabled={d.enabled} />
       </div>
       <Fold brief={d.bot.summary}>
         <p style={{ ...p, fontSize: 13 }}>

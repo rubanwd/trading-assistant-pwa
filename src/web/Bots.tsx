@@ -4,7 +4,7 @@ import { AI_EXTRA_IDS, aiBotInfo, isAiBot, isAiExtra, type AiBotId } from "../sh
 import { AiBotView } from "./AiBot";
 import { EXCHANGE_NAME, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
 import { positionSize } from "../shared/risk";
-import { Backtest, Fold, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, WORD, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, BotPower, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side, WORD } from "./botParts";
 import { CarryView } from "./CarryBot";
 import { CounterView } from "./CounterBot";
 import { EventView } from "./EventBot";
@@ -130,7 +130,10 @@ const MOOD_TEXT: Record<string, { text: string; icon: string; color: string }> =
 
 interface AiStatus {
   lastRun: { kind: string; started_at: string; detail: unknown } | null;
+  /** Чи увімкнений сам режим (крипто завжди, акції — `stocks_enabled`). Це не вимикач бота. */
   enabled: boolean;
+  /** Вимикач кожного бота родини: `pick_enabled` і `<префікс>_enabled` трьох інших. */
+  ai?: Record<AiBotId, boolean>;
 }
 
 /** Підсумок ідей скану для картки: той самий `summarize`, що й на екрані «Історія ідей». */
@@ -150,7 +153,7 @@ function aiRank(id: AiBotId, d: AiData | undefined): BotRankInput & { id: AiBotI
   const closed = g ? g.wins + g.losses : 0;
   return {
     id,
-    enabled: id === "ai" && d?.status ? d.status.enabled : true,
+    enabled: d?.status?.ai ? d.status.ai[id] : true,
     mode: "ai" as const,
     since: id === "ai" ? 1 : 35,
     stats30: { closed, totalR: g?.totalR ?? 0 },
@@ -181,8 +184,8 @@ function AiCard({ id = "ai", data, onOpen }: { id?: AiBotId; data?: AiData; onOp
   const run = status?.lastRun ?? null;
   const scan = run?.kind === "scan" && run.detail && !Array.isArray(run.detail) ? (run.detail as { market?: { mood?: string } }) : null;
   const mood = scan?.market?.mood ? MOOD_TEXT[scan.market.mood] : undefined;
-  // Пульс системи знає лише про скан; власний перемикач бота видно на його сторінці.
-  const off = id === "ai" && status ? !status.enabled : false;
+  // Стан картки — власний вимикач бота (`/api/status` віддає їх для всієї родини), а не стан режиму.
+  const off = status?.ai ? !status.ai[id] : false;
   return (
     <button
       type="button"
@@ -251,7 +254,7 @@ function AiFamily({ onOpen }: { onOpen: (id: string) => void }) {
 }
 
 /** Сторінка асистента: той самий огляд ринку, що був головним екраном, плюс шапка бота. */
-function AiView({ onBack, onOpenPicks }: { onBack: () => void; onOpenPicks: () => void }) {
+function AiView({ enabled, onBack, onOpenPicks }: { enabled: boolean | null; onBack: () => void; onOpenPicks: () => void }) {
   return (
     <>
       <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>
@@ -260,9 +263,8 @@ function AiView({ onBack, onOpenPicks }: { onBack: () => void; onOpenPicks: () =
       <section style={{ ...card, borderColor: `${c.blue}55` }} className="rise">
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 24, fontWeight: 800 }}>{AI_BOT.name}</span>
-          <Pill color={c.blue} style={{ marginLeft: "auto" }}>
-            рішення за тобою
-          </Pill>
+          <Pill color={c.blue}>рішення за тобою</Pill>
+          {enabled !== null && <BotPower id={AI_BOT.id} enabled={enabled} />}
         </div>
         <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
         <p style={{ ...dim, fontSize: 12 }}>Єдиний бот, який нічого не «виставляє» навіть на папері, і єдиний, що працює й у крипто, й в акціях.</p>
@@ -686,7 +688,7 @@ export function Bots({
   };
   // Асистент і решта родини працюють в обох режимах, тож їхні сторінки відкриваються до перевірки на крипто.
   if (openId === AI_BOT.id) {
-    return <AiView key={AI_BOT.id} onBack={() => onOpen(null)} onOpenPicks={onOpenPicks} />;
+    return <AiView key={AI_BOT.id} enabled={ai?.[AI_BOT.id]?.status?.ai?.[AI_BOT.id] ?? null} onBack={() => onOpen(null)} onOpenPicks={onOpenPicks} />;
   }
   if (isAiExtra(openId)) {
     return <AiBotView key={openId} id={openId} onBack={() => onOpen(null)} />;
@@ -768,9 +770,7 @@ function Header({ d }: { d: BotPage }) {
     <section style={card} className="rise">
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <Pill color={d.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {d.enabled ? "працює" : "вимкнено"}
-        </Pill>
+        <BotPower id={d.bot.id} enabled={d.enabled} />
       </div>
       <Fold brief={d.bot.summary}>
         <p style={{ ...dim, fontSize: 12 }}>

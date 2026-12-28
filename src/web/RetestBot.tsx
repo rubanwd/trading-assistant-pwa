@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, RetestConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, Fold, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, BotPower, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -138,9 +138,7 @@ function Header({ d }: { d: Page }) {
     <section style={card} className="rise">
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
         <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <Pill color={d.enabled ? c.up : c.faint} style={{ marginLeft: "auto" }}>
-          {d.enabled ? "працює" : "вимкнено"}
-        </Pill>
+        <BotPower id={d.bot.id} enabled={d.enabled} />
       </div>
       <Fold brief={d.bot.summary}>
         <p style={{ ...dim, fontSize: 12 }}>

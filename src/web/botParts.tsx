@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import type { BotId, BotMode, CounterBotId } from "../shared/bots";
+import { botEnabledKey, type BotId, type BotMode, type CounterBotId } from "../shared/bots";
+import { aiKeys, isAiBot, type AiBotId } from "../shared/aiBots";
 import { BOT_BACKTESTS } from "../shared/tubeBacktest";
 import { EXCHANGE_NAME, LIVE_BOT_BLOCKED, LIVE_STATUSES, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
 import { api, c, card, dim, goLive, h2, num, p, pct, secondary, signed, tone } from "./ui";
@@ -174,6 +175,58 @@ export const PERIODS: [Period, string][] = [["all", "Увесь час"], ["30",
  * бот однаково рахує той самий намір, просто з увімкненим перемикачем ордери йдуть на рахунок.
  * Гроші, плече й біржу бот отримує в розділі «Трейдінг» — сюди винесено лише сам стан.
  */
+/**
+ * Перемикач бота: «працює» або «вимкнено», на його ж сторінці.
+ *
+ * Пише той самий ключ `<префікс>_enabled`, що й форма «Налаштувань» (`PUT /api/settings`) — просто тут
+ * він на видноті, а не серед сотні полів, і видно, кого саме вмикаєш. Два сегменти замість однієї
+ * кнопки навмисно: тиснеш той стан, який хочеш, тож випадковий дотик не міняє нічого.
+ *
+ * Що означає «вимкнено», зі слова не видно, тож рядок під перемикачем каже прямо: нових ордерів бот
+ * не ставить, а відкриті позиції доводить до виходу сам. Рішення доходить до рушія не миттєво:
+ * налаштування кешуються на хвилину, а кроки ботів плануються з початком циклу (о :03 і :33).
+ *
+ * Реальної торгівлі це не стосується — вона має власний вимикач (`LiveSwitch`) і власні запобіжники.
+ */
+export function BotPower({ id, enabled, onChange }: { id: BotId | AiBotId; enabled: boolean; onChange?: (on: boolean) => void }) {
+  const [on, setOn] = useState(enabled);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => setOn(enabled), [enabled]);
+
+  const choose = async (next: boolean) => {
+    if (busy || next === on) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const key = isAiBot(id) ? aiKeys(id).enabled : botEnabledKey(id);
+      await api("/api/settings", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ [key]: next ? "on" : "off" }) });
+      setOn(next);
+      onChange?.(next);
+      setNote(next ? "Увімкнено. Нові ордери з'являться з найближчим циклом — о :03 і :33." : "Вимкнено. Нових ордерів не буде; відкриті позиції бот доведе до виходу сам.");
+    } catch (e) {
+      setNote(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 4, marginLeft: "auto", opacity: busy ? 0.6 : 1 }}>
+      <Segmented
+        size="sm"
+        options={[
+          ["on", "працює"],
+          ["off", "вимкнено"],
+        ]}
+        value={on ? "on" : "off"}
+        onChange={(v) => void choose(v === "on")}
+      />
+      {note && <span style={{ ...dim, fontSize: 11, textAlign: "right", maxWidth: 280 }}>{note}</span>}
+    </div>
+  );
+}
+
 export function LiveSwitch({ id }: { id: BotId }) {
   const [state, setState] = useState<{ status: LiveStatus; exchange: LiveExchange; keyReady: boolean; master: boolean } | null>(null);
   const [busy, setBusy] = useState(false);

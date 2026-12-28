@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AI_BACKTEST, aiBotInfo, type AiBotId } from "../shared/aiBots";
-import { Fold } from "./botParts";
+import { BotPower, Fold } from "./botParts";
 import { PickCard, type PickResponse } from "./Pick";
 import { PickHistory } from "./PickHistory";
 import { api, c, card, dim, h2, label, p, secondary, signed, tone, useDesk } from "./ui";
@@ -38,9 +38,7 @@ export function AiBotView({ id, onBack }: { id: Exclude<AiBotId, "ai">; onBack: 
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 24, fontWeight: 800 }}>{info.name}</span>
           <Pill color={c.blue}>рішення за тобою</Pill>
-          <Pill color={data?.enabled === false ? c.faint : c.up} style={{ marginLeft: "auto" }}>
-            {data?.enabled === false ? "вимкнено" : "працює"}
-          </Pill>
+          {data && <BotPower id={id} enabled={data.enabled !== false} />}
         </div>
         <Fold brief={info.summary}>
           <p style={{ ...p, fontSize: 13 }}>{info.edge}</p>

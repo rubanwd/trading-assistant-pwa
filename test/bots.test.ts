@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { BOT_DEFAULTS, botKeys, BOTS, botResultPct, MODE_ORDER, sortBots, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type BotRankInput, type TubeConfig } from "../src/shared/bots";
-import { validateSettings } from "../src/shared/settings";
-import { AI_ANALYST_RULES, AI_DEFAULTS, AI_EXTRA_IDS, aiConfig, aiEnabled, aiKeys } from "../src/shared/aiBots";
+import { BOT_DEFAULTS, botEnabledKey, botKeys, BOTS, botResultPct, MODE_ORDER, sortBots, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type BotRankInput, type TubeConfig } from "../src/shared/bots";
+import { SETTINGS, validateSettings } from "../src/shared/settings";
+import { AI_ANALYST_RULES, AI_BOT_IDS, AI_DEFAULTS, AI_EXTRA_IDS, aiConfig, aiEnabled, aiKeys } from "../src/shared/aiBots";
 import { aiSystem } from "../src/worker/pickPrompts";
 import {
   MIN_GAP_ATR,
@@ -511,6 +511,27 @@ describe("родина AI-ботів: налаштування", () => {
     for (const [id, prompt] of AI_EXTRA_IDS.map((id) => [id, aiSystem(id)] as const)) {
       expect(prompt).toContain(`ціль ${AI_DEFAULTS[id].targetR}R`);
       expect(prompt).toContain(`горизонт ${AI_DEFAULTS[id].horizonHours} год`);
+    }
+  });
+});
+
+describe("перемикач бота", () => {
+  // Перемикач `BotPower` на сторінці бота пише цей ключ через PUT /api/settings. Якщо в нового бота
+  // ключа в схемі немає або він не приймає on/off, перемикач мовчки віддаватиме 400 — і бот стане
+  // таким, що його не вимкнути з застосунку. Тому список ботів і схема звіряються тестом.
+  it("кожен бот має ключ вимикача, і схема приймає on/off", () => {
+    const keys = [...BOTS.map((b) => botEnabledKey(b.id)), ...AI_BOT_IDS.map((id) => aiKeys(id).enabled)];
+    expect(new Set(keys).size).toBe(keys.length);
+    for (const key of keys) {
+      const spec = SETTINGS.find((x) => x.key === key);
+      expect(spec, key).toBeTruthy();
+      expect(spec?.hidden, key).toBeFalsy();
+      for (const value of ["on", "off"]) {
+        const { values, errors } = validateSettings({ [key]: value });
+        expect(errors, key).toEqual({});
+        expect(values[key], key).toBe(value);
+      }
+      expect(Object.keys(validateSettings({ [key]: "maybe" }).errors), key).toEqual([key]);
     }
   });
 });

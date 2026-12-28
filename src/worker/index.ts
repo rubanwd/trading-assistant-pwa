@@ -146,7 +146,9 @@ app.get("/api/status", async (c) => {
       .prepare("SELECT started_at, detail FROM runs WHERE kind = 'signals' AND desk = ? AND json_extract(detail, '$.detection') = 1 ORDER BY id DESC LIMIT 1")
       .bind(desk)
       .first<{ started_at: string; detail: string }>(),
-    settingValues(db, ["stocks_enabled", "stocks_benchmark"]),
+    // Плюс вимикачі родини асистента: список ботів бере їхній стан саме звідси, бо `/api/bots` їх не знає,
+    // а в режимі акцій його взагалі не питають.
+    settingValues(db, ["stocks_enabled", "stocks_benchmark", ...AI_BOT_IDS.map((id) => aiKeys(id).enabled)]),
   ]);
   // Новіший зі сканування й проби — як робив попередній запит з OR і ORDER BY id DESC.
   const last = [scanRun, probeRun].filter((r): r is RunRow => r !== null).sort((a, b) => b.id - a.id)[0] ?? null;
@@ -162,6 +164,7 @@ app.get("/api/status", async (c) => {
   return c.json({
     desk,
     enabled: desk === "crypto" || opts.stocks_enabled !== "off",
+    ai: Object.fromEntries(AI_BOT_IDS.map((id) => [id, opts[aiKeys(id).enabled] !== "off"])) as Record<AiBotId, boolean>,
     leader: { symbol: leader, price: price?.price ?? null, at: price?.at ?? null },
     lastRun: last ? { kind: last.kind, started_at: last.started_at, status: last.status, duration_ms: last.duration_ms, error: last.error, detail: last.detail ? JSON.parse(last.detail) : null } : null,
     context: ctx?.detail ? { ...(JSON.parse(ctx.detail) as object), at: ctx.started_at } : null,
