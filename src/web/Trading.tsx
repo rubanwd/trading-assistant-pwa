@@ -111,6 +111,15 @@ const ACTION: Record<string, string> = {
   skip: "пропущено",
 };
 
+/** Те саме для рядка, що впав: «поставлено» під червоним текстом помилки читалось як «ордер усе-таки стоїть». */
+const FAILED: Record<string, string> = {
+  place: "не поставив",
+  cancel: "не зняв",
+  protect: "без стопа",
+  resize: "не змінив",
+  close: "не закрив",
+};
+
 const usd = (v: number | null | undefined) => (v === null || v === undefined ? "—" : `$${v.toFixed(2)}`);
 
 /**
@@ -387,7 +396,10 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
             value={draft.margin}
             onChange={(v) => setDraft({ ...draft, margin: v })}
           />
-          <span style={{ ...dim, fontSize: 12 }}>Ізольована: збиток позиції обмежений її маржею. Крос: усім балансом рахунку.</span>
+          <span style={{ ...dim, fontSize: 12 }}>
+            Ізольована: збиток позиції обмежений її маржею. Крос: усім балансом рахунку. На єдиному рахунку Bybit (unified) режим задається на весь рахунок у застосунку біржі,
+            а не на символ: якщо тут стоїть ізольована, а рахунок перехресний, бот входів не ставить і пише це в журнал.
+          </span>
         </div>
         <button type="button" style={primary} disabled={busy} onClick={() => void save({})}>Зберегти</button>
         {note && <p style={{ ...dim, fontSize: 13 }}>{note}</p>}
@@ -401,7 +413,9 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
             <div key={o.id} style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 13, paddingBottom: 8, borderBottom: `1px solid ${c.line}` }}>
               <span style={{ ...num, color: c.dim, width: 44 }}>{time(o.ts)}</span>
               <span style={{ fontWeight: 600, width: 60 }}>{coin(o.symbol)}</span>
-              <span style={{ color: o.status === "error" ? c.down : o.status === "skipped" ? c.orange : c.dim, width: 84 }}>{ACTION[o.action] ?? o.action}</span>
+              <span style={{ color: o.status === "error" ? c.down : o.status === "skipped" ? c.orange : c.dim, width: 84 }}>
+                {(o.status === "error" ? FAILED[o.action] : ACTION[o.action]) ?? o.action}
+              </span>
               <span style={{ ...num, flex: 1, minWidth: 0, color: c.dim }}>
                 {o.qty !== null ? `${o.qty}` : ""} {o.price !== null ? `@ ${o.price}` : ""}
               </span>

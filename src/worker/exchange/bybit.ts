@@ -29,6 +29,11 @@ const GONE = new Set([
   110001, // order does not exist
   170213,
 ]);
+/**
+ * «unified account is forbidden»: на єдиному рахунку (UTA) режиму маржі на окремий символ немає —
+ * він заданий на весь рахунок, тож `/v5/position/switch-isolated` відповідає цим кодом завжди.
+ */
+const UNIFIED_FORBIDDEN = 100028;
 
 interface Envelope<T> {
   retCode: number;
@@ -42,6 +47,10 @@ const num = (v: unknown): number => Number(v ?? 0) || 0;
 export class BybitAccount implements ExchangeAccount {
   readonly name = "bybit";
   private cache = new Map<string, LiveInstrument>();
+  /** Рахунок єдиний (UTA): режим маржі — на весь рахунок, запиту на окремий символ не існує. */
+  private accountWideMargin = false;
+  /** Режим маржі рахунку, як його віддав `/v5/account/info`: питається раз на крок. */
+  private accountMargin: string | null = null;
 
   constructor(
     private readonly apiKey: string,
@@ -136,20 +145,50 @@ export class BybitAccount implements ExchangeAccount {
   async setLeverage(symbol: string, leverage: number, margin: MarginMode): Promise<void> {
     const value = String(leverage);
     // Режим маржі окремим запитом: у Bybit v5 він задається разом із плечем для ізольованої.
-    await this.post("/v5/position/switch-isolated", {
-      category: "linear",
-      symbol,
-      tradeMode: margin === "isolated" ? 1 : 0,
-      buyLeverage: value,
-      sellLeverage: value,
-    }).catch((e) => {
-      if (e instanceof ExchangeError && typeof e.code === "number" && ALREADY_OK.has(e.code)) return;
-      throw e;
-    });
+    // На єдиному рахунку (UTA) цього запиту немає взагалі — там режим один на весь рахунок, тож
+    // замість нього перевіряємо, що рахунок стоїть у тому режимі, якого просить бот.
+    if (this.accountWideMargin) await this.checkAccountMargin(margin);
+    else
+      await this.post("/v5/position/switch-isolated", {
+        category: "linear",
+        symbol,
+        tradeMode: margin === "isolated" ? 1 : 0,
+        buyLeverage: value,
+        sellLeverage: value,
+      }).catch(async (e) => {
+        if (e instanceof ExchangeError && typeof e.code === "number" && ALREADY_OK.has(e.code)) return;
+        if (e instanceof ExchangeError && e.code === UNIFIED_FORBIDDEN) {
+          this.accountWideMargin = true;
+          return this.checkAccountMargin(margin);
+        }
+        throw e;
+      });
     await this.post("/v5/position/set-leverage", { category: "linear", symbol, buyLeverage: value, sellLeverage: value }).catch((e) => {
       if (e instanceof ExchangeError && typeof e.code === "number" && ALREADY_OK.has(e.code)) return;
       throw e;
     });
+  }
+
+  /**
+   * Чи збігається режим маржі рахунку з тим, що стоїть у налаштуваннях бота.
+   *
+   * Небезпечний бік лише один: бот просить ізольовану, а рахунок стоїть у перехресній. Тоді збиток
+   * позиції не обмежений її маржею й бот ризикує всім балансом, а не своїм капіталом, — такі входи
+   * краще не ставити взагалі, ніж поставити не тим режимом. Зворотний випадок (бот просить
+   * перехресну, рахунок ізольований) суворіший за задумане, тож ордер іде як є.
+   */
+  private async checkAccountMargin(want: MarginMode): Promise<void> {
+    if (!this.accountMargin) {
+      const info = await this.get<{ marginMode?: string }>("/v5/account/info", {});
+      this.accountMargin = info.marginMode || "REGULAR_MARGIN";
+    }
+    if (want !== "isolated" || this.accountMargin === "ISOLATED_MARGIN") return;
+    throw new ExchangeError(
+      `bybit: рахунок єдиний (unified) і стоїть у режимі ${this.accountMargin === "PORTFOLIO_MARGIN" ? "portfolio" : "cross"}, а бот налаштований на isolated. ` +
+        "Режим маржі на єдиному рахунку задається на весь рахунок у застосунку Bybit; або постав боту margin = cross у «Трейдінгу».",
+      null,
+      UNIFIED_FORBIDDEN,
+    );
   }
 
   /**

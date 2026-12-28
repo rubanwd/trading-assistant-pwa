@@ -356,6 +356,37 @@ describe("підпис запитів Bybit", () => {
     });
   });
 
+  // Єдиний рахунок (UTA): запиту «режим маржі на символ» там немає — Bybit відповідає 100028.
+  const unified = (marginMode: string) => {
+    const calls: string[] = [];
+    const fetcher = async (url: string) => {
+      calls.push(url);
+      if (url.includes("/v5/position/switch-isolated")) return new Response(JSON.stringify({ retCode: 100028, retMsg: "unified account is forbidden", result: {} }), { status: 200 });
+      if (url.includes("/v5/account/info")) return new Response(JSON.stringify({ retCode: 0, retMsg: "OK", result: { marginMode } }), { status: 200 });
+      return new Response(JSON.stringify({ retCode: 0, retMsg: "OK", result: {} }), { status: 200 });
+    };
+    return { calls, acc: new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1) };
+  };
+
+  it("на єдиному рахунку ізольована маржа при перехресному рахунку зупиняє вхід", async () => {
+    const { acc } = unified("REGULAR_MARGIN");
+    await expect(acc.setLeverage("BTCUSDT", 5, "isolated")).rejects.toThrow(/isolated/);
+  });
+
+  it("на єдиному рахунку збіг режимів пропускає плече далі, а другий символ уже не питає switch-isolated", async () => {
+    const { acc, calls } = unified("ISOLATED_MARGIN");
+    await acc.setLeverage("BTCUSDT", 5, "isolated");
+    await acc.setLeverage("ETHUSDT", 5, "isolated");
+    expect(calls.filter((u) => u.includes("switch-isolated"))).toHaveLength(1);
+    expect(calls.filter((u) => u.includes("/v5/account/info"))).toHaveLength(1);
+    expect(calls.filter((u) => u.includes("set-leverage"))).toHaveLength(2);
+  });
+
+  it("перехресна маржа бота на ізольованому рахунку входу не блокує: це суворіше за задумане", async () => {
+    const { acc } = unified("ISOLATED_MARGIN");
+    await expect(acc.setLeverage("BTCUSDT", 5, "cross")).resolves.toBeUndefined();
+  });
+
   it("«ордера вже немає» не вважається помилкою", async () => {
     const { fetcher } = recorder({ retCode: 110001, retMsg: "order does not exist", result: {} });
     const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
