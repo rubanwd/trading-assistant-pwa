@@ -24,6 +24,7 @@ import {
 } from "../shared/live";
 import { dropKeys, saveKeys } from "./live/keys";
 import { settingValues } from "./settingsRead";
+import { botCurves, curveKeys } from "./botCurves";
 import type { LiveCycleDetail } from "./live/run";
 import { AGENTS, AI_KEYS, aiFromSettings, DEFAULT_AI, validateAi, type AgentConfig, type AiConfig, type ModelInfo } from "../shared/ai";
 import { PIPELINE_AGENT } from "./llm";
@@ -270,6 +271,58 @@ app.get("/api/stats", async (c) => {
   return c.json(
     await loadStats(c.env.DB, { from: days === null ? null : new Date(now - days * 86_400_000).toISOString(), now, desk, leader: await leaderOf(c.env.DB, desk) }),
   );
+});
+
+/**
+ * Розділ «Статистика»: крива результату кожного бота за період, в одній шкалі (% капіталу).
+ *
+ * Чому окремо від `/api/bots`: там кожен бот віддає повний стан (ордери, позиції, остання
+ * година), а тут потрібні лише підсумок і денна крива. Усе рахується агрегатом у SQL, тож
+ * двадцять графіків коштують приблизно стільки ж рядків D1, скільки список ботів.
+ */
+app.get("/api/stats/bots", async (c) => {
+  const period = c.req.query("period") ?? "30";
+  const days = period === "all" ? null : Number(period);
+  if (days !== null && ![7, 30, 90].includes(days)) return c.json({ error: "period must be all, 7, 30 or 90" }, 400);
+  const db = c.env.DB;
+  const desk = deskOf(c);
+  // «Увесь час» — від першого дня проєкту; порожній рядок як межа не годиться для порівняння дат доби.
+  const sinceIso = days === null ? "2000-01-01T00:00:00.000Z" : new Date(Date.now() - days * 86_400_000).toISOString();
+  const [values, fees] = await Promise.all([settingValues(db, curveKeys(liveKeys)), pickFees(db)]);
+  const riskPct = typeof values.risk_per_trade_pct === "number" ? values.risk_per_trade_pct : 0.5;
+  const curves = await botCurves(db, { desk, sinceIso, riskPct, values, fees });
+  // Реальна торгівля: що справді пішло на рахунок. Власного обліку прибутку в шара немає —
+  // він лише повторює намір, — тож чесно віддаємо дії, помилки й останній відомий стан рахунку.
+  const liveIds = curves.filter((b) => b.live).map((b) => b.id as LiveBotId);
+  const live = Object.fromEntries(
+    await Promise.all(
+      liveIds.map(async (id) => {
+        const [acts, cycles] = await Promise.all([
+          db
+            .prepare("SELECT action, status, COUNT(*) AS n FROM live_orders WHERE bot = ? AND ts >= ? GROUP BY action, status")
+            .bind(id, sinceIso)
+            .all<{ action: string; status: string; n: number }>(),
+          liveCycles(db, id, 1),
+        ]);
+        const last = cycles[0] ?? null;
+        const open = last?.detail.open ?? [];
+        const mine = open.filter((o) => (last?.detail.claims ?? []).includes(o.symbol));
+        return [
+          id,
+          {
+            sent: acts.results.filter((r) => r.status === "sent").reduce((sum, r) => sum + r.n, 0),
+            errors: acts.results.filter((r) => r.status === "error").reduce((sum, r) => sum + r.n, 0),
+            skipped: acts.results.filter((r) => r.status === "skipped").reduce((sum, r) => sum + r.n, 0),
+            positions: mine.length,
+            pnlUsd: Number(mine.reduce((sum, o) => sum + o.pnlUsd, 0).toFixed(2)),
+            availableUsd: last?.detail.availableUsd ?? null,
+            at: last?.at ?? null,
+          },
+        ] as const;
+      }),
+    ),
+  );
+  return c.json({ riskPct, masterOn: values[LIVE_ENABLED_KEY] === "on", bots: curves, live });
 });
 
 /** Свічки для графіка сигналу: бере рушій (зі скану в пам'яті або з біржі). */

@@ -1,9 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AiSettings } from "./Ai";
+import { BotStats } from "./BotStats";
 import { Bots } from "./Bots";
 import { PickHistory } from "./PickHistory";
 import { Settings } from "./Settings";
-import { Spend } from "./Stats";
 import { Trading } from "./Trading";
 import { c, DeskContext, getDesk, GO_LIVE_EVENT, OFFLINE_EVENT, p, setDesk as storeDesk, time } from "./ui";
 import { DESK_LABEL, DESKS, type Desk } from "../shared/desk";
@@ -196,12 +196,15 @@ export function App() {
         {/* key: при зміні режиму екрани монтуються заново й беруть дані нового режиму. */}
         <DeskContext.Provider value={desk} key={desk}>
           {tab === "bots" && <Bots openId={botId} onOpen={openBot} onOpenPicks={openPicks} />}
-          {/* «Статистика» — це облік ідей скану й витрати на моделі: сигналів у застосунку більше немає. */}
+          {/* «Статистика» — графіки по кожному боту: і паперові, і ті, що торгують реально.
+              Облік ідей скану звідси прибрано: він про одного бота з двадцяти й живе на його сторінці. */}
           {tab === "stats" && (
-            <>
-              <PickHistory />
-              <Spend />
-            </>
+            <BotStats
+              onOpenBot={(id) => {
+                setTab("bots");
+                openBot(id);
+              }}
+            />
           )}
           {tab === "picks" && <PickHistory onBack={closePicks} />}
         </DeskContext.Provider>
