@@ -9,8 +9,9 @@ import { ExchangeError, errorBody, hmacHex, type ExchangeAccount, type ExchangeO
  * для Binance реальна торгівля з цього рушія швидше за все не запрацює взагалі — це перевіряється
  * на проді, а не тут.
  *
- * Рахунок має бути в односторонньому режимі (`positionIdx: 0`): боти тримають по одній позиції на
- * монету в один бік, а хеджувальний режим вимагав би розрізняти дві позиції того самого символу.
+ * Режим позиції очікується односторонній (`positionIdx: 0`): боти тримають по одній позиції на
+ * монету в один бік. Символ, який на рахунку стоїть у хеджі, теж торгується — ордер іде з індексом
+ * свого боку (`withPositionIdx`), — але двох протилежних позицій на одній монеті шар не веде.
  *
  * Підпис v5: HMAC-SHA256 від `timestamp + apiKey + recvWindow + (query | тіло)`, hex, у заголовку
  * `X-BAPI-SIGN`. Ключ і підпис живуть лише всередині цього класу.
@@ -49,6 +50,8 @@ export class BybitAccount implements ExchangeAccount {
   private cache = new Map<string, LiveInstrument>();
   /** Рахунок єдиний (UTA): режим маржі — на весь рахунок, запиту на окремий символ не існує. */
   private accountWideMargin = false;
+  /** Символи, у яких рахунок стоїть у режимі хеджу: там індекс позиції 1 (лонг) або 2 (шорт), а не 0. */
+  private hedged = new Set<string>();
   /** Режим маржі рахунку, як його віддав `/v5/account/info`: питається раз на крок. */
   private accountMargin: string | null = null;
 
@@ -191,6 +194,30 @@ export class BybitAccount implements ExchangeAccount {
     );
   }
 
+
+  /** Індекс позиції: 0 в односторонньому режимі, 1 або 2 — у хеджі (там індекс за боком позиції). */
+  private positionIdx(symbol: string, side: "long" | "short"): number {
+    if (!this.hedged.has(symbol)) return 0;
+    return side === "long" ? 1 : 2;
+  }
+
+  /**
+   * Запит з індексом позиції, з однією повторною спробою.
+   *
+   * Режим позиції на Bybit задається на символ, тож на одному рахунку поруч можуть стояти і
+   * односторонні символи, і хеджові (LTCUSDT 28.12 був саме таким, і лише на ньому вхід упав із
+   * `10001 position idx not match position mode`). Запитувати режим наперед — зайвий запит на
+   * кожну монету в кроці; дешевше впізнати хедж з відмови й запам'ятати символ до кінця кроку.
+   */
+  private async withPositionIdx(symbol: string, side: "long" | "short", send: (positionIdx: number) => Promise<unknown>): Promise<void> {
+    try {
+      await send(this.positionIdx(symbol, side));
+    } catch (e) {
+      if (this.hedged.has(symbol) || !(e instanceof ExchangeError) || e.code !== 10001 || !/position idx/i.test(e.message)) throw e;
+      this.hedged.add(symbol);
+      await send(this.positionIdx(symbol, side));
+    }
+  }
   /**
    * Вхід разом із захистом: Bybit дозволяє віддати `takeProfit` і `stopLoss` прямо в ордері входу,
    * тож позиція ніколи не лишається без стопа — навіть якщо воркер засне одразу після постановки.
@@ -207,7 +234,6 @@ export class BybitAccount implements ExchangeAccount {
       qty: String(o.qty),
       timeInForce: o.kind === "limit" ? "GTC" : "IOC",
       orderLinkId: o.clientId,
-      positionIdx: 0,
       tpslMode: "Full",
     };
     if (o.kind === "limit") {
@@ -223,7 +249,7 @@ export class BybitAccount implements ExchangeAccount {
     }
     if (o.stop !== null) body.stopLoss = String(roundTick(o.stop, tick, long));
     if (o.target !== null) body.takeProfit = String(roundTick(o.target, tick, long));
-    await this.post("/v5/order/create", body);
+    await this.withPositionIdx(o.symbol, o.side, (positionIdx) => this.post("/v5/order/create", { ...body, positionIdx }));
   }
 
   async cancel(symbol: string, order: ExchangeOrder): Promise<void> {
@@ -237,28 +263,33 @@ export class BybitAccount implements ExchangeAccount {
     const inst = (await this.instruments([symbol])).get(symbol);
     const tick = inst?.tick ?? 0;
     const long = side === "long";
-    await this.post("/v5/position/trading-stop", {
-      category: "linear",
-      symbol,
-      positionIdx: 0,
-      tpslMode: "Full",
-      // Порожній рядок знімає рівень; саме так Bybit розуміє «стопа немає».
-      stopLoss: stop === null ? "0" : String(roundTick(stop, tick, long)),
-      takeProfit: target === null ? "0" : String(roundTick(target, tick, long)),
-    });
+    await this.withPositionIdx(symbol, side, (positionIdx) =>
+      this.post("/v5/position/trading-stop", {
+        category: "linear",
+        symbol,
+        positionIdx,
+        tpslMode: "Full",
+        // Порожній рядок знімає рівень; саме так Bybit розуміє «стопа немає».
+        stopLoss: stop === null ? "0" : String(roundTick(stop, tick, long)),
+        takeProfit: target === null ? "0" : String(roundTick(target, tick, long)),
+      }),
+    );
   }
 
   async closePosition(symbol: string, side: "long" | "short", qty: number): Promise<void> {
-    await this.post("/v5/order/create", {
-      category: "linear",
-      symbol,
-      side: SIDE[side === "long" ? "short" : "long"],
-      orderType: "Market",
-      qty: String(qty),
-      reduceOnly: true,
-      timeInForce: "IOC",
-      positionIdx: 0,
-    });
+    // Індекс — за боком позиції, яку закриваємо, а не за боком ордера.
+    await this.withPositionIdx(symbol, side, (positionIdx) =>
+      this.post("/v5/order/create", {
+        category: "linear",
+        symbol,
+        side: SIDE[side === "long" ? "short" : "long"],
+        orderType: "Market",
+        qty: String(qty),
+        reduceOnly: true,
+        timeInForce: "IOC",
+        positionIdx,
+      }),
+    );
   }
 
   // ── Транспорт ─────────────────────────────────────────────────────────────
