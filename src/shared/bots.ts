@@ -1593,11 +1593,15 @@ export const isBotSort = (v: unknown): v is BotSort => typeof v === "string" && 
 export const MODE_ORDER: (BotMode | "ai")[] = ["ai", "channel", "trend", "breakout", "retest", "fade", "counter", "profile", "event", "spike", "carry"];
 
 /**
- * Порядок списку. У всіх варіантах вимкнені боти внизу: вони нічого не ставлять, і тримати їх
+ * Порядок списку. У `result` і `strategy` вимкнені боти внизу: вони нічого не ставлять, і тримати їх
  * серед робочих лише заважає. Усередині кожної групи:
  * `result` — від найприбутковішого до найзбитковішого, боти без результату після тих, у кого він є;
- * `strategy` — за типом стратегії (`MODE_ORDER`), усередині типу знову за результатом;
- * `new` — спершу ті, кого додали останніми (`since` — номер міграції, якою бот з'явився).
+ * `strategy` — за типом стратегії (`MODE_ORDER`), усередині типу знову за результатом.
+ *
+ * `new` — спершу ті, кого додали останніми (`since` — номер міграції, якою бот з'явився), **і вимкнені
+ * тут не опускаються вниз**: новий бот часто стартує вимкненим (бектест у мінусі), і саме його шукають
+ * у цьому порядку. Коли вимкнені йшли вниз і в `new`, останній доданий бот опинявся останньою карткою
+ * списку — тобто порядок «Нові» не відповідав на єдине питання, заради якого його вибирають.
  * Сортування стабільне: `sort` в JS зберігає порядок рівних, тож боти однієї міграції лишаються в порядку `BOTS`.
  */
 export function sortBots<T extends BotRankInput>(bots: T[], riskPct: number, sort: BotSort = "result"): T[] {
@@ -1609,8 +1613,13 @@ export function sortBots<T extends BotRankInput>(bots: T[], riskPct: number, sor
     return y - x;
   };
   return [...bots].sort((a, b) => {
+    if (sort === "new") {
+      const since = (b.since ?? 0) - (a.since ?? 0);
+      if (since !== 0) return since;
+      if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
+      return byResult(a, b);
+    }
     if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
-    if (sort === "new") return (b.since ?? 0) - (a.since ?? 0);
     if (sort === "strategy") {
       const ia = a.mode ? MODE_ORDER.indexOf(a.mode) : -1;
       const ib = b.mode ? MODE_ORDER.indexOf(b.mode) : -1;

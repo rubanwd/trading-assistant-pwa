@@ -556,7 +556,7 @@ const SORT_OPTIONS: [BotSort, string][] = [
 const SORT_HINT: Record<BotSort, string> = {
   result: "Прибутковіші вище; боти без закритих угод — після тих, у кого результат уже є.",
   strategy: "Споріднені стратегії поруч, усередині типу — за результатом.",
-  new: "Спершу боти, яких додали останніми.",
+  new: "Спершу боти, яких додали останніми, зокрема вимкнені.",
 };
 const SORT_STORAGE = "botSort";
 const FILTER_STORAGE = "botFilter";

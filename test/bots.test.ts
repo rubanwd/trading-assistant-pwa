@@ -447,14 +447,16 @@ describe("порядок ботів у списку", () => {
     expect(sortBots(list, 0.5, "strategy").map((b) => b.id)).toEqual(["c2010", "ctb", "ctr", "carry"]);
   });
 
-  it("спершу нові: за номером міграції, вимкнені все одно внизу", () => {
+  it("спершу нові: за номером міграції, і вимкнені не опускаються вниз", () => {
     const list = [
       r("hvt", { mode: "fade", since: 13, stats30: { closed: 10, totalR: 40 } }),
       r("cm10", { mode: "channel", since: 36, stats30: { closed: 0, totalR: 0 } }),
       r("cdr", { mode: "counter", since: 34, enabled: false, counter: { days: 3, netPct: 9 } }),
       r("evt", { mode: "event", since: 24, event: { trades: 5, netR: -2.74 } }),
     ];
-    expect(sortBots(list, 0.5, "new").map((b) => b.id)).toEqual(["cm10", "evt", "hvt", "cdr"]);
+    // cdr вимкнений, але доданий міграцією 34: у цьому порядку шукають саме останній доданий бот,
+    // а новий бот часто стартує вимкненим, тож опускати його вниз означало б ховати відповідь.
+    expect(sortBots(list, 0.5, "new").map((b) => b.id)).toEqual(["cm10", "cdr", "evt", "hvt"]);
   });
 
   it("кожен тип стратегії має місце в порядку й час появи", () => {
