@@ -24,6 +24,9 @@ import {
   EVENT_LIMITS,
   SPIKE_KEYS,
   SPIKE_LIMITS,
+  RETEST_KEYS,
+  RETEST_LIMITS,
+  RETEST_SIDES,
   EVENT_SIDES,
   PROFILE_ENTRY_MODES,
   PROFILE_KEYS,
@@ -491,6 +494,53 @@ function spikeSettings(): SettingSpec[] {
   ];
 }
 
+/** Налаштування Breakout Retest. */
+function retestSettings(): SettingSpec[] {
+  const g = "Боти" as const;
+  const name = botInfo("rts").name;
+  const n = (field: keyof typeof RETEST_LIMITS) => num(RETEST_LIMITS[field].min, RETEST_LIMITS[field].max, RETEST_LIMITS[field].integer);
+  const oneOfList = (list: readonly string[]): Check => (v) => (list.includes(v as string) ? ok(v) : fail(list.join(", ")));
+  return [
+    {
+      key: botEnabledKey("rts"),
+      group: g,
+      label: name,
+      help:
+        "Паперова торгівля пробоєм із відкатом: щопівгодини 20 найгарячіших монет за обігом за добу, пробій попереднього максимуму на 15m, " +
+        "лімітка під новим максимумом і тейк на самому максимумі. Через 2 години позиція в плюсі закривається за ринком, у мінусі лишається до стопа. " +
+        "Ордери на біржу не йдуть. Вимкнений бот нових ліміток не ставить, але відкриті позиції веде до закриття.",
+      kind: "enum",
+      options: ["on", "off"],
+      check: onOff,
+    },
+    {
+      key: RETEST_KEYS.sides,
+      group: g,
+      label: `${name}: сторони`,
+      help: "За правилами користувача бот бере лише лонг — пробій максимуму вгору. short — дзеркальне правило (пробій мінімуму вниз), both — обидва.",
+      kind: "enum",
+      options: [...RETEST_SIDES],
+      check: oneOfList(RETEST_SIDES),
+    },
+    { key: RETEST_KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за обігом за добу з тікерів Bybit, а не за капіталізацією: саме обіг показує, де зараз гаряче. Список оновлюється щоцикла одним запитом.", kind: "number", check: n("topN") },
+    { key: RETEST_KEYS.chunk, group: g, label: `${name}: монет на крок циклу`, help: "Кожен запуск будильника має власні ліміти (50 зовнішніх запитів, 10 мс процесора), тож список ділиться на порції.", kind: "number", check: n("chunk") },
+    { key: RETEST_KEYS.maxPositions, group: g, label: `${name}: позицій і ліміток разом`, help: "За правилами користувача — одна монета одночасно. Лімітка займає місце так само, як позиція.", kind: "number", check: n("maxPositions") },
+    { key: RETEST_KEYS.lookback, group: g, label: `${name}: вікно максимуму, свічок 15m`, help: "Скільки свічок перед пробоєм дають «попередній максимум». 20 свічок — 5 годин.", kind: "number", check: n("lookback") },
+    { key: RETEST_KEYS.minBreakPct, group: g, label: `${name}: закриття за рівнем, не менше %`, help: "Пробоєм вважається саме закриття за рівнем: прокол тінню найчастіше означає збір стопів, а не рух.", kind: "number", check: n("minBreakPct") },
+    { key: RETEST_KEYS.maxAgeBars, group: g, label: `${name}: пробій не старший, свічок 15m`, help: "Цикл ходить раз на півгодини (2 свічки), тож вікно має бути довше за цикл, інакше пробій між циклами губиться.", kind: "number", check: n("maxAgeBars") },
+    { key: RETEST_KEYS.minRangeAtr, group: g, label: `${name}: висота пробою, не менше ATR 15m`, help: "Висота пробою — це і є відстань до тейка. З крихітної нема чого брати: комісії з'їдають її повністю.", kind: "number", check: n("minRangeAtr") },
+    { key: RETEST_KEYS.entryPullback, group: g, label: `${name}: лімітка нижче максимуму, частка висоти`, help: "0.5 — половина відкату, 1 — рівно той рівень, який пробили. Що глибше, то рідше наливається лімітка, зате більший тейк у R.", kind: "number", check: n("entryPullback") },
+    { key: RETEST_KEYS.targetGap, group: g, label: `${name}: тейк нижче максимуму, частка висоти`, help: "0 — тейк рівно на максимумі, як задав користувач. Більше нуля ставить його трішки раніше за рівень, щоб лімітка встигла налитись.", kind: "number", check: n("targetGap") },
+    { key: RETEST_KEYS.stopAtr, group: g, label: `${name}: стоп за входом, ATR 15m`, help: "У правилах користувача стопа немає, але без нього позиція не має ні визначеного ризику, ні R, у якому порахований кожен бектест проєкту.", kind: "number", check: n("stopAtr") },
+    { key: RETEST_KEYS.minStopPct, group: g, label: `${name}: стоп не ближче, %`, kind: "number", check: n("minStopPct") },
+    { key: RETEST_KEYS.orderTtlMin, group: g, label: `${name}: лімітка живе, хв`, help: "Невиконана лімітка знімається, і наступний цикл ставить нову вже за свіжими рівнями.", kind: "number", check: n("orderTtlMin") },
+    { key: RETEST_KEYS.maxHoldHours, group: g, label: `${name}: вихід за часом у плюсі, год`, help: "Правило користувача: якщо за цей час тейк не спрацював, а позиція в плюсі, бот виходить за ринком. У мінусі позиція лишається.", kind: "number", check: n("maxHoldHours") },
+    { key: RETEST_KEYS.hardHoldHours, group: g, label: `${name}: жорсткий вихід у мінусі, год`, help: "0 — позиція в мінусі тримається до стопа, як задав користувач. Більше нуля закриває її за часом попри мінус.", kind: "number", check: n("hardHoldHours") },
+    { key: RETEST_KEYS.cooldownHours, group: g, label: `${name}: пауза для монети після угоди, год`, kind: "number", check: n("cooldownHours") },
+    { key: RETEST_KEYS.minTurnoverM, group: g, label: `${name}: обіг монети за добу, не менше, млн $`, help: "Додаткове сито поверх списку: 0 — без порога, бо сам список уже відсортований за обігом.", kind: "number", check: n("minTurnoverM") },
+  ];
+}
+
 /** Налаштування Event Driven. */
 function eventSettings(): SettingSpec[] {
   const g = "Боти" as const;
@@ -766,6 +816,7 @@ export const SETTINGS: SettingSpec[] = [
   ...COUNTER_BOT_IDS.flatMap((id) => counterSettings(id)),
   ...eventSettings(),
   ...spikeSettings(),
+  ...retestSettings(),
   {
     key: LIVE_ENABLED_KEY,
     group: "Трейдінг",

@@ -54,6 +54,7 @@ import {
   eventConfig,
   isTubeBot,
   profileConfig,
+  retestConfig,
   spikeConfig,
   SPOT_TAKER_PCT,
   trendConfig,
@@ -67,6 +68,7 @@ import {
   type EventConfig,
   type ProfileConfig,
   type ProfileEntryMode,
+  type RetestConfig,
   type SpikeConfig,
   type TubeBotId,
   type TubeConfig,
@@ -122,7 +124,7 @@ import {
   type CounterOrder,
   type CounterPosition,
 } from "./bots/counter";
-import { marketCaps, topUniverse } from "./bots/universe";
+import { hotUniverse, marketCaps, topUniverse } from "./bots/universe";
 import { atr, ema, last as lastOf, percentileOfLast } from "./indicators";
 import {
   atr1hAt,
@@ -135,6 +137,14 @@ import {
   type Move,
 } from "./bots/event";
 import { cooldownEnd, latestSpike, planSpikes, type SpikeDecision, type SpikeFind, type SpikeRules } from "./bots/spike";
+import {
+  cooldownEnd as retestCooldownEnd,
+  latestBreakout,
+  planRetest,
+  RETEST_M15_LIMIT,
+  type RetestDecision,
+  type RetestFind,
+} from "./bots/retest";
 import {
   announcementCandidates,
   ANNOUNCE_TYPES,
@@ -330,6 +340,66 @@ const SPIKE_M5_LIMIT = 440;
 const SPIKE_PART_KEY = (index: number) => `spk-part:${index}`;
 /** Скільки стрибків крок записує в spk_spikes за раз: решта лишається тільки в підсумку кроку. */
 const SPIKE_LOG_MAX = 20;
+
+/** Список найгарячіших монет бота Breakout Retest і коли його оновили. */
+const RETEST_LIST_KEY = "rts-list";
+/** Знайдені сетапи частини списку: крок bot:rts:run їх вичитує й видаляє. */
+const RETEST_PART_KEY = (index: number) => `rts-part:${index}`;
+/** Контракти Bybit для списку за обігом: оновлюються раз на добу (без них обіг не відділити від акцій). */
+const RETEST_INSTRUMENTS_KEY = "rts-instruments";
+
+/** Тіло ордера бота Breakout Retest у bot_orders.body: рівні сетапу, з яких складено ордер. */
+export interface RetestOrderBody {
+  v: 1;
+  setup: {
+    /** Свічка пробою, UTC. */
+    at: string;
+    ageBars: number;
+    /** Рівень, який пробили. */
+    prevHigh: number;
+    /** Новий максимум: на ньому тейк. */
+    peak: number;
+    rangeAtr: number;
+    breakPct: number;
+    /** Ціна на момент постановки й наскільки лімітка нижче неї, %. */
+    price: number;
+    gapPct: number;
+    turnoverM: number;
+    targetR: number;
+  };
+  cfg: Pick<RetestConfig, "lookback" | "entryPullback" | "targetGap" | "stopAtr" | "maxHoldHours" | "hardHoldHours">;
+}
+
+export interface RetestCycleDetail {
+  bot: "rts";
+  /** Що бот зробив із кожним знайденим сетапом. */
+  setups: {
+    symbol: string;
+    rank: number;
+    side: "long" | "short";
+    at: string;
+    ageBars: number;
+    rangeAtr: number;
+    breakPct: number;
+    gapPct: number | null;
+    targetR: number | null;
+    turnoverM: number;
+    decision: RetestDecision;
+  }[];
+  /** Список монет: скільки їх, звідки й коли оновлено. */
+  universe: { size: number; at: string | null; top: string[]; error: string | null };
+  /** Скільки монет просканував цикл і скільки частин списку дійшло до кроку. */
+  scanned: { symbols: number; parts: number };
+  resolved: Record<"filled" | "target" | "stop" | "timeout" | "cancelled", number>;
+  /** Скільки ліміток поставлено цього циклу. */
+  placed: number;
+  open: number;
+  note: string | null;
+  errors: string[];
+  /** Для спільних частин застосунку: у цього бота напрямку ринку немає. */
+  bias: null;
+  chosen: string[];
+}
 
 /** Що бот подій зробив із подією. Пишеться в evt_events.decision і йде в статистику. */
 export type EventDecision =
@@ -865,6 +935,9 @@ export class Engine extends DurableObject<Env> {
     // тож кожна хвилина від стрибка до рішення — це гірша ціна входу, і чекати на скан чи новини
     // йому нема чого. Сканування ділиться на порції монет, останнім іде крок рішення.
     steps.push(...(await this.spikeSteps()));
+    // Бот пробою з відкатом — теж у КОЖНОМУ циклі: лімітка живе півгодини, тож пропущений цикл
+    // означає і пропущений відкат, і ордер за застарілими рівнями.
+    steps.push(...(await this.retestSteps()));
     // Реальна торгівля — одразу за кроками ботів: намір уже порахований, і що менше часу між
     // рішенням бота й ордером на біржі, то ближча ціна виконання до паперової.
     steps.push(...(await this.liveSteps()));
@@ -2039,7 +2112,7 @@ export class Engine extends DurableObject<Env> {
     const size = await this.botUniverseSize();
     const need = await this.botUniverseNeed();
     const data = need ? ["bot:universe", ...Array.from({ length: Math.ceil(size / BOT_CHUNK) }, (_, i) => `bot:data:${i}`)] : [];
-    return [...data, ...due.filter((id) => id !== "evt" && id !== "spk").map((id) => `bot:${id}:run`)];
+    return [...data, ...due.filter((id) => id !== "evt" && id !== "spk" && id !== "rts").map((id) => `bot:${id}:run`)];
   }
 
   /**
@@ -2066,6 +2139,9 @@ export class Engine extends DurableObject<Env> {
     if (a === "evt" && b === "run") return this.eventRun(now);
     if (a === "spk" && b === "data") return this.spikeData(Number(step.split(":")[3]), now);
     if (a === "spk" && b === "run") return this.spikeRun(now);
+    if (a === "rts" && b === "list") return this.retestList(now);
+    if (a === "rts" && b === "data") return this.retestData(Number(step.split(":")[3]), now);
+    if (a === "rts" && b === "run") return this.retestRun(now);
     if (isTubeBot(a) && b === "run") return this.botRun(a, now);
   }
 
@@ -2149,6 +2225,11 @@ export class Engine extends DurableObject<Env> {
     mode: BotMode,
     fees: Fees,
     now: number,
+    /**
+     * Правила виходу за часом поза `max_hold_hours` рядка. Передає їх лише Breakout Retest: у нього
+     * позиція закривається за часом лише в плюсі (правило користувача), а в мінусі лишається до стопа.
+     */
+    hold: { profitOnlyTimeout?: boolean; hardHoldMs?: number } = {},
   ): Promise<{
     statements: D1PreparedStatement[];
     resolved: Record<"filled" | "target" | "stop" | "timeout" | "cancelled", number>;
@@ -2182,7 +2263,7 @@ export class Engine extends DurableObject<Env> {
       }
       for (const r of rows) {
         let res = resolveTube(
-          { side: r.side, entry: r.entry, stop: r.stop, target: r.target, placedAt: Date.parse(r.created_at), expiresAt: Date.parse(r.expires_at), maxHoldMs: r.max_hold_hours * HOUR, mode },
+          { side: r.side, entry: r.entry, stop: r.stop, target: r.target, placedAt: Date.parse(r.created_at), expiresAt: Date.parse(r.expires_at), maxHoldMs: r.max_hold_hours * HOUR, mode, ...hold },
           m15,
           now,
         );
@@ -2197,6 +2278,11 @@ export class Engine extends DurableObject<Env> {
           }
           const risk = Math.abs(r.entry - r.stop);
           const resultR = risk ? Number((((last.close - r.entry) / risk) * (r.side === "long" ? 1 : -1)).toFixed(3)) : 0;
+          // Вихід «лише в плюсі»: позицію в мінусі час не закриває, навіть коли свічок від входу вже немає.
+          if (hold.profitOnlyTimeout && resultR <= 0 && !(hold.hardHoldMs && now >= filledAt + hold.hardHoldMs)) {
+            open.push({ symbol, side: r.side });
+            continue;
+          }
           res = { status: "timeout", filledAt, resolvedAt: last.closeTime, exitPrice: last.close, resultR };
           errors.push(`${symbol}: свічок від входу вже немає, позицію закрито за часом за останньою ціною`);
         }
@@ -3412,6 +3498,222 @@ export class Engine extends DurableObject<Env> {
       errors: errors.slice(0, 20),
     };
     await this.logRun("bot", started, detail, errors.length && !seen.length && !closedTrades ? errors.join("; ") : null, "crypto");
+  }
+
+
+  // ── Breakout Retest ───────────────────────────────────────────────────────
+
+  /** Список найгарячіших монет бота: те, що зберіг останній крок `bot:rts:list`. */
+  private async retestList_(): Promise<{ symbols: string[]; at: number; error: string | null }> {
+    const stored = await this.ctx.storage.get<{ symbols: string[]; at: number; error?: string | null }>(RETEST_LIST_KEY);
+    return { symbols: stored?.symbols ?? [], at: stored?.at ?? 0, error: stored?.error ?? null };
+  }
+
+  /**
+   * Кроки бота пробою з відкатом на цикл. Як і бот стрибків, він ходить у КОЖНОМУ циклі, а не раз на
+   * годину: лімітка живе півгодини, відкат після пробою триває хвилини, і пропущений цикл — це
+   * пропущений вхід.
+   *
+   * Вимкнений бот нових ліміток не ставить, але відкриті позиції доводить до виходу, тож крок run
+   * лишається, поки є що супроводжувати; список і сканування при цьому не робляться взагалі.
+   */
+  private async retestSteps(): Promise<string[]> {
+    const values = Object.fromEntries(await this.settingsMap());
+    if (values[botEnabledKey("rts")] === "off") {
+      const active = await this.env.DB.prepare("SELECT 1 AS x FROM bot_orders WHERE bot = 'rts' AND status IN ('pending', 'open') LIMIT 1").first<{ x: number }>();
+      return active ? ["bot:rts:run"] : [];
+    }
+    const cfg = retestConfig(values);
+    const parts = Math.max(1, Math.ceil(cfg.topN / cfg.chunk));
+    return ["bot:rts:list", ...Array.from({ length: parts }, (_, i) => `bot:rts:data:${i}`), "bot:rts:run"];
+  }
+
+  /**
+   * Список монет бота: топ за обігом за добу з тікерів Bybit (один запит на цикл).
+   *
+   * Чому окремий крок, а не спільний `bot:universe`: той список — топ за капіталізацією з CoinGecko,
+   * він оновлюється раз на добу й відповідає на інше питання. Тут потрібні монети, де торгують
+   * ЗАРАЗ, і саме обіг за добу їх показує. Контракти (щоб відкинути акції, ETF і стейблкоїни)
+   * беруться раз на добу й лежать у сховищі.
+   */
+  private async retestList(now: number): Promise<void> {
+    const values = Object.fromEntries(await this.settingsMap());
+    if (values[botEnabledKey("rts")] === "off") return;
+    const cfg = retestConfig(values);
+    const cached = await this.ctx.storage.get<{ at: number; list: { symbol: string; baseCoin: string }[] }>(RETEST_INSTRUMENTS_KEY);
+    const stored = await this.retestList_();
+    try {
+      let instruments = cached?.list ?? [];
+      if (!instruments.length || now - (cached?.at ?? 0) > 24 * HOUR) {
+        instruments = await new BybitLinear(this.http).linearUsdt();
+        if (instruments.length) await this.ctx.storage.put(RETEST_INSTRUMENTS_KEY, { at: now, list: instruments });
+      }
+      const tickers = await new BybitLinear(this.http).turnovers();
+      const symbols = hotUniverse(tickers, instruments, cfg.topN);
+      if (!symbols.length) throw new Error("біржа не віддала жодного контракту з обігом");
+      await this.ctx.storage.put(RETEST_LIST_KEY, { at: now, symbols, error: null });
+    } catch (e) {
+      // Старий список краще за порожній: пробій шукається на тих самих монетах, що були гарячими годину тому.
+      await this.ctx.storage.put(RETEST_LIST_KEY, { at: stored.at, symbols: stored.symbols, error: String(e).slice(0, 300) });
+    }
+  }
+
+  /**
+   * Частина списку: свічки 15m кожної монети порції й найсвіжіший пробій у кожній.
+   *
+   * Чому список ділиться на порції: кожен запуск будильника має власні ліміти (50 зовнішніх запитів,
+   * 50 звернень до D1, 10 мс процесора), а тут на монету йде один запит свічок і прохід по вікну.
+   */
+  private async retestData(index: number, now: number): Promise<void> {
+    const values = Object.fromEntries(await this.settingsMap());
+    if (values[botEnabledKey("rts")] === "off") return;
+    const cfg = retestConfig(values);
+    const symbols = (await this.retestList_()).symbols.slice(index * cfg.chunk, (index + 1) * cfg.chunk);
+    if (!symbols.length) return;
+    const market = this.botMarket();
+    const part: { finds: RetestFind[]; errors: string[] } = { finds: [], errors: [] };
+    // Не більше трьох монет одночасно, як у скані: спільні IP Cloudflare легко впираються в ліміт частоти Bybit.
+    for (let i = 0; i < symbols.length; i += 3) {
+      await Promise.all(
+        symbols.slice(i, i + 3).map(async (symbol) => {
+          try {
+            const m15 = await market.candles(symbol, "15m", RETEST_M15_LIMIT);
+            const find = latestBreakout(symbol, m15, cfg, now);
+            if (find) part.finds.push(find);
+          } catch (e) {
+            part.errors.push(`${symbol}: ${String(e)}`.slice(0, 200));
+          }
+        }),
+      );
+    }
+    if (part.finds.length || part.errors.length) await this.ctx.storage.put(RETEST_PART_KEY(index), part);
+  }
+
+  /**
+   * Крок бота: супровід ліміток і позицій минулого циклу, потім нові лімітки під свіжими максимумами.
+   *
+   * Ордери лежать у спільному `bot_orders`, як у ботів «труби» й Volume Profile, тож і супровід
+   * спільний (`botMaintain`): невиконана лімітка знімається, а позиція ведеться за свічками 15m.
+   * Різниця одна, і вона з правил користувача: вихід за часом спрацьовує, лише коли позиція в плюсі.
+   * Паперова торгівля: на біржу нічого не йде.
+   */
+  private async retestRun(now: number): Promise<void> {
+    const id = "rts" as const;
+    const started = Date.now();
+    const db = this.env.DB;
+    const values = Object.fromEntries(await this.settingsMap());
+    const cfg = retestConfig(values);
+    const enabled = values[botEnabledKey(id)] !== "off";
+    const fees = botFees(values);
+    await this.ctx.storage.put(`bot-last:${id}`, now);
+    const iso = (t: number) => new Date(t).toISOString();
+
+    const { statements, resolved, open, errors } = await this.botMaintain(id, "retest", fees, now, {
+      profitOnlyTimeout: true,
+      hardHoldMs: cfg.hardHoldHours > 0 ? cfg.hardHoldHours * HOUR : 0,
+    });
+
+    // Сетапи, які знайшли кроки сканування цього циклу.
+    const partKeys = Array.from({ length: Math.max(1, Math.ceil(cfg.topN / cfg.chunk)) }, (_, i) => RETEST_PART_KEY(i));
+    const stored = await this.ctx.storage.get<{ finds: RetestFind[]; errors: string[] }>(partKeys);
+    const finds: RetestFind[] = [];
+    for (const [, part] of stored) {
+      finds.push(...part.finds);
+      errors.push(...part.errors);
+    }
+    if (stored.size) await this.ctx.storage.delete([...stored.keys()]);
+
+    // Пауза по монеті: від останньої ВИКОНАНОЇ угоди, бо саме вона означає, що бот уже спробував.
+    const cooldownUntil = new Map<string, number>();
+    if (cfg.cooldownHours > 0 && finds.length) {
+      const rows = await db
+        .prepare("SELECT symbol, MAX(filled_at) AS at FROM bot_orders WHERE bot = ? AND filled_at >= ? GROUP BY symbol")
+        .bind(id, iso(now - cfg.cooldownHours * HOUR))
+        .all<{ symbol: string; at: string }>();
+      for (const r of rows.results) cooldownUntil.set(r.symbol, retestCooldownEnd(Date.parse(r.at), cfg));
+    }
+
+    const list = await this.retestList_();
+    const rank = new Map(list.symbols.map((s, i) => [s, i + 1]));
+    const openSymbols = new Set(open.map((o) => o.symbol));
+    const plan = planRetest(finds, cfg, { open: open.length, maxPositions: cfg.maxPositions, openSymbols, cooldownUntil, enabled, now, rank });
+
+    const insert = db.prepare(
+      `INSERT INTO bot_orders (bot, desk, created_at, symbol, side, bias, near, rank, price, atr, entry, stop, target, expires_at, max_hold_hours, body)
+       VALUES (?, 'crypto', ?, ?, ?, 'neutral', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    let placed = 0;
+    const setups: RetestCycleDetail["setups"] = [];
+    for (const item of plan) {
+      const { find, order } = item;
+      if (order) {
+        const body: RetestOrderBody = {
+          v: 1,
+          setup: {
+            at: iso(find.at),
+            ageBars: find.ageBars,
+            prevHigh: find.prevHigh,
+            peak: find.peak,
+            rangeAtr: find.rangeAtr,
+            breakPct: find.breakPct,
+            price: find.lastPrice,
+            gapPct: order.gapPct,
+            turnoverM: find.turnoverM,
+            targetR: order.targetR,
+          },
+          cfg: {
+            lookback: cfg.lookback,
+            entryPullback: cfg.entryPullback,
+            targetGap: cfg.targetGap,
+            stopAtr: cfg.stopAtr,
+            maxHoldHours: cfg.maxHoldHours,
+            hardHoldHours: cfg.hardHoldHours,
+          },
+        };
+        statements.push(
+          insert.bind(
+            id, iso(now), find.symbol, order.side, item.rank || 99, find.lastPrice, find.atr15, order.entry, order.stop, order.target,
+            iso(now + cfg.orderTtlMin * 60_000), cfg.maxHoldHours, JSON.stringify(body),
+          ),
+        );
+        placed++;
+      }
+      setups.push({
+        symbol: find.symbol,
+        rank: item.rank,
+        side: find.side,
+        at: iso(find.at),
+        ageBars: find.ageBars,
+        rangeAtr: find.rangeAtr,
+        breakPct: find.breakPct,
+        gapPct: item.order?.gapPct ?? null,
+        targetR: item.order?.targetR ?? null,
+        turnoverM: find.turnoverM,
+        decision: item.decision,
+      });
+    }
+
+    let note: string | null = null;
+    if (!enabled) note = "бот вимкнено: нові лімітки не ставляться, відкриті позиції доводяться до закриття";
+    else if (!list.symbols.length) note = "список монет порожній: біржа не віддала обігів";
+    else if (!finds.length) note = "пробоїв у цьому циклі немає";
+
+    if (statements.length) await db.batch(statements);
+
+    const detail: RetestCycleDetail = {
+      bot: id,
+      setups: setups.slice(0, 40),
+      universe: { size: list.symbols.length, at: list.at ? iso(list.at) : null, top: list.symbols.slice(0, 10), error: list.error },
+      scanned: { symbols: list.symbols.length, parts: stored.size },
+      resolved,
+      placed,
+      open: open.length + placed,
+      note,
+      errors: errors.slice(0, 20),
+      bias: null,
+      chosen: plan.filter((p) => p.decision === "placed").map((p) => p.find.symbol),
+    };
+    await this.logRun("bot", started, detail, errors.length && !setups.length && !resolved.target && !resolved.stop && !resolved.timeout ? errors.join("; ") : null, "crypto");
   }
 
   /**

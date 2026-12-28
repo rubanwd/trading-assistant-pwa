@@ -59,6 +59,38 @@ export function topUniverse(rows: CapRow[], instruments: LinearInstrument[], n: 
   return out;
 }
 
+/** Рядок тікерів біржі: обіг за добу по кожному контракту. */
+export interface TurnoverRow {
+  symbol: string;
+  turnover24h: number;
+  change24hPct?: number | null;
+}
+
+/**
+ * «Найгарячіші» монети: топ-n безстрокових USDT-контрактів за обігом за добу.
+ *
+ * Чому не за капіталізацією, як у решти ботів: бот Breakout Retest шукає пробій там, де зараз
+ * торгують, а не там, де велика монета. Обіг біржа віддає одним запитом і він змінюється щодня,
+ * тож список оновлюється кожного циклу й не потребує CoinGecko.
+ *
+ * `instruments` — ті самі контракти, що й у решти ботів (без акцій і ETF); стейблкоїни, золото й
+ * обгортки викидаються за базовою монетою: пара USDC/USDT має величезний обіг і нульовий рух.
+ */
+export function hotUniverse(tickers: TurnoverRow[], instruments: LinearInstrument[], n: number): string[] {
+  const base = new Map(instruments.map((i) => [i.symbol, i.baseCoin.toUpperCase()]));
+  const plain = (coin: string) => coin.replace(/^1000+/, "").replace(/1000+$/, "");
+  return [...tickers]
+    .filter((t) => {
+      const coin = base.get(t.symbol);
+      if (!coin || !Number.isFinite(t.turnover24h) || t.turnover24h <= 0) return false;
+      const bare = plain(coin);
+      return !STABLE.has(coin) && !STABLE.has(bare) && !WRAPPED.has(coin) && !WRAPPED.has(bare) && !GOLD.has(coin) && !GOLD.has(bare);
+    })
+    .sort((a, b) => b.turnover24h - a.turnover24h || a.symbol.localeCompare(b.symbol))
+    .slice(0, n)
+    .map((t) => t.symbol);
+}
+
 /** Монети за капіталізацією з CoinGecko: одна сторінка на 100 рядків, цього вистачає на топ-30 без стейблкоїнів. */
 export async function marketCaps(fetcher: FetchLike, key?: string): Promise<CapRow[]> {
   const res = await fetcher("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&page=1", {

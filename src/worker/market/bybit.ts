@@ -90,6 +90,31 @@ export class BybitLinear implements MarketData {
     return out;
   }
 
+  /**
+   * Обіг і рух за добу по всіх безстрокових контрактах одним запитом: з них будується список
+   * «найгарячіших» монет бота Breakout Retest. Той самий ендпоінт, що й у funding(), але потрібні
+   * тут інші поля, а запит коштує один на цикл.
+   */
+  async turnovers(): Promise<{ symbol: string; turnover24h: number; change24hPct: number | null; lastPrice: number | null }[]> {
+    const res = await this.get<{ list: { symbol: string; turnover24h?: string; price24hPcnt?: string; lastPrice?: string }[] }>("/v5/market/tickers", {
+      category: "linear",
+    });
+    const out: { symbol: string; turnover24h: number; change24hPct: number | null; lastPrice: number | null }[] = [];
+    for (const t of res.list) {
+      const turnover = Number(t.turnover24h);
+      if (!Number.isFinite(turnover)) continue;
+      const change = Number(t.price24hPcnt);
+      const price = Number(t.lastPrice);
+      out.push({
+        symbol: t.symbol,
+        turnover24h: turnover,
+        change24hPct: Number.isFinite(change) ? Number((change * 100).toFixed(2)) : null,
+        lastPrice: Number.isFinite(price) ? price : null,
+      });
+    }
+    return out;
+  }
+
   async openInterest(symbol: string, points: number): Promise<OpenInterestPoint[]> {
     const res = await this.get<{ list: { openInterest: string; timestamp: string }[] }>("/v5/market/open-interest", {
       category: "linear",

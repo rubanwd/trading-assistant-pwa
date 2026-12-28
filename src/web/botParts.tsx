@@ -25,6 +25,7 @@ export const WORD: Record<BotMode, { one: string; many: string; gen: string; nea
   counter: { one: "лімітка", many: "лімітки", gen: "ліміток", near: "лімітка", far: "лімітка", Many: "Лімітки" },
   event: { one: "позиція", many: "позиції", gen: "позицій", near: "позиція", far: "позиція", Many: "Позиції" },
   spike: { one: "позиція", many: "позиції", gen: "позицій", near: "позиція", far: "позиція", Many: "Позиції" },
+  retest: { one: "лімітка", many: "лімітки", gen: "ліміток", near: "лімітка", far: "лімітка", Many: "Лімітки" },
 };
 
 /** Підсумок групи ордерів бота (як TubeGroup у рушії): R після комісій. */
