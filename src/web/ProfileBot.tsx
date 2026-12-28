@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, ProfileConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, Fold, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -231,7 +231,16 @@ function Header({ d }: { d: Page }) {
           {d.enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{d.bot.summary}</p>
+      <Fold brief={d.bot.summary}>
+        <p style={{ ...dim, fontSize: 12 }}>
+          Щогодини {cfg.pickN} з {cfg.topN} монет · профіль за {cfg.profileHours} год ({cfg.bins} смуг, зона {cfg.valueAreaPct}%) · стоп {cfg.stopAtr} ATR 1h · {w.one} не далі{" "}
+          {cfg.maxEdgeAtr} ATR від ціни · {cfg.entryMode === "fade" ? `тейк POC, не менше ${cfg.minTargetR}R` : `тейк ${cfg.targetR}R`} · до {cfg.maxHoldHours} год · до{" "}
+          {cfg.maxPositions} позицій · ризик {d.riskPct}% на угоду
+          {cfg.balanceMax > 0 ? ` · зона не ширша за ${Math.round(cfg.balanceMax * 100)}% діапазону` : ""}
+          {cfg.trendOnly ? " · лише в бік руху" : ""}
+          {cfg.skipNeutral ? " · без ринку без напрямку" : ""}
+        </p>
+      </Fold>
       {last ? (
         <>
           <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -250,14 +259,6 @@ function Header({ d }: { d: Page }) {
       ) : (
         <p style={dim}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</p>
       )}
-      <p style={{ ...dim, fontSize: 12 }}>
-        Щогодини {cfg.pickN} з {cfg.topN} монет · профіль за {cfg.profileHours} год ({cfg.bins} смуг, зона {cfg.valueAreaPct}%) · стоп {cfg.stopAtr} ATR 1h · {w.one} не далі{" "}
-        {cfg.maxEdgeAtr} ATR від ціни · {cfg.entryMode === "fade" ? `тейк POC, не менше ${cfg.minTargetR}R` : `тейк ${cfg.targetR}R`} · до {cfg.maxHoldHours} год · до{" "}
-        {cfg.maxPositions} позицій · ризик {d.riskPct}% на угоду
-        {cfg.balanceMax > 0 ? ` · зона не ширша за ${Math.round(cfg.balanceMax * 100)}% діапазону` : ""}
-        {cfg.trendOnly ? " · лише в бік руху" : ""}
-        {cfg.skipNeutral ? " · без ринку без напрямку" : ""}
-      </p>
     </section>
   );
 }

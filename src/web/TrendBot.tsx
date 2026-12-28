@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, TrendBasketConfig } from "../shared/bots";
 import { TREND_BACKTEST } from "../shared/tubeBacktest";
-import { LiveSwitch, PERIODS, SIDE, type Period } from "./botParts";
+import { Fold, LiveSwitch, PERIODS, SIDE, type Period } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -71,13 +71,14 @@ function Header({ d }: { d: Page }) {
           {d.enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={dim}>{d.bot.summary}</p>
-      <p style={{ ...p, fontSize: 13 }}>
-        Раз на добу після 00:00 UTC: {cfg.topN} найбільших монет з контрактом на Bybit. Закриття вчорашньої доби вище середньої за {cfg.smaDays} діб — лонг
-        {cfg.sides === "both" ? ", нижче — шорт" : ", нижче — без позиції"}. Частка = (1/{cfg.topN}) × {cfg.targetVol} / річна волатильність монети за {cfg.volDays} діб, не більше{" "}
-        {Math.round(200 / cfg.topN)}% капіталу; разом не більше 100%. Частка міняється, лише коли ціль відійшла більше ніж на {Math.round(cfg.band * 100)}%. Виконання за марк-ціною,
-        комісія taker {d.takerPct}%, фандинг за ставками Bybit.
-      </p>
+      <Fold brief={d.bot.summary}>
+        <p style={{ ...p, fontSize: 13 }}>
+          Раз на добу після 00:00 UTC: {cfg.topN} найбільших монет з контрактом на Bybit. Закриття вчорашньої доби вище середньої за {cfg.smaDays} діб — лонг
+          {cfg.sides === "both" ? ", нижче — шорт" : ", нижче — без позиції"}. Частка = (1/{cfg.topN}) × {cfg.targetVol} / річна волатильність монети за {cfg.volDays} діб, не більше{" "}
+          {Math.round(200 / cfg.topN)}% капіталу; разом не більше 100%. Частка міняється, лише коли ціль відійшла більше ніж на {Math.round(cfg.band * 100)}%. Виконання за марк-ціною,
+          комісія taker {d.takerPct}%, фандинг за ставками Bybit.
+        </p>
+      </Fold>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Остання доба: {day(d.last.at)}, {time(d.last.at)}

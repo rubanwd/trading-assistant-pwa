@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, SpikeConfig } from "../shared/bots";
-import { Backtest, LiveSwitch, PERIODS, SIDE, type Period, type Side } from "./botParts";
+import { Backtest, Fold, LiveSwitch, PERIODS, SIDE, type Period, type Side } from "./botParts";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, secondary, signed, time, tone } from "./ui";
 import { Meter, Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
@@ -110,33 +110,34 @@ function Header({ d }: { d: Page }) {
           {d.enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={dim}>{d.bot.summary}</p>
-      <p style={{ ...p, fontSize: 13 }}>
-        Бот щопівгодини перебирає всі {cfg.topN} монет свого списку (топ за капіталізацією з контрактом на Bybit) і шукає свічку 5m, у якій обсяг не менше{" "}
-        <b>{cfg.minVolMult}×</b> середнього за {hours} год, а рух не менше {cfg.minMoveMult}× типового
-        {cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше {cfg.minMovePct}% абсолютних. Новин бот не читає взагалі: такий стрибок сам собою
-        означає, що хтось уже торгує подію, і бот іде за рухом, не знаючи заголовка. Моделі в ньому теж немає — усе рахує код.
-      </p>
-      <p style={{ ...p, fontSize: 13 }}>
-        {cfg.minTurnoverM > 0 ? (
-          <>
-            Монета мусить мати обіг <b>не менше {cfg.minTurnoverM} млн USDT</b> за ці {hours} год. Це головне сито бота й єдине, що відділяє його перевагу від нуля: у
-            бектесті без порога бот робить 2.65 угоди на добу з результатом +0.001R на угоду (тестовий рік −0.014R), з порогом 50 млн — 1.35 угоди й +0.034R, з порогом
-            250 млн — 0.45 угоди й +0.086R. Частоту тут можна купити тільки перевагою, і навпаки.
-          </>
-        ) : (
-          <>
-            Порога обігу <b>немає</b> (spk_min_turnover_m = 0): бот бере стрибки на будь-якій монеті списку. Так виходить 2.65 угоди на добу замість 1.35, але бектест на
-            цих налаштуваннях дає +0.001R на угоду (95% ДІ −0.030…0.030) і −0.014R на тестовому році, тобто очікування нульове.
-          </>
-        )}
-      </p>
-      <p style={{ ...p, fontSize: 13 }}>
-        Стрибок старший за {cfg.maxAgeMin} хв в угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік стрибка" : "проти стрибка"} за ціною на момент
-        рішення, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R, найдовше {cfg.maxHoldHours} год; та сама монета після угоди відпочиває{" "}
-        {cfg.cooldownHours} год. Разом до {cfg.maxPositions} {cfg.maxPositions === 1 ? "позиції" : "позицій"}
-        {cfg.sides === "both" ? "" : cfg.sides === "long" ? ", лише лонги" : ", лише шорти"}. Коли стрибків більше, ніж вільних місць, бот бере найсильніші за обсягом.
-      </p>
+      <Fold brief={d.bot.summary}>
+        <p style={{ ...p, fontSize: 13 }}>
+          Бот щопівгодини перебирає всі {cfg.topN} монет свого списку (топ за капіталізацією з контрактом на Bybit) і шукає свічку 5m, у якій обсяг не менше{" "}
+          <b>{cfg.minVolMult}×</b> середнього за {hours} год, а рух не менше {cfg.minMoveMult}× типового
+          {cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше {cfg.minMovePct}% абсолютних. Новин бот не читає взагалі: такий стрибок сам собою
+          означає, що хтось уже торгує подію, і бот іде за рухом, не знаючи заголовка. Моделі в ньому теж немає — усе рахує код.
+        </p>
+        <p style={{ ...p, fontSize: 13 }}>
+          {cfg.minTurnoverM > 0 ? (
+            <>
+              Монета мусить мати обіг <b>не менше {cfg.minTurnoverM} млн USDT</b> за ці {hours} год. Це головне сито бота й єдине, що відділяє його перевагу від нуля: у
+              бектесті без порога бот робить 2.65 угоди на добу з результатом +0.001R на угоду (тестовий рік −0.014R), з порогом 50 млн — 1.35 угоди й +0.034R, з порогом
+              250 млн — 0.45 угоди й +0.086R. Частоту тут можна купити тільки перевагою, і навпаки.
+            </>
+          ) : (
+            <>
+              Порога обігу <b>немає</b> (spk_min_turnover_m = 0): бот бере стрибки на будь-якій монеті списку. Так виходить 2.65 угоди на добу замість 1.35, але бектест на
+              цих налаштуваннях дає +0.001R на угоду (95% ДІ −0.030…0.030) і −0.014R на тестовому році, тобто очікування нульове.
+            </>
+          )}
+        </p>
+        <p style={{ ...p, fontSize: 13 }}>
+          Стрибок старший за {cfg.maxAgeMin} хв в угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік стрибка" : "проти стрибка"} за ціною на момент
+          рішення, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R, найдовше {cfg.maxHoldHours} год; та сама монета після угоди відпочиває{" "}
+          {cfg.cooldownHours} год. Разом до {cfg.maxPositions} {cfg.maxPositions === 1 ? "позиції" : "позицій"}
+          {cfg.sides === "both" ? "" : cfg.sides === "long" ? ", лише лонги" : ", лише шорти"}. Коли стрибків більше, ніж вільних місць, бот бере найсильніші за обсягом.
+        </p>
+      </Fold>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Останній крок: {day(d.last.at)}, {time(d.last.at)} · просканував {d.last.detail.scanned?.symbols ?? "—"} монет · стрибків {d.last.detail.spikes.length} ·
