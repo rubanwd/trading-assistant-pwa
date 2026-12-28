@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, RetestConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
+import { Backtest, Fold, GroupLine, LiveSwitch, OUTCOME, PERIODS, SIDE, type Group, type Outcome, type Period, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -142,7 +142,11 @@ function Header({ d }: { d: Page }) {
           {d.enabled ? "працює" : "вимкнено"}
         </Pill>
       </div>
-      <p style={{ ...dim, fontSize: 13 }}>{d.bot.summary}</p>
+      <Fold brief={d.bot.summary}>
+        <p style={{ ...dim, fontSize: 12 }}>
+          {rule(d.config)} · ризик {d.riskPct}% на угоду
+        </p>
+      </Fold>
       {!d.enabled && (
         <p style={{ ...p, fontSize: 12, color: c.orange }}>
           Бот вимкнено стартово: бектест за три роки дав −0.305R на угоду, і довірчий інтервал нуля не накриває (див. картку бектесту нижче). Вмикається в
@@ -164,9 +168,6 @@ function Header({ d }: { d: Page }) {
       ) : (
         <p style={dim}>Бот ще не працював: перший цикл почнеться з найближчим запуском рушія.</p>
       )}
-      <p style={{ ...dim, fontSize: 12 }}>
-        {rule(d.config)} · ризик {d.riskPct}% на угоду
-      </p>
     </section>
   );
 }
