@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { BOTS, type BotId, type BotMode } from "../shared/bots";
+import { BOTS, botResultPct, type BotId, type BotMode, type BotRankInput } from "../shared/bots";
 import {
   EXCHANGE_NAME,
+  LIVE_ENABLED_KEY,
   LIVE_EXCHANGES,
   LIVE_STATUSES,
   MARGIN_MODES,
@@ -56,10 +57,14 @@ interface LiveBotItem {
   live: LiveConfig;
   paperEnabled: boolean;
   last: LiveCycle | null;
+  /** Паперовий результат бота за 30 днів у формі `/api/bots`: з нього `botResultPct` рахує відсоток. */
+  rank: BotRankInput;
 }
 
 interface LiveList {
   enabled: boolean;
+  /** Ризик на угоду: переводить R у % капіталу, щоб ботів обох обліків можна було ставити поруч. */
+  riskPct: number;
   keys: Record<LiveExchange, ExchangeKeyState>;
   bots: LiveBotItem[];
   blocked: { id: string; name: string; why: string }[];
@@ -419,81 +424,234 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
   );
 }
 
+/** Стан розділу одним рядком: що зараз відбувається з реальними грошима. */
+function liveState(list: LiveList) {
+  const ready = list.bots.filter((b) => b.live.status !== "off");
+  const running = ready.filter((b) => b.live.status === "running");
+  const paused = ready.filter((b) => b.live.status === "paused");
+  const noKey = ready.filter((b) => !list.keys[b.live.exchange].set);
+  if (!list.enabled) return { ready, running, paused, noKey, color: c.faint, word: "вимкнено", short: ready.length ? `${ready.length} налаштовано, ордери не йдуть` : "жодного бота" };
+  if (noKey.length === ready.length && ready.length) return { ready, running, paused, noKey, color: c.orange, word: "без ключів", short: "ордери не йдуть" };
+  if (running.length) return { ready, running, paused, noKey, color: c.up, word: "торгує", short: `${running.length} на біржі${paused.length ? `, ${paused.length} на паузі` : ""}` };
+  if (paused.length) return { ready, running, paused, noKey, color: c.orange, word: "на паузі", short: "лише супровід відкритого" };
+  return { ready, running, paused, noKey, color: c.orange, word: "увімкнено", short: "жодного бота не взято" };
+}
+
+/**
+ * Індикатор угорі списку: один рядок, що веде на сторінку налаштувань розділу.
+ *
+ * Чому саме так, а не картка з текстом: стан тут складається з двох незалежних речей — головного
+ * вимикача й станів окремих ботів, — і пояснювати їх щоразу на головному екрані зайве. Рядок каже,
+ * чи йдуть ордери на біржу; усе, чим це змінюється (вимикач і ключі), живе за одним дотиком.
+ */
+function LiveBar({ list, onOpen }: { list: LiveList; onOpen: () => void }) {
+  const st = liveState(list);
+  return (
+    <button
+      type="button"
+      className="press"
+      onClick={onOpen}
+      aria-label={`Реальні гроші: ${st.word}. Відкрити налаштування розділу`}
+      style={{
+        display: "flex",
+        alignItems: "center",
+        gap: 10,
+        width: "100%",
+        minHeight: 56,
+        padding: "10px 14px",
+        borderRadius: 14,
+        border: `1px solid ${st.color}55`,
+        background: `${st.color}14`,
+        color: c.ink,
+        font: "inherit",
+        textAlign: "left",
+        cursor: "pointer",
+      }}
+    >
+      <span aria-hidden style={{ width: 9, height: 9, borderRadius: 999, background: st.color, boxShadow: list.enabled ? `0 0 8px ${st.color}` : undefined, flex: "0 0 auto" }} />
+      <span style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0, flex: 1 }}>
+        <span style={{ fontSize: 15, fontWeight: 700 }}>
+          Реальні гроші: <span style={{ color: st.color }}>{st.word}</span>
+        </span>
+        <span style={{ ...dim, fontSize: 12 }}>{st.short} · ключі й вимикач тут</span>
+      </span>
+      <span aria-hidden style={{ color: c.faint, fontSize: 20 }}>›</span>
+    </button>
+  );
+}
+
+/**
+ * Сторінка налаштувань розділу: головний вимикач і ключі бірж.
+ *
+ * Вимикач один на всіх ботів і стоїть окремо від їхніх станів навмисно: у кожного бота свій стан
+ * (працює / на паузі / вимкнено), і налаштовувати їх можна заздалегідь, не ризикуючи грошима. Цей
+ * вимикач — останні двері перед біржею й аварійна зупинка: глушить усіх одразу, не чіпаючи
+ * налаштувань. Тому «вимкнено» — нормальний стан і для рахунку з уже доданим ботом.
+ */
+function SetupView({ list, onSaved, onBack }: { list: LiveList; onSaved: (list: LiveList) => void; onBack: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  const st = liveState(list);
+  const names = (xs: LiveBotItem[]) => xs.map((b) => b.name).join(", ");
+
+  const flip = async (value: boolean) => {
+    setBusy(true);
+    setNote(null);
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ [LIVE_ENABLED_KEY]: value ? "on" : "off" }),
+      });
+      onSaved({ ...list, enabled: value });
+      setConfirm(false);
+    } catch (e) {
+      setNote(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const text = !list.enabled
+    ? st.ready.length
+      ? `Ордери на біржу не йдуть — навіть від ${st.ready.length === 1 ? "бота" : `ботів (${st.ready.length})`} ${names(st.ready)}, ${st.ready.length === 1 ? "якого ти вже налаштував" : "яких ти вже налаштував"}. Налаштувати бота й пустити його гроші на біржу — два різні кроки, і другий робиться цим вимикачем.`
+      : "Ордери на біржу не йдуть, і жоден бот не взятий у реальну торгівлю. Спершу ввімкни реальну торгівлю в потрібного бота на його сторінці, потім поверни цей вимикач."
+    : st.running.length
+      ? `${st.running.length === 1 ? "Бот" : `Боти (${st.running.length})`} ${names(st.running)} ${st.running.length === 1 ? "шле" : "шлють"} ордери на справжній рахунок.${st.paused.length ? ` ${names(st.paused)} на паузі: відкрите ведеться, нових входів немає.` : ""}`
+      : st.paused.length
+        ? `Усі боти розділу на паузі (${names(st.paused)}): відкрите на біржі ведеться далі — стоп підтягується, вихід виконується, — а нових входів немає.`
+        : "Вимикач увімкнено, але жоден бот не взятий у реальну торгівлю, тож на біржу все одно нічого не йде.";
+
+  return (
+    <>
+      <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>← Усі боти</button>
+
+      <section style={{ ...card, borderColor: `${st.color}55` }} className="rise">
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <h2 style={h2}>Головний вимикач</h2>
+          <span style={{ marginLeft: "auto" }}>
+            <Pill color={st.color} solid={!!st.running.length}>{list.enabled ? "увімкнено" : "вимкнено"}</Pill>
+          </span>
+        </div>
+        <p style={{ ...dim, fontSize: 13 }}>
+          Один вимикач на весь розділ: поки він вимкнений, жоден бот не виставить ордера, хоч би що стояло в нього на сторінці. Він же аварійна зупинка — глушить усіх одразу, не
+          змінюючи їхніх налаштувань. Той самий вимикач є в «Налаштуваннях» → «Трейдінг».
+        </p>
+        <p style={{ ...p, fontSize: 13, color: list.enabled ? st.color : c.ink }}>{text}</p>
+        {!!st.noKey.length && <p style={{ ...dim, fontSize: 13, color: c.orange }}>Без ключів біржі: {names(st.noKey)}. Такий бот нічого не виставить, поки ключі не додані нижче.</p>}
+
+        {list.enabled ? (
+          <button type="button" style={{ ...secondary, color: c.down, borderColor: `${c.down}55` }} disabled={busy} onClick={() => void flip(false)}>
+            Зупинити все
+          </button>
+        ) : confirm ? (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <p style={{ ...p, fontSize: 13, color: c.orange }}>
+              Після цього {st.ready.length ? `${names(st.ready)} почне ставити ордери` : "боти, яких ти ввімкнеш, ставитимуть ордери"} справжніми грошима з рахунку біржі.
+              Виконаний ордер цей вимикач уже не скасує — він лише припиняє нові.
+            </p>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" style={{ ...primary, background: c.down, flex: 1 }} disabled={busy} onClick={() => void flip(true)}>Так, реальні гроші</button>
+              <button type="button" style={secondary} disabled={busy} onClick={() => setConfirm(false)}>Скасувати</button>
+            </div>
+          </div>
+        ) : (
+          <button type="button" style={secondary} disabled={busy} onClick={() => setConfirm(true)}>Увімкнути реальну торгівлю</button>
+        )}
+        {note && <p style={{ ...dim, fontSize: 13, color: c.down }}>{note}</p>}
+
+        <p style={{ ...dim, fontSize: 12, color: c.orange }}>
+          Жоден бот проєкту не має підтвердженої переваги: за перший місяць форвард-тесту чотири R-боти дали −37.33R на 365 угодах. Увімкнення реальної торгівлі не робить
+          стратегію прибутковою — воно робить збиток справжнім. Починай з одного бота, найменшого капіталу й стану «на паузі».
+        </p>
+      </section>
+
+      <ExchangeKeys />
+    </>
+  );
+}
+/** Сторінка налаштувань розділу відкривається тим самим роутером, що й боти: `?live=setup`. */
+export const LIVE_SETUP_ID = "setup";
+
 /** Розділ «Трейдінг». */
 export function Trading({ openId, onOpen }: { openId: string | null; onOpen: (id: string | null) => void }) {
   const [list, setList] = useState<LiveList | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const setup = openId === LIVE_SETUP_ID;
   useEffect(() => {
-    if (openId) return;
+    if (openId && !setup) return;
     api<LiveList>("/api/live").then(setList, (e) => setError(String(e)));
-  }, [openId]);
+  }, [openId, setup]);
 
-  if (openId && BOTS.some((b) => b.id === openId)) return <BotView key={openId} id={openId as BotId} onBack={() => onOpen(null)} />;
+  if (openId && !setup && BOTS.some((b) => b.id === openId)) return <BotView key={openId} id={openId as BotId} onBack={() => onOpen(null)} />;
   if (error) return <section style={card}><p style={{ ...p, color: c.down }}>{error}</p></section>;
   if (!list) return <section style={card}><Skeleton height={80} /></section>;
+  if (setup) return <SetupView list={list} onSaved={setList} onBack={() => onOpen(null)} />;
 
-  const on = list.bots.filter((b) => b.live.status !== "off");
-  const off = list.bots.filter((b) => b.live.status === "off");
+  // Порядок усередині обох списків один: прибутковіші вище, боти без результату — після них.
+  const byResult = (a: LiveBotItem, b: LiveBotItem) => {
+    const x = botResultPct(a.rank, list.riskPct);
+    const y = botResultPct(b.rank, list.riskPct);
+    if (x === null || y === null) return x === y ? 0 : x === null ? 1 : -1;
+    return y - x;
+  };
+  const on = list.bots.filter((b) => b.live.status !== "off").sort(byResult);
+  const off = list.bots.filter((b) => b.live.status === "off").sort(byResult);
 
   return (
     <>
-      <section style={{ ...card, borderColor: list.enabled ? `${c.up}55` : c.line }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-          <h2 style={h2}>Реальні гроші</h2>
-          <span style={{ marginLeft: "auto" }}>
-            <Pill color={list.enabled ? c.up : c.faint} solid={list.enabled}>{list.enabled ? "увімкнено" : "вимкнено"}</Pill>
-          </span>
-        </div>
-        <p style={{ ...dim, fontSize: 13 }}>
-          Тут боти торгують на справжньому рахунку. Правила ті самі, що в розділі «Боти»: бот рахує намір, а цей розділ його повторює на біржі — ті самі ордери, ті самі стопи й тейки.
-          Головний вимикач — у «Налаштуваннях» → «Трейдінг».
-        </p>
-        <p style={{ ...dim, fontSize: 12, color: c.orange }}>
-          Жоден бот проєкту не має підтвердженої переваги: за перший місяць форвард-тесту чотири R-боти дали −37.33R на 365 угодах. Увімкнення реальної торгівлі не робить стратегію
-          прибутковою — воно робить збиток справжнім. Починай з одного бота, найменшого капіталу й стану «на паузі».
-        </p>
-        <div style={{ display: "flex", gap: 14 }}>
-          {LIVE_EXCHANGES.map((x) => (
-            <Stat
-              key={x}
-              label={EXCHANGE_NAME[x]}
-              value={list.keys[x].set ? (list.keys[x].demo ? "демо-ключ" : "ключі є") : "без ключів"}
-              color={list.keys[x].set ? (list.keys[x].demo ? c.orange : c.up) : c.faint}
-            />
-          ))}
-        </div>
-      </section>
-
-      <ExchangeKeys />
-
-      {on.length === 0 && (
+      {/* Угорі — ті, хто справді торгує реальними грошима: заради них сюди й заходять. Стан розділу
+          (вимикач і ключі) йде під ними одним рядком, бо він потрібен рідше, ніж сам список. */}
+      {on.length === 0 ? (
         <section style={card}>
           <h2 style={h2}>Поки жодного бота</h2>
-          <p style={dim}>
-            Відкрий бота в розділі «Боти» й увімкни там «Реальна торгівля» — він з'явиться тут. Нижче видно всіх, хто це вміє.
-          </p>
+          <p style={dim}>Відкрий бота в розділі «Боти» й увімкни там «Реальна торгівля» — він з'явиться тут. Нижче видно всіх, хто це вміє.</p>
         </section>
+      ) : (
+        on.map((b) => <BotCard key={b.id} b={b} onOpen={() => onOpen(b.id)} />)
       )}
 
-      {on.map((b) => (
-        <BotCard key={b.id} b={b} onOpen={() => onOpen(b.id)} />
-      ))}
+      <LiveBar list={list} onOpen={() => onOpen(LIVE_SETUP_ID)} />
 
       {!!off.length && (
         <section style={card}>
           <p style={label}>Можуть торгувати, але вимкнені</p>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-            {off.map((b) => (
-              <button
-                key={b.id}
-                type="button"
-                className="press"
-                onClick={() => onOpen(b.id)}
-                style={{ border: `1px solid ${c.line}`, background: "transparent", color: c.dim, borderRadius: 999, padding: "6px 12px", font: "600 13px Inter, system-ui, sans-serif" }}
-              >
-                {b.name}
-              </button>
-            ))}
+          <p style={{ ...dim, fontSize: 12 }}>
+            Відсоток — паперовий результат бота за 30 днів у % капіталу (боти в R переведені ризиком на угоду {list.riskPct}%). Порядок — від найкращого; «—» означає, що закритих
+            угод за цей час не було.
+          </p>
+          <div style={{ display: "flex", flexDirection: "column", gap: 2 }}>
+            {off.map((b) => {
+              const r = botResultPct(b.rank, list.riskPct);
+              return (
+                <button
+                  key={b.id}
+                  type="button"
+                  className="press"
+                  onClick={() => onOpen(b.id)}
+                  style={{
+                    display: "flex",
+                    alignItems: "baseline",
+                    gap: 10,
+                    width: "100%",
+                    minHeight: 40,
+                    border: 0,
+                    borderRadius: 10,
+                    background: "transparent",
+                    color: c.ink,
+                    padding: "6px 8px",
+                    font: "600 14px Inter, system-ui, sans-serif",
+                    textAlign: "left",
+                    cursor: "pointer",
+                  }}
+                >
+                  <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{b.name}</span>
+                  <span style={{ ...num, color: tone(r), fontWeight: 700 }}>{r === null ? "—" : `${signed(r, 1)}%`}</span>
+                  <span aria-hidden style={{ color: c.faint }}>›</span>
+                </button>
+              );
+            })}
           </div>
         </section>
       )}

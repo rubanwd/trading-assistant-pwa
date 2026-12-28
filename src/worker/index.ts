@@ -60,6 +60,7 @@ import {
   trendConfig,
   tubeConfig,
   type BotId,
+  type BotRankInput,
 } from "../shared/bots";
 import { carryNetPct } from "./bots/carry";
 import { counterRoiPct } from "./bots/counter";
@@ -1270,29 +1271,65 @@ async function liveCycles(db: D1Database, bot: LiveBotId, limit: number): Promis
 }
 
 /**
+ * Результат бота за 30 днів для розділу «Трейдінг» — у тій самій формі, що й у `/api/bots`, щоб
+ * застосунок рахував відсоток тією самою `botResultPct`. Відмінність від `/api/bots` одна, але
+ * важлива для ліміту D1: боти в R рахуються агрегатом у SQL, а не вичиткою всіх ордерів за 30 діб.
+ */
+async function liveRank(db: D1Database, id: LiveBotId, sinceIso: string, sinceDay: string): Promise<BotRankInput> {
+  if (isCounterBot(id)) {
+    const { days, netPct } = await counterPeriod(db, id, sinceDay);
+    return { enabled: true, counter: { days, netPct } };
+  }
+  if (id === "trend") {
+    const { days, netPct } = await trendPeriod(db, sinceDay);
+    return { enabled: true, trend: { days, netPct } };
+  }
+  if (id === "evt") {
+    const { trades, netR } = await eventPeriod(db, sinceDay);
+    return { enabled: true, event: { trades, netR } };
+  }
+  if (id === "spk") {
+    const { trades, netR } = await spikePeriod(db, sinceDay);
+    return { enabled: true, spike: { trades, netR } };
+  }
+  const r = await db
+    .prepare(
+      "SELECT COUNT(*) AS closed, COALESCE(SUM(result_r - COALESCE(fee_r, 0)), 0) AS total FROM bot_orders WHERE bot = ? AND created_at >= ? AND status IN ('target', 'stop', 'timeout') AND result_r IS NOT NULL",
+    )
+    .bind(id, sinceIso)
+    .first<{ closed: number; total: number }>();
+  return { enabled: true, stats30: { closed: r?.closed ?? 0, totalR: Number((r?.total ?? 0).toFixed(2)) } };
+}
+
+/**
  * Розділ «Трейдінг»: боти, у яких реальна торгівля не вимкнена, плюс головний вимикач і стан ключів.
  * Самі ключі не віддаються ніколи — лише те, чи вони взагалі задані.
  */
 app.get("/api/live", async (c) => {
   const db = c.env.DB;
-  const keys = [LIVE_ENABLED_KEY, ...LIVE_BOT_IDS.flatMap((id) => Object.values(liveKeys(id))), ...LIVE_BOT_IDS.map((id) => botEnabledKey(id))];
+  const keys = [LIVE_ENABLED_KEY, "risk_per_trade_pct", ...LIVE_BOT_IDS.flatMap((id) => Object.values(liveKeys(id))), ...LIVE_BOT_IDS.map((id) => botEnabledKey(id))];
   const values = await settingValues(db, keys);
   const master = values[LIVE_ENABLED_KEY] === "on";
+  const since = new Date(Date.now() - 30 * 86_400_000).toISOString();
   const bots = await Promise.all(
     LIVE_BOT_IDS.map(async (id) => {
       const cfg = liveConfig(id, values);
-      const last = cfg.status === "off" ? [] : await liveCycles(db, id, 1);
+      const [last, rank] = await Promise.all([cfg.status === "off" ? [] : liveCycles(db, id, 1), liveRank(db, id, since, since.slice(0, 10))]);
       return {
         ...BOTS.find((b) => b.id === id)!,
         live: cfg,
         /** Чи працює сам бот: вимкнений паперовий бот наміру не створює, тож на біржу не піде нічого. */
         paperEnabled: values[botEnabledKey(id)] !== "off",
         last: last[0] ?? null,
+        /** Паперовий результат за 30 днів: за ним список сортується й показує відсоток. */
+        rank,
       };
     }),
   );
   return c.json({
     enabled: master,
+    /** Ризик на угоду: ним боти в R зводяться до % капіталу, як у розділі «Боти». */
+    riskPct: typeof values.risk_per_trade_pct === "number" ? values.risk_per_trade_pct : 0.5,
     /** Стан ключів кожної біржі: джерело, хвіст, демо-режим. Значень ключів тут немає й бути не може. */
     keys: await engineStub(c.env).exchangeKeys(),
     bots,
