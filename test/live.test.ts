@@ -387,6 +387,35 @@ describe("підпис запитів Bybit", () => {
     await expect(acc.setLeverage("BTCUSDT", 5, "cross")).resolves.toBeUndefined();
   });
 
+  // Режим позиції на Bybit задається на символ: хеджовий відповідає 10001 на positionIdx 0.
+  const hedged = () => {
+    const sent: Record<string, unknown>[] = [];
+    let first = true;
+    const fetcher = async (url: string, init?: RequestInit) => {
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (url.includes("instruments-info")) return new Response(JSON.stringify({ retCode: 0, retMsg: "OK", result: { list: [{ symbol: "LTCUSDT", priceFilter: { tickSize: "0.01" }, lotSizeFilter: { qtyStep: "0.1", minOrderQty: "0.1" }, leverageFilter: { maxLeverage: "12.5" } }] } }), { status: 200 });
+      sent.push(body);
+      if (url.includes("/v5/order/create") && first) {
+        first = false;
+        return new Response(JSON.stringify({ retCode: 10001, retMsg: "position idx not match position mode", result: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ retCode: 0, retMsg: "OK", result: {} }), { status: 200 });
+    };
+    return { sent, acc: new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1) };
+  };
+
+  it("хеджовий символ: вхід повторюється з індексом свого боку, далі індекс уже відомий", async () => {
+    const { acc, sent } = hedged();
+    const order = { symbol: "LTCUSDT", side: "long", kind: "limit", price: 100, qty: 1, stop: 90, target: 120, clientId: "ctr-o1", stopClientId: "ctr-o1-sl", targetClientId: "ctr-o1-tp" } as const;
+    await acc.place(order);
+    expect(sent.map((b) => b.positionIdx)).toEqual([0, 1]);
+    // Закриття лонга: ордер на продаж, але індекс — позиції, яку закриваємо.
+    await acc.closePosition("LTCUSDT", "long", 1);
+    expect(sent.at(-1)).toMatchObject({ side: "Sell", reduceOnly: true, positionIdx: 1 });
+    await acc.protect("LTCUSDT", "short", 1, 110, 80);
+    expect(sent.at(-1)).toMatchObject({ positionIdx: 2 });
+  });
+
   it("«ордера вже немає» не вважається помилкою", async () => {
     const { fetcher } = recorder({ retCode: 110001, retMsg: "order does not exist", result: {} });
     const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
