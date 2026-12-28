@@ -1,5 +1,5 @@
 import { roundTick, type LiveInstrument, type MarginMode } from "../../shared/live";
-import { ExchangeError, hmacHex, type ExchangeAccount, type ExchangeOrder, type ExchangePosition, type FetchLike, type PlaceOrder } from "./types";
+import { ExchangeError, errorBody, hmacHex, type ExchangeAccount, type ExchangeOrder, type ExchangePosition, type FetchLike, type PlaceOrder } from "./types";
 
 /**
  * Торговий рахунок Binance: USDⓈ-M ф'ючерси (`fapi`).
@@ -234,15 +234,12 @@ export class BinanceAccount implements ExchangeAccount {
       throw new ExchangeError(`binance ${path}: ${String(e)}`);
     }
     if (!res.ok) {
-      let code: number | null = null;
-      let msg = "";
-      try {
-        const err = (await res.json()) as { code?: number; msg?: string };
-        code = err.code ?? null;
-        msg = err.msg ?? "";
-      } catch {
-        await res.body?.cancel();
-      }
+      // Тіло читається РІВНО один раз. `res.json()` на нежсоні замикає потік на читача й падає, а
+      // будь-яке повторне звернення до нього (навіть cancel) кидає «ReadableStream is currently
+      // locked to a reader» — і ця друга помилка затирає першу. Саме так відмова 451 (сторінка
+      // блокування приходить як HTML) виглядала як незрозуміла поломка замість «заборонена локація».
+      const raw = await res.text().catch(() => "");
+      const { code, msg } = errorBody(raw, this.apiKey);
       const note = res.status === 403 || res.status === 451 ? " (заборонена локація)" : res.status === 401 ? " (ключі не приймаються)" : "";
       throw new ExchangeError(`binance ${path}: HTTP ${res.status}${note} ${code ?? ""} ${msg}`.trim(), res.status, code);
     }

@@ -89,3 +89,25 @@ export async function hmacHex(secret: string, payload: string): Promise<string> 
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
+
+/**
+ * Розбір тіла відмови біржі. Приймає ВЖЕ прочитаний текст: читати тіло відповіді двічі не можна,
+ * і саме це колись ламало повідомлення про 451 (сторінка блокування приходить як HTML, `res.json()`
+ * падав, а повторне звернення до замкненого потоку кидало «ReadableStream is currently locked»).
+ *
+ * JSON біржі дає код і текст; усе інше (HTML, порожнеча) стискається до короткого уривка, бо
+ * сторінку блокування цілком у журнал класти нема сенсу. Ключ із уривка прибирається: тіло пишуть
+ * біржі, і покладатись на те, що вони його ніколи не повторять, не варто.
+ */
+export function errorBody(raw: string, apiKey?: string): { code: number | null; msg: string } {
+  const clean = (v: string) => (apiKey && apiKey.length >= 8 ? v.split(apiKey).join("(ключ)") : v);
+  try {
+    const parsed = JSON.parse(raw) as { code?: unknown; msg?: unknown; retCode?: unknown; retMsg?: unknown };
+    const code = typeof parsed.code === "number" ? parsed.code : typeof parsed.retCode === "number" ? parsed.retCode : null;
+    const text = typeof parsed.msg === "string" ? parsed.msg : typeof parsed.retMsg === "string" ? parsed.retMsg : "";
+    if (code !== null || text) return { code, msg: clean(text).slice(0, 200) };
+  } catch {
+    // Не JSON — нижче береться уривок тексту.
+  }
+  return { code: null, msg: clean(raw.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim()).slice(0, 120) };
+}

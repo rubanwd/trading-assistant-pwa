@@ -19,7 +19,7 @@ import { credentials, keyStates, type ExchangeKeyRow } from "../src/worker/live/
 import { reconcile, SKIP_REASON, type LiveAction } from "../src/worker/live/reconcile";
 import { BybitAccount } from "../src/worker/exchange/bybit";
 import { BinanceAccount } from "../src/worker/exchange/binance";
-import { ExchangeError, hmacHex, type ExchangeOrder, type ExchangePosition } from "../src/worker/exchange/types";
+import { ExchangeError, errorBody, hmacHex, type ExchangeOrder, type ExchangePosition } from "../src/worker/exchange/types";
 
 /**
  * Шар реальної торгівлі. Перевіряється саме те, що коштує грошей: розмір позиції, безпечний бік
@@ -508,5 +508,46 @@ describe("ключі бірж", () => {
   it("без ключів стан порожній", async () => {
     const states = await keyStates(fakeDb({}), { bybit: false, binance: false });
     expect(states.bybit).toEqual({ set: false, source: null, tail: null, demo: false, updatedAt: null, secretToo: false });
+  });
+});
+
+// ── Відмови біржі ───────────────────────────────────────────────────────────
+
+describe("тіло відмови біржі", () => {
+  /**
+   * Регресія 28.12: кнопка «Перевірити» показувала «Біржа відмовила: This ReadableStream is
+   * currently locked to a reader» замість справжньої причини. `res.json()` на HTML-сторінці
+   * блокування падав, замкнувши потік, а `res.body.cancel()` у catch кидав другу помилку, і вона
+   * затирала першу. Тому тут скрізь справжній `Response`: підробка цього не відтворила б.
+   */
+  const page = '<html><head><title>451</title></head><body>Service unavailable from a restricted location</body></html>';
+
+  it("binance: 451 сторінкою HTML читається як заборонена локація", async () => {
+    const acc = new BinanceAccount("KEY12345", "SECRET", async () => new Response(page, { status: 451 }), "https://fapi.test", () => 1);
+    await expect(acc.available()).rejects.toThrow(/HTTP 451 \(заборонена локація\)/);
+    await expect(acc.available()).rejects.not.toThrow(/ReadableStream/);
+  });
+
+  it("binance: JSON-відмова віддає код і текст біржі", async () => {
+    const body = JSON.stringify({ code: -2015, msg: "Invalid API-key, IP, or permissions for action." });
+    const acc = new BinanceAccount("KEY12345", "SECRET", async () => new Response(body, { status: 401 }), "https://fapi.test", () => 1);
+    await expect(acc.available()).rejects.toThrow(/-2015 Invalid API-key/);
+  });
+
+  it("bybit: текст відмови доходить до журналу", async () => {
+    const body = JSON.stringify({ retCode: 10003, retMsg: "API key is invalid" });
+    const acc = new BybitAccount("KEY12345", "SECRET", async () => new Response(body, { status: 400 }), "https://api.bybit.test", () => 1);
+    await expect(acc.available()).rejects.toThrow(/HTTP 400 API key is invalid/);
+  });
+
+  it("ключ не потрапляє в текст помилки навіть із тіла біржі", async () => {
+    // Тіло пишуть біржі; покладатись на те, що вони ніколи не повторять ключ, не варто.
+    expect(errorBody("rejected key SUPERSECRETKEY1 here", "SUPERSECRETKEY1").msg).not.toContain("SUPERSECRETKEY1");
+    expect(errorBody(JSON.stringify({ msg: "bad key SUPERSECRETKEY1" }), "SUPERSECRETKEY1").msg).toBe("bad key (ключ)");
+  });
+
+  it("порожнє тіло не ламає повідомлення", async () => {
+    const acc = new BinanceAccount("KEY12345", "SECRET", async () => new Response("", { status: 500 }), "https://fapi.test", () => 1);
+    await expect(acc.available()).rejects.toThrow(/HTTP 500/);
   });
 });
