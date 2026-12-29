@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { botEnabledKey, type BotId, type BotMode, type CounterBotId } from "../shared/bots";
-import { aiKeys, isAiBot, type AiBotId } from "../shared/aiBots";
+import { botEnabledKey, botInfo, type BotId, type BotMode, type CounterBotId } from "../shared/bots";
+import { aiBotInfo, aiKeys, isAiBot, type AiBotId } from "../shared/aiBots";
 import { BOT_BACKTESTS } from "../shared/tubeBacktest";
 import { EXCHANGE_NAME, LIVE_BOT_BLOCKED, LIVE_STATUSES, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
 import { SettingsForm } from "./settingsForm";
@@ -321,6 +321,11 @@ export function LiveSwitch({ id }: { id: BotId }) {
  */
 export function BotSettings({ id }: { id: BotId | AiBotId }) {
   const [open, setOpen] = useState(false);
+  // Вимикач у формі був би другим перемикачем того самого ключа поруч із тим, що в шапці, — і до
+  // того ж таким, що діє лише після «Зберегти». Тому поле бота зі списку прибирається.
+  const ai = isAiBot(id);
+  const name = ai ? aiBotInfo(id).name : botInfo(id).name;
+  const enabledKey = ai ? aiKeys(id).enabled : botEnabledKey(id);
   return (
     <section style={card}>
       <h2 style={h2}>Налаштування бота</h2>
@@ -329,7 +334,7 @@ export function BotSettings({ id }: { id: BotId | AiBotId }) {
         наступного кроку: налаштування кешуються в рушії на хвилину.
       </p>
       {open ? (
-        <SettingsForm pick={(s) => s.bot === id} flat />
+        <SettingsForm pick={(s) => s.bot === id && s.key !== enabledKey} flat strip={`${name}: `} />
       ) : (
         <button
           type="button"

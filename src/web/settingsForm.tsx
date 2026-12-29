@@ -96,6 +96,8 @@ export function fromText(kind: Spec["kind"], t: string): unknown {
   }
 }
 
+const capitalize = (t: string): string => (t ? t[0].toUpperCase() + t.slice(1) : t);
+
 export function Field({ spec, value, error, onChange, extra }: { spec: Spec; value: string; error?: string; onChange: (v: string) => void; extra?: ReactNode }) {
   const id = `s-${spec.key}`;
   let control;
@@ -163,9 +165,11 @@ function StockSymbols({ symbols, value }: { symbols: string[] | null; value: str
 
 /**
  * `pick` вибирає поля зі схеми. `flat` — для сторінки бота: без заголовків груп і без картки
- * навколо (вона вже є) і кнопка в потоці, а не прилипла до низу екрана.
+ * навколо (вона вже є) і кнопка в потоці, а не прилипла до низу екрана. `strip` — початок підпису,
+ * який там зайвий: у схемі кожне поле названо «Counter Trend: сторони», бо в спільному списку без
+ * назви бота не зрозуміти, чиє воно, а на сторінці самого бота ця назва стоїть у кожному рядку.
  */
-export function SettingsForm({ pick, flat = false }: { pick: (s: Spec) => boolean; flat?: boolean }) {
+export function SettingsForm({ pick, flat = false, strip }: { pick: (s: Spec) => boolean; flat?: boolean; strip?: string }) {
   const [schema, setSchema] = useState<Spec[] | null>(null);
   const [saved, setSaved] = useState<Record<string, string>>({});
   const [draft, setDraft] = useState<Record<string, string>>({});
@@ -215,7 +219,7 @@ export function SettingsForm({ pick, flat = false }: { pick: (s: Spec) => boolea
   const field = (s: Spec) => (
     <Field
       key={s.key}
-      spec={s}
+      spec={strip && s.label.startsWith(strip) ? { ...s, label: capitalize(s.label.slice(strip.length)) } : s}
       value={draft[s.key] ?? ""}
       error={errors[s.key]}
       onChange={(v) => setDraft({ ...draft, [s.key]: v })}
