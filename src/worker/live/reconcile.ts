@@ -79,6 +79,24 @@ const RESIZE_BAND = 0.1;
 
 const near = (a: number, b: number, tick: number): boolean => Math.abs(a - b) <= Math.max(tick, Math.abs(b) * 1e-6);
 
+/** Той самий рівень? `null` з обох боків — теж «той самий»: рівня немає ні там, ні там. */
+const sameLevel = (a: number | null, b: number | null, tick: number): boolean => (a === null || b === null ? a === b : near(a, b, tick));
+
+/**
+ * Чи стоїть на позиції рівно той захист, якого хоче бот.
+ *
+ * Запит захисту не безкоштовний, і головне — Bybit на повторі того самого стопа й тейка відповідає
+ * `34040 not modified`. Звірка додавала дію `protect` щоциклу, а `place` чіпляє стоп і тейк прямо
+ * до ордера входу, тож уже найперший повтор після наливу був порожнім: позиція захищена, а в
+ * журналі щопівгодини червоний рядок, за яким справжню поломку легко проґавити.
+ *
+ * Пропуск безпечний лише в один бік: тут не «вважаємо, що захист є», а «біржа сама сказала, що
+ * рівні вже такі». Біржа, яка захист не віддає (Binance тримає його окремими ордерами), поля не
+ * має зовсім, і для неї нічого не змінюється.
+ */
+const guarded = (position: ExchangePosition, stop: number | null, target: number | null, tick: number): boolean =>
+  !!position.guard && sameLevel(position.guard.stop, stop, tick) && sameLevel(position.guard.target, target, tick);
+
 export function reconcile(input: ReconcileInput): LiveAction[] {
   const { bot, now, cfg, intents, orders, positions, instruments, foreign } = input;
   const actions: LiveAction[] = [];
@@ -131,7 +149,7 @@ export function reconcile(input: ReconcileInput): LiveAction[] {
         continue;
       }
       // Позиція є: тримаємо стоп і тейк в тому стані, який зараз у стратегії.
-      actions.push({ type: "protect", intent, position, ids });
+      if (!guarded(position, intent.stop, intent.target, inst.tick)) actions.push({ type: "protect", intent, position, ids });
       if (intent.resize) {
         const size = liveSize(intent, cfg, inst);
         const diff = size.qty - position.qty;

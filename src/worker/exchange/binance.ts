@@ -1,5 +1,15 @@
 import { roundTick, type LiveInstrument, type MarginMode } from "../../shared/live";
-import { ExchangeError, errorBody, hmacHex, type ExchangeAccount, type ExchangeOrder, type ExchangePosition, type FetchLike, type PlaceOrder } from "./types";
+import {
+  ExchangeError,
+  errorBody,
+  hmacHex,
+  type AccountFunds,
+  type ExchangeAccount,
+  type ExchangeOrder,
+  type ExchangePosition,
+  type FetchLike,
+  type PlaceOrder,
+} from "./types";
 
 /**
  * Торговий рахунок Binance: USDⓈ-M ф'ючерси (`fapi`).
@@ -72,9 +82,12 @@ export class BinanceAccount implements ExchangeAccount {
     return out;
   }
 
-  async available(): Promise<number> {
-    const res = await this.get<{ asset: string; availableBalance: string }[]>("/fapi/v2/balance", {});
-    return num(res.find((b) => b.asset === "USDT")?.availableBalance);
+  async available(): Promise<AccountFunds> {
+    const res = await this.get<{ asset: string; balance: string; crossUnPnl: string; availableBalance: string }[]>("/fapi/v2/balance", {});
+    const usdt = res.find((b) => b.asset === "USDT");
+    if (!usdt) return { free: 0, equity: 0 };
+    // Капітал рахунку = баланс плюс відкритий результат; вільне Binance рахує сам.
+    return { free: num(usdt.availableBalance), equity: num(usdt.balance) + num(usdt.crossUnPnl) };
   }
 
   async positions(): Promise<ExchangePosition[]> {

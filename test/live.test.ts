@@ -16,6 +16,7 @@ import {
 } from "../src/shared/live";
 import { checkKeyPair, exchangeHost, keyTail } from "../src/shared/live";
 import { credentials, keyStates, type ExchangeKeyRow } from "../src/worker/live/keys";
+import { liveCapital } from "../src/shared/live";
 import { reconcile, SKIP_REASON, type LiveAction } from "../src/worker/live/reconcile";
 import { BybitAccount } from "../src/worker/exchange/bybit";
 import { BinanceAccount } from "../src/worker/exchange/binance";
@@ -31,6 +32,7 @@ const CFG: LiveConfig = {
   exchange: "bybit",
   leverage: 5,
   margin: "isolated",
+  capitalMode: "fixed",
   capitalUsd: 1000,
   riskPct: 0.5,
   maxOrderUsd: 10_000,
@@ -218,6 +220,28 @@ describe("звірка наміру з рахунком", () => {
     expect(protect.intent.stop).toBe(49_500);
   });
 
+  it("захист, який уже стоїть на біржі, не перевиставляється", () => {
+    // Bybit на повторі того самого стопа й тейка відповідає 34040 not modified, тож щоциклу
+    // йшов зайвий запит і червонів крок. Округлення до кроку ціни збігом не вважається різницею.
+    const held = intent({ role: "position", stop: 49_000, target: 52_000 });
+    expect(run({ intents: [held], positions: [position({ guard: { stop: 49_000, target: 52_000 } })] })).toEqual([]);
+    expect(run({ intents: [intent({ role: "position", stop: 49_000.07, target: 52_000 })], positions: [position({ guard: { stop: 49_000, target: 52_000 } })] })).toEqual([]);
+    // Намір без рівнів і позиція без них — теж нічого робити (так тримає позиції кошик).
+    expect(run({ intents: [intent({ role: "position", stop: null, target: null })], positions: [position({ guard: { stop: null, target: null } })] })).toEqual([]);
+    // А рівень, який на біржі є, а в намірі його немає, знімається — це вже різниця.
+    expect(types(run({ intents: [intent({ role: "position", stop: null, target: null })], positions: [position({ guard: { stop: null, target: 52_000 } })] }))).toEqual(["protect"]);
+  });
+
+  it("підтягнутий стоп доїжджає до біржі", () => {
+    const held = intent({ role: "position", stop: 49_500, target: 52_000 });
+    // Родина каналу щодня підтягує стоп — це єдине, заради чого дія `protect` взагалі потрібна.
+    expect(types(run({ intents: [held], positions: [position({ guard: { stop: 49_000, target: 52_000 } })] }))).toEqual(["protect"]);
+    // Позиція без стопа теж не лишається без нього.
+    expect(types(run({ intents: [held], positions: [position({ guard: { stop: null, target: 52_000 } })] }))).toEqual(["protect"]);
+    // Біржа, яка захист не віддає (Binance тримає його окремими ордерами), отримує його наосліп.
+    expect(types(run({ intents: [held], positions: [position()] }))).toEqual(["protect"]);
+  });
+
   it("пропущений вхід лімітки не наздоганяється", () => {
     const actions = run({ intents: [intent({ role: "position", at: NOW - 3_600_000 })] });
     expect(types(actions)).toEqual(["skip"]);
@@ -281,6 +305,22 @@ describe("звірка наміру з рахунком", () => {
   it("невелика різниця розміру в кошика лишається в межах смуги", () => {
     const held = intent({ role: "position", kind: "market", stop: null, target: null, share: 0.5, resize: true });
     expect(types(run({ bot: "trend", cfg: TREND_CFG, intents: [held], positions: [position({ qty: 0.0105 })] }))).toEqual(["protect"]);
+  });
+
+  it("капітал з коштів рахунку: розмір іде за рахунком у обидва боки", () => {
+    // Прохання користувача дослівно: $130 на рахунку, частка 10% і плече 5 дають позицію на $65.
+    const cfg: LiveConfig = { ...CFG, capitalMode: "account", leverage: 5, capitalUsd: 1_000_000 };
+    const inst: LiveInstrument = { symbol: "DOTUSDT", tick: 0.001, step: 0.1, minQty: 0.1, minNotional: 5, maxLeverage: 25 };
+    const held = intent({ symbol: "DOTUSDT", kind: "market", entry: 1, stop: null, target: null, share: 0.1 });
+    const size = (equity: number | null) => liveSize(held, { ...cfg, capitalUsd: liveCapital(cfg, equity) }, inst).notionalUsd;
+    expect(size(130)).toBeCloseTo(65, 6);
+    // Заробив — наступна позиція більша; просів — менша. Число з налаштувань не бере участі зовсім.
+    expect(size(260)).toBeCloseTo(130, 6);
+    expect(size(65)).toBeCloseTo(32.5, 6);
+    // Біржа грошей не віддала: входу немає, бо розмір рахувати нема від чого.
+    expect(liveSize(held, { ...cfg, capitalUsd: liveCapital(cfg, null) }, inst).reason).toBe("no_capital");
+    // У фіксованому режимі кошти рахунку не впливають ні на що.
+    expect(liveCapital({ ...cfg, capitalMode: "fixed", capitalUsd: 100 }, 130)).toBe(100);
   });
 
   it("контракт, якого біржа не дає, пропускається з причиною", () => {
@@ -414,6 +454,32 @@ describe("підпис запитів Bybit", () => {
     expect(sent.at(-1)).toMatchObject({ side: "Sell", reduceOnly: true, positionIdx: 1 });
     await acc.protect("LTCUSDT", "short", 1, 110, 80);
     expect(sent.at(-1)).toMatchObject({ positionIdx: 2 });
+  });
+
+  it("позиція несе свій стоп і тейк: їх видно в тому ж запиті, без зайвого", async () => {
+    const { calls, fetcher } = recorder({
+      retCode: 0,
+      retMsg: "OK",
+      result: { list: [{ symbol: "BTCUSDT", side: "Buy", size: "0.1", avgPrice: "50000", unrealisedPnl: "1", liqPrice: "", stopLoss: "49000", takeProfit: "" }] },
+    });
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
+    const [pos] = await acc.positions();
+    expect(pos).toMatchObject({ symbol: "BTCUSDT", side: "long", liq: null, guard: { stop: 49_000, target: null } });
+    expect(calls).toHaveLength(1);
+  });
+
+  it("«стоп і тейк уже такі самі» не вважається помилкою", async () => {
+    const fetcher = async (url: string) =>
+      new Response(
+        JSON.stringify(
+          url.includes("instruments-info")
+            ? { retCode: 0, retMsg: "OK", result: { list: [{ symbol: "BTCUSDT", priceFilter: { tickSize: "0.1" }, lotSizeFilter: { qtyStep: "0.001", minOrderQty: "0.001" }, leverageFilter: { maxLeverage: "25" } }] } }
+            : { retCode: 34040, retMsg: "not modified", result: {} },
+        ),
+        { status: 200 },
+      );
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
+    await expect(acc.protect("BTCUSDT", "long", 0.1, 49_000, 52_000)).resolves.toBeUndefined();
   });
 
   it("«ордера вже немає» не вважається помилкою", async () => {

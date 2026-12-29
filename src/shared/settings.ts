@@ -38,7 +38,18 @@ import {
   type TubeBotId,
 } from "./bots";
 import { AI_BACKTEST, AI_DEFAULTS, AI_ENTRIES, AI_EXTRA_IDS, AI_LIMITS, AI_NEUTRALS, AI_REGIMES, AI_STOP_TFS, AI_STYLES, aiBotInfo, aiKeys, type AiExtraId } from "./aiBots";
-import { LIVE_BOT_IDS, LIVE_ENABLED_KEY, LIVE_EXCHANGES, LIVE_LIMITS, LIVE_STATUSES, MARGIN_MODES, liveDefaults, liveKeys, type LiveBotId } from "./live";
+import {
+  LIVE_BOT_IDS,
+  LIVE_CAPITAL_MODES,
+  LIVE_ENABLED_KEY,
+  LIVE_EXCHANGES,
+  LIVE_LIMITS,
+  LIVE_STATUSES,
+  MARGIN_MODES,
+  liveDefaults,
+  liveKeys,
+  type LiveBotId,
+} from "./live";
 
 /**
  * Схема налаштувань: перевірка значень для API і підписи для екрана «Налаштування».
@@ -745,7 +756,17 @@ function liveSettings(id: LiveBotId): SettingSpec[] {
       hidden: true,
     },
     { key: k.margin, group: g, label: `${name}: маржа`, help: "isolated — збиток позиції обмежений її маржею; cross — усім балансом рахунку.", kind: "enum", options: [...MARGIN_MODES], check: oneOf(MARGIN_MODES), hidden: true },
-    { key: k.capitalUsd, group: g, label: `${name}: капітал бота, $`, help: "Скільки коштів рахунку виділено цьому боту. Від цього числа рахується розмір кожної позиції.", kind: "number", check: n("capitalUsd"), hidden: true },
+    {
+      key: k.capitalMode,
+      group: g,
+      label: `${name}: звідки капітал`,
+      help: "fixed — число з поля «капітал бота». account — кошти рахунку на момент кроку (баланс разом із відкритим результатом): розмір позиції сам іде за рахунком у обидва боки. Вільна маржа тут не береться навмисно — вона падає, щойно відкрито позицію, і кожна наступна позиція виходила б меншою за попередню.",
+      kind: "enum",
+      options: [...LIVE_CAPITAL_MODES],
+      check: oneOf(LIVE_CAPITAL_MODES),
+      hidden: true,
+    },
+    { key: k.capitalUsd, group: g, label: `${name}: капітал бота, $`, help: "Скільки коштів рахунку виділено цьому боту. Від цього числа рахується розмір кожної позиції, якщо капітал стоїть у режимі fixed.", kind: "number", check: n("capitalUsd"), hidden: true },
     {
       key: k.riskPct,
       group: g,

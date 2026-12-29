@@ -1,4 +1,4 @@
-import { EXCHANGE_NAME, type LiveBotId, type LiveConfig, type LiveInstrument } from "../../shared/live";
+import { EXCHANGE_NAME, liveCapital, type LiveBotId, type LiveConfig, type LiveInstrument } from "../../shared/live";
 import { ExchangeError, type ExchangeAccount } from "../exchange/types";
 import { reconcile, type LiveAction, type LiveSkip } from "./reconcile";
 import { botIntents } from "./intents";
@@ -35,8 +35,12 @@ export interface LiveCycleDetail {
   skipped: Partial<Record<LiveSkip, number>>;
   /** Відкритих позицій на рахунку зараз (усіх, не лише цього бота). */
   positions: number;
-  /** Вільні кошти рахунку, $. */
+  /** Вільна маржа рахунку, $. */
   availableUsd: number | null;
+  /** Кошти рахунку разом із відкритим результатом, $: від них рахується розмір у режимі `account`. */
+  equityUsd: number | null;
+  /** Капітал, від якого рахувався розмір на цьому кроці: у режимі коштів рахунку він живий. */
+  capitalUsd: number;
   /** Дій відкладено до наступного циклу, бо крок має ліміт запитів. */
   deferred: number;
   /** Монети, по яких у бота зараз є намір: за ними сусідні боти бачать, що монета зайнята. */
@@ -88,6 +92,8 @@ export async function runLive(deps: LiveRunDeps): Promise<LiveCycleDetail> {
     skipped: {},
     positions: 0,
     availableUsd: null,
+    equityUsd: null,
+    capitalUsd: cfg.capitalUsd,
     deferred: 0,
     claims: [],
     open: [],
@@ -119,12 +125,18 @@ export async function runLive(deps: LiveRunDeps): Promise<LiveCycleDetail> {
   detail.positions = positions.length;
   detail.open = positions.map((p) => ({ symbol: p.symbol, side: p.side, qty: p.qty, entry: p.entry, pnlUsd: Number(p.pnlUsd.toFixed(2)) }));
   try {
-    detail.availableUsd = Number((await account.available()).toFixed(2));
+    const funds = await account.available();
+    detail.availableUsd = Number(funds.free.toFixed(2));
+    detail.equityUsd = Number(funds.equity.toFixed(2));
   } catch (e) {
     detail.errors.push(message(e));
   }
 
-  const actions = reconcile({ bot, now, cfg, intents, orders, positions, instruments, foreign });
+  // Капітал кроку: або число з налаштувань, або вільні кошти рахунку, якщо бот стоїть у цьому
+  // режимі. Далі про режим не знає ніхто: звірка й розмір бачать звичайний капітал у доларах.
+  const sized: LiveConfig = { ...cfg, capitalUsd: liveCapital(cfg, detail.equityUsd) };
+  detail.capitalUsd = sized.capitalUsd;
+  const actions = reconcile({ bot, now, cfg: sized, intents, orders, positions, instruments, foreign });
   // Пропуски не коштують запитів, тож їх видно всі одразу.
   for (const a of actions) {
     if (a.type !== "skip") continue;

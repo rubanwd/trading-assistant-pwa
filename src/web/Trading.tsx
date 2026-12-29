@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { BOTS, botResultPct, type BotId, type BotMode, type BotRankInput } from "../shared/bots";
 import {
+  CAPITAL_MODE_NAME,
   EXCHANGE_NAME,
+  LIVE_CAPITAL_MODES,
   LIVE_ENABLED_KEY,
   LIVE_EXCHANGES,
   LIVE_STATUSES,
   MARGIN_MODES,
   STATUS_NAME,
   type ExchangeKeyState,
+  type LiveCapitalMode,
   type LiveConfig,
   type LiveExchange,
   type LiveStatus,
@@ -26,6 +29,8 @@ import { Pill, Segmented, Skeleton, Stat } from "./viz";
  */
 
 interface LiveCycle {
+  /** `runs.id`: курсор сторінки журналу. Немає лише в старих відповідях із кеша застосунку. */
+  id?: number;
   at: string;
   status: string;
   error: string | null;
@@ -41,6 +46,8 @@ interface LiveCycle {
     skipped?: Record<string, number>;
     positions?: number;
     availableUsd?: number | null;
+    equityUsd?: number | null;
+    capitalUsd?: number;
     deferred?: number;
     claims?: string[];
     open?: { symbol: string; side: "long" | "short"; qty: number; entry: number; pnlUsd: number }[];
@@ -177,6 +184,95 @@ function CycleLine({ cycle }: { cycle: LiveCycle }) {
   );
 }
 
+/** Рядок журналу дій на біржі. Спільний для хвоста на сторінці бота й для повного списку. */
+function OrderLine({ o }: { o: LiveOrderRow }) {
+  return (
+    <div style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 13, paddingBottom: 8, borderBottom: `1px solid ${c.line}` }}>
+      <span style={{ ...num, color: c.dim, width: 44 }}>{time(o.ts)}</span>
+      <span style={{ fontWeight: 600, width: 60 }}>{coin(o.symbol)}</span>
+      <span style={{ color: o.status === "error" ? c.down : o.status === "skipped" ? c.orange : c.dim, width: 84 }}>
+        {(o.status === "error" ? FAILED[o.action] : ACTION[o.action]) ?? o.action}
+      </span>
+      <span style={{ ...num, flex: 1, minWidth: 0, color: c.dim }}>
+        {o.qty !== null ? `${o.qty}` : ""} {o.price !== null ? `@ ${o.price}` : ""}
+      </span>
+      {o.note && <span style={{ ...dim, fontSize: 12, maxWidth: 160, textAlign: "right" }}>{o.note}</span>}
+    </div>
+  );
+}
+
+/**
+ * Повний журнал бота: ті самі рядки, що в хвості на його сторінці, але сторінками по 100.
+ *
+ * Чому окрема сторінка, а не довший список у картці: на сторінку бота заходять подивитись, що
+ * відбувається ЗАРАЗ, і 48 кроків на добу відсувають униз позиції й налаштування. Історію ж
+ * гортають рідко й цілеспрямовано — за нею й кнопка.
+ */
+function LogView({ id, name, kind, onBack }: { id: BotId; name: string; kind: LogKind; onBack: () => void }) {
+  const [cycles, setCycles] = useState<LiveCycle[]>([]);
+  const [orders, setOrders] = useState<LiveOrderRow[]>([]);
+  const [more, setMore] = useState(false);
+  const [busy, setBusy] = useState(true);
+  const [note, setNote] = useState<string | null>(null);
+
+  const load = useCallback(
+    async (before: number) => {
+      setBusy(true);
+      setNote(null);
+      try {
+        const q = before ? `?before=${before}` : "";
+        if (kind === "cycles") {
+          const d = await api<{ rows: LiveCycle[]; more: boolean }>(`/api/live/${id}/cycles${q}`);
+          setCycles((prev) => [...prev, ...d.rows]);
+          setMore(d.more);
+        } else {
+          const d = await api<{ rows: LiveOrderRow[]; more: boolean }>(`/api/live/${id}/orders${q}`);
+          setOrders((prev) => [...prev, ...d.rows]);
+          setMore(d.more);
+        }
+      } catch (e) {
+        setNote(String(e));
+      } finally {
+        setBusy(false);
+      }
+    },
+    [id, kind],
+  );
+  useEffect(() => {
+    void load(0);
+  }, [load]);
+
+  const count = kind === "cycles" ? cycles.length : orders.length;
+  const last = kind === "cycles" ? cycles.at(-1)?.id ?? 0 : orders.at(-1)?.id ?? 0;
+  return (
+    <>
+      <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>← {name}</button>
+      <section style={card}>
+        <h2 style={h2}>{kind === "cycles" ? "Усі кроки" : "Усе, що пішло на біржу"}</h2>
+        <p style={{ ...dim, fontSize: 12 }}>
+          {kind === "cycles"
+            ? "Кожен крок циклу реальної торгівлі: що звірка вирішила зробити й чим це скінчилось."
+            : "Кожна дія, яку шар реальної торгівлі надіслав на біржу, зокрема пропуски й відмови."}
+        </p>
+        {!count && !busy && <p style={dim}>Журнал порожній.</p>}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {kind === "cycles"
+            ? cycles.map((x) => <CycleLine key={x.id ?? x.at} cycle={x} />)
+            : orders.map((o) => <OrderLine key={o.id} o={o} />)}
+        </div>
+        {busy && <Skeleton height={40} />}
+        {more && !busy && (
+          <button type="button" className="press" onClick={() => void load(last)} style={secondary}>
+            Показати ще
+          </button>
+        )}
+        {!!count && !more && !busy && <p style={{ ...dim, fontSize: 12 }}>Це весь журнал: {count} рядків.</p>}
+        {note && <p style={{ ...dim, color: c.down }}>{note}</p>}
+      </section>
+    </>
+  );
+}
+
 /** Картка бота в списку розділу. */
 function BotCard({ b, onOpen }: { b: LiveBotItem; onOpen: () => void }) {
   const s = STRATEGY[b.mode];
@@ -227,9 +323,16 @@ function NumField({ label: name, value, limit, help, onChange }: { label: string
   );
 }
 
+/** Який журнал відкрито на весь екран: кроки циклу чи дії на біржі. */
+type LogKind = "cycles" | "orders";
+
+/** Скільки рядків журналу показує сама сторінка бота; стільки ж віддає `/api/live/:id`. */
+const TAIL = 20;
+
 /** Сторінка одного бота в розділі: стан, гроші, журнал дій на біржі. */
 function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
   const [page, setPage] = useState<LiveBotPage | null>(null);
+  const [log, setLog] = useState<LogKind | null>(null);
   const [draft, setDraft] = useState<LiveConfig | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -283,6 +386,7 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
       </>
     );
   }
+  if (log) return <LogView id={id} name={page.bot.name} kind={log} onBack={() => setLog(null)} />;
   const s = STRATEGY[page.bot.mode];
   const d = page.last?.detail;
   const mine = (d?.open ?? []).filter((o) => (d?.claims ?? []).includes(o.symbol));
@@ -344,14 +448,36 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
         <p style={{ ...dim, fontSize: 12 }}>
           Правила бота тут не редагуються — вони в розділі «Боти». Тут лише те, скільки грошей бот ставить і на якій біржі.
         </p>
-        <NumField
-          label="Капітал бота, $"
-          value={draft.capitalUsd}
-          limit={page.limits.capitalUsd}
-          help="Скільки коштів рахунку виділено цьому боту. Від цього числа рахується розмір кожної позиції."
-          onChange={(v) => setDraft({ ...draft, capitalUsd: v })}
-        />
-        {errors.capitalUsd && <span style={{ ...dim, color: c.orange }}>{errors.capitalUsd}</span>}
+        <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+          <span style={{ fontSize: 14 }}>Капітал бота</span>
+          <Segmented
+            options={LIVE_CAPITAL_MODES.map((v) => [v, CAPITAL_MODE_NAME[v]] as [LiveCapitalMode, string])}
+            value={draft.capitalMode}
+            onChange={(v) => setDraft({ ...draft, capitalMode: v })}
+          />
+          <span style={{ ...dim, fontSize: 12 }}>
+            {draft.capitalMode === "fixed"
+              ? "Фіксований: розмір рахується від числа нижче, хай що на рахунку."
+              : "Кошти рахунку: розмір рахується від грошей на рахунку разом із відкритим результатом, тобто сам іде за ним у обидва боки — заробив, і наступна позиція більша; просів, і менша. Вільна маржа тут не береться навмисно: вона падає, щойно відкрито позицію, і кожна наступна виходила б меншою за попередню. На спільному рахунку боти бачать ту саму суму й про наміри сусіда не знають."}
+          </span>
+        </div>
+        {draft.capitalMode === "fixed" ? (
+          <>
+            <NumField
+              label="Капітал бота, $"
+              value={draft.capitalUsd}
+              limit={page.limits.capitalUsd}
+              help="Скільки коштів рахунку виділено цьому боту. Від цього числа рахується розмір кожної позиції."
+              onChange={(v) => setDraft({ ...draft, capitalUsd: v })}
+            />
+            {errors.capitalUsd && <span style={{ ...dim, color: c.orange }}>{errors.capitalUsd}</span>}
+          </>
+        ) : (
+          <p style={{ ...dim, fontSize: 12 }}>
+            На останньому кроці капіталом було {usd(d?.equityUsd)} (вільна маржа {usd(d?.availableUsd)}). Якщо біржа грошей не віддала, бот входів не ставить і пише це в
+            журнал. Стеля обсягу ордера діє так само, як і в фіксованому режимі.
+          </p>
+        )}
         <NumField
           label="Плече"
           value={draft.leverage}
@@ -410,19 +536,14 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
         {page.orders.length === 0 && <p style={dim}>Жодної дії ще не було.</p>}
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {page.orders.map((o) => (
-            <div key={o.id} style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 13, paddingBottom: 8, borderBottom: `1px solid ${c.line}` }}>
-              <span style={{ ...num, color: c.dim, width: 44 }}>{time(o.ts)}</span>
-              <span style={{ fontWeight: 600, width: 60 }}>{coin(o.symbol)}</span>
-              <span style={{ color: o.status === "error" ? c.down : o.status === "skipped" ? c.orange : c.dim, width: 84 }}>
-                {(o.status === "error" ? FAILED[o.action] : ACTION[o.action]) ?? o.action}
-              </span>
-              <span style={{ ...num, flex: 1, minWidth: 0, color: c.dim }}>
-                {o.qty !== null ? `${o.qty}` : ""} {o.price !== null ? `@ ${o.price}` : ""}
-              </span>
-              {o.note && <span style={{ ...dim, fontSize: 12, maxWidth: 160, textAlign: "right" }}>{o.note}</span>}
-            </div>
+            <OrderLine key={o.id} o={o} />
           ))}
         </div>
+        {page.orders.length >= TAIL && (
+          <button type="button" className="press" onClick={() => setLog("orders")} style={{ ...secondary, minHeight: 40, fontSize: 14 }}>
+            Усі дії на біржі →
+          </button>
+        )}
       </section>
 
       <section style={card}>
@@ -430,9 +551,14 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
         {page.cycles.length === 0 && <p style={dim}>Кроку ще не було.</p>}
         <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
           {page.cycles.map((x) => (
-            <CycleLine key={x.at} cycle={x} />
+            <CycleLine key={x.id ?? x.at} cycle={x} />
           ))}
         </div>
+        {page.cycles.length >= TAIL && (
+          <button type="button" className="press" onClick={() => setLog("cycles")} style={{ ...secondary, minHeight: 40, fontSize: 14 }}>
+            Усі кроки →
+          </button>
+        )}
       </section>
     </>
   );

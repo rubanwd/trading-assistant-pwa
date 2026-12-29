@@ -4322,11 +4322,12 @@ export class Engine extends DurableObject<Env> {
    * Пробний запит до біржі: чи приймає вона ключ. Віддає лише «так/ні», режим рахунку й вільні
    * кошти. Ключа в тексті помилки немає — клієнти бірж його туди не пишуть (є тест саме на це).
    */
-  async testExchange(exchange: LiveExchange): Promise<{ ok: boolean; demo: boolean; availableUsd?: number; error?: string }> {
+  async testExchange(exchange: LiveExchange): Promise<{ ok: boolean; demo: boolean; availableUsd?: number; equityUsd?: number; error?: string }> {
     const made = await this.liveAccount(exchange);
     if (!made) return { ok: false, demo: false, error: "ключів немає: ні на сторінці, ні в секретах" };
     try {
-      return { ok: true, demo: made.demo, availableUsd: await made.account.available() };
+      const funds = await made.account.available();
+      return { ok: true, demo: made.demo, availableUsd: funds.free, equityUsd: funds.equity };
     } catch (e) {
       return { ok: false, demo: made.demo, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
     }

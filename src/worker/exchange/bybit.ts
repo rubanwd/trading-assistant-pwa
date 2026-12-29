@@ -1,5 +1,15 @@
 import { roundTick, type LiveInstrument, type MarginMode } from "../../shared/live";
-import { ExchangeError, errorBody, hmacHex, type ExchangeAccount, type ExchangeOrder, type ExchangePosition, type FetchLike, type PlaceOrder } from "./types";
+import {
+  ExchangeError,
+  errorBody,
+  hmacHex,
+  type AccountFunds,
+  type ExchangeAccount,
+  type ExchangeOrder,
+  type ExchangePosition,
+  type FetchLike,
+  type PlaceOrder,
+} from "./types";
 
 /**
  * Торговий рахунок Bybit: лінійні безстрокові USDT-контракти (v5, `category: "linear"`).
@@ -25,6 +35,7 @@ const ALREADY_OK = new Set([
   34036, // margin mode not modified
   110025, // position mode not modified
   10001, // «не змінилось» у частині відповідей set-leverage
+  34040, // trading-stop: стоп і тейк уже такі самі
 ]);
 const GONE = new Set([
   110001, // order does not exist
@@ -94,21 +105,24 @@ export class BybitAccount implements ExchangeAccount {
     return out;
   }
 
-  async available(): Promise<number> {
-    const res = await this.get<{ list: { totalAvailableBalance: string; coin: { coin: string; availableToWithdraw: string; walletBalance: string }[] }[] }>(
-      "/v5/account/wallet-balance",
-      { accountType: "UNIFIED" },
-    );
+  async available(): Promise<AccountFunds> {
+    const res = await this.get<{
+      list: { totalAvailableBalance: string; totalEquity: string; coin: { coin: string; availableToWithdraw: string; walletBalance: string; equity: string }[] }[];
+    }>("/v5/account/wallet-balance", { accountType: "UNIFIED" });
     const account = res.list[0];
-    if (!account) return 0;
-    const free = num(account.totalAvailableBalance);
-    if (free) return free;
+    if (!account) return { free: 0, equity: 0 };
+    // Єдиний рахунок рахує обидва числа сам; якщо він їх не дав (буває на порожньому рахунку),
+    // лишається монета розрахунку.
     const usdt = account.coin?.find((c) => c.coin === "USDT");
-    return usdt ? num(usdt.availableToWithdraw) || num(usdt.walletBalance) : 0;
+    const free = num(account.totalAvailableBalance) || (usdt ? num(usdt.availableToWithdraw) || num(usdt.walletBalance) : 0);
+    const equity = num(account.totalEquity) || (usdt ? num(usdt.equity) || num(usdt.walletBalance) : 0) || free;
+    return { free, equity };
   }
 
   async positions(): Promise<ExchangePosition[]> {
-    const res = await this.get<{ list: { symbol: string; side: string; size: string; avgPrice: string; unrealisedPnl: string; liqPrice: string }[] }>(
+    const res = await this.get<{
+      list: { symbol: string; side: string; size: string; avgPrice: string; unrealisedPnl: string; liqPrice: string; stopLoss: string; takeProfit: string }[];
+    }>(
       "/v5/position/list",
       { category: "linear", settleCoin: "USDT", limit: "200" },
     );
@@ -121,6 +135,8 @@ export class BybitAccount implements ExchangeAccount {
         entry: num(p.avgPrice),
         pnlUsd: num(p.unrealisedPnl),
         liq: num(p.liqPrice) || null,
+        // Порожній рядок і "0" означають те саме: рівня немає.
+        guard: { stop: num(p.stopLoss) || null, target: num(p.takeProfit) || null },
       }));
   }
 
@@ -263,6 +279,9 @@ export class BybitAccount implements ExchangeAccount {
     const inst = (await this.instruments([symbol])).get(symbol);
     const tick = inst?.tick ?? 0;
     const long = side === "long";
+    // 34040 «not modified» — відповідь на той самий стоп і тейк, що вже стоять. Звірка такого
+    // запиту зазвичай не шле (див. `guard` у `reconcile`), але округлення до кроку ціни може
+    // зійтись у ту саму ціну, і це не привід червонити крок.
     await this.withPositionIdx(symbol, side, (positionIdx) =>
       this.post("/v5/position/trading-stop", {
         category: "linear",
@@ -273,7 +292,10 @@ export class BybitAccount implements ExchangeAccount {
         stopLoss: stop === null ? "0" : String(roundTick(stop, tick, long)),
         takeProfit: target === null ? "0" : String(roundTick(target, tick, long)),
       }),
-    );
+    ).catch((e) => {
+      if (e instanceof ExchangeError && typeof e.code === "number" && ALREADY_OK.has(e.code)) return;
+      throw e;
+    });
   }
 
   async closePosition(symbol: string, side: "long" | "short", qty: number): Promise<void> {

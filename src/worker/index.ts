@@ -1320,14 +1320,54 @@ app.get("/api/bots/:id/orders/:order{[0-9]+}", async (c) => {
 
 // ── Трейдінг: реальна торгівля ──────────────────────────────────────────────
 
-/** Останні цикли реальної торгівлі бота. Пошук по `runs_live_id` — один рядок на один LIMIT. */
-async function liveCycles(db: D1Database, bot: LiveBotId, limit: number): Promise<{ at: string; status: string; error: string | null; detail: Partial<LiveCycleDetail> }[]> {
-  const rows = await db
-    .prepare("SELECT started_at, status, error, detail FROM runs WHERE kind = 'live' AND json_extract(detail, '$.bot') = ? ORDER BY id DESC LIMIT ?")
-    .bind(bot, limit)
-    .all<{ started_at: string; status: string; error: string | null; detail: string }>();
-  return rows.results.map((r) => ({ at: r.started_at, status: r.status, error: r.error, detail: JSON.parse(r.detail) as Partial<LiveCycleDetail> }));
+/**
+ * Останні цикли реальної торгівлі бота. Пошук по `runs_live_id` — один рядок на один LIMIT.
+ *
+ * `before` — курсор сторінки: `id` останнього вже показаного рядка. Умова саме по `id`, а не по
+ * часу, бо індекс відсортований ним (правило проєкту про запити до `runs`); окремий текст запиту
+ * на сторінку без курсора — щоб у плані лишився SEARCH, а не OR, якого планувальник боїться.
+ */
+async function liveCycles(
+  db: D1Database,
+  bot: LiveBotId,
+  limit: number,
+  before = 0,
+): Promise<{ id: number; at: string; status: string; error: string | null; detail: Partial<LiveCycleDetail> }[]> {
+  const where = "kind = 'live' AND json_extract(detail, '$.bot') = ?" + (before ? " AND id < ?" : "");
+  const stmt = db.prepare(`SELECT id, started_at, status, error, detail FROM runs WHERE ${where} ORDER BY id DESC LIMIT ?`);
+  const rows = await (before ? stmt.bind(bot, before, limit) : stmt.bind(bot, limit)).all<{
+    id: number;
+    started_at: string;
+    status: string;
+    error: string | null;
+    detail: string;
+  }>();
+  return rows.results.map((r) => ({ id: r.id, at: r.started_at, status: r.status, error: r.error, detail: JSON.parse(r.detail) as Partial<LiveCycleDetail> }));
 }
+
+/**
+ * Скільки рядків журналу віддає сторінка бота, і скільки — сторінка повного списку.
+ *
+ * Сторінці бота потрібен хвіст, а не історія: за ним дивляться, чи йде зараз на біржу те, що
+ * задумано. Усе інше — за кнопкою, сторінками, бо журнал росте на ~48 циклів на добу на кожного
+ * бота, і тягнути його цілком у застосунок означало б платити рядками D1 за те, чого ніхто не
+ * гортає.
+ */
+const LIVE_TAIL = 20;
+const LIVE_PAGE = 100;
+
+/** Сторінка журналу ордерів: курсор — `id`, індекс `live_orders_bot_id`. */
+async function liveOrders(db: D1Database, bot: LiveBotId, limit: number, before = 0) {
+  const where = "bot = ?" + (before ? " AND id < ?" : "");
+  const stmt = db.prepare(
+    `SELECT id, ts, exchange, action, symbol, side, kind, client_id, qty, price, stop, target, status, note FROM live_orders WHERE ${where} ORDER BY id DESC LIMIT ?`,
+  );
+  const rows = await (before ? stmt.bind(bot, before, limit) : stmt.bind(bot, limit)).all();
+  return rows.results;
+}
+
+/** Курсор сторінки з запиту: `id` останнього показаного рядка, 0 — перша сторінка. */
+const beforeOf = (v: string | undefined): number => Math.max(0, Math.trunc(Number(v ?? 0)) || 0);
 
 /**
  * Результат бота за 30 днів для розділу «Трейдінг» — у тій самій формі, що й у `/api/bots`, щоб
@@ -1437,11 +1477,8 @@ app.get("/api/live/:id", async (c) => {
   const db = c.env.DB;
   const [values, cycles, orders] = await Promise.all([
     settingValues(db, [LIVE_ENABLED_KEY, ...Object.values(liveKeys(id)), botEnabledKey(id)]),
-    liveCycles(db, id, 24),
-    db
-      .prepare("SELECT id, ts, exchange, action, symbol, side, kind, client_id, qty, price, stop, target, status, note FROM live_orders WHERE bot = ? ORDER BY id DESC LIMIT 60")
-      .bind(id)
-      .all(),
+    liveCycles(db, id, LIVE_TAIL),
+    liveOrders(db, id, LIVE_TAIL),
   ]);
   const cfg = liveConfig(id, values);
   const keys = await engineStub(c.env).exchangeKeys();
@@ -1455,8 +1492,29 @@ app.get("/api/live/:id", async (c) => {
     limits: LIVE_LIMITS,
     last: cycles[0] ?? null,
     cycles,
-    orders: orders.results,
+    orders,
   });
+});
+
+/**
+ * Повний журнал бота сторінками: кроки й дії на біржі окремо.
+ *
+ * Два маршрути, а не прапорець у сторінці бота, бо гортають завжди щось одне, і сторінка повного
+ * списку не має тягнути за собою ні налаштування, ні стан ключів. `more` рахується зайвим рядком
+ * у вибірці (LIMIT + 1), щоб не платити окремим COUNT за кожну сторінку.
+ */
+app.get("/api/live/:id/cycles", async (c) => {
+  const id = c.req.param("id");
+  if (!isLiveBot(id)) return c.json({ error: "not found" }, 404);
+  const rows = await liveCycles(c.env.DB, id, LIVE_PAGE + 1, beforeOf(c.req.query("before")));
+  return c.json({ rows: rows.slice(0, LIVE_PAGE), more: rows.length > LIVE_PAGE });
+});
+
+app.get("/api/live/:id/orders", async (c) => {
+  const id = c.req.param("id");
+  if (!isLiveBot(id)) return c.json({ error: "not found" }, 404);
+  const rows = await liveOrders(c.env.DB, id, LIVE_PAGE + 1, beforeOf(c.req.query("before")));
+  return c.json({ rows: rows.slice(0, LIVE_PAGE), more: rows.length > LIVE_PAGE });
 });
 
 /**

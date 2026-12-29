@@ -110,6 +110,32 @@ export const isLiveStatus = (v: unknown): v is LiveStatus => typeof v === "strin
 
 export const STATUS_NAME: Record<LiveStatus, string> = { off: "вимкнено", running: "працює", paused: "на паузі" };
 
+/**
+ * Звідки береться капітал бота.
+ *
+ * fixed — число з налаштувань: скільки грошей рахунку виділено боту. Передбачуване, але людина
+ *   мусить міняти його руками, коли рахунок виріс або просів.
+ * account — кошти рахунку на момент кроку: баланс разом із відкритим результатом (equity). Розмір
+ *   сам іде за рахунком у обидва боки — заробив, і наступна позиція більша; просів, і менша.
+ *   Зайвого запиту не коштує: шар питає гроші рахунку щокроку.
+ *
+ * Чому equity, а не вільна маржа, хоч просили «доступний капітал»: вільне падає, щойно відкрито
+ * позицію, бо частина грошей пішла в маржу. Рахувати від нього означало б, що друга позиція
+ * менша за першу, третя — за другу, і розмір залежав би від того, скільки зараз відкрито, а не
+ * від того, скільки грошей на рахунку. Equity міняється саме від прибутку й збитку, тобто від
+ * того, про що й була вимога.
+ *
+ * Чого все-таки чекати: на спільному рахунку боти бачать ту саму суму й про наміри сусіда не
+ * знають, тож разом можуть задіяти більше, ніж є вільного (від цього лишаються стеля обсягу
+ * ордера й відмова біржі). Якщо біржа грошей не віддала, капіталом вважається нуль і бот не
+ * входить — краще пропустити вхід, ніж порахувати розмір від невідомого.
+ */
+export const LIVE_CAPITAL_MODES = ["fixed", "account"] as const;
+export type LiveCapitalMode = (typeof LIVE_CAPITAL_MODES)[number];
+export const isLiveCapitalMode = (v: unknown): v is LiveCapitalMode => typeof v === "string" && (LIVE_CAPITAL_MODES as readonly string[]).includes(v);
+
+export const CAPITAL_MODE_NAME: Record<LiveCapitalMode, string> = { fixed: "фіксований", account: "кошти рахунку" };
+
 /** Режим маржі на біржі. Ізольована: збиток позиції обмежений її маржею. */
 export const MARGIN_MODES = ["isolated", "cross"] as const;
 export type MarginMode = (typeof MARGIN_MODES)[number];
@@ -143,6 +169,8 @@ export interface LiveConfig {
   /** Плече на біржі. Для контртрендової родини стартує зі значення самої стратегії. */
   leverage: number;
   margin: MarginMode;
+  /** Звідки брати капітал: фіксоване число чи вільні кошти рахунку. */
+  capitalMode: LiveCapitalMode;
   /** Капітал рахунку, виділений цьому боту, $. Від нього рахується розмір кожної позиції. */
   capitalUsd: number;
   /**
@@ -176,6 +204,7 @@ export function liveKeys(id: LiveBotId): Record<keyof LiveConfig, string> {
     exchange: `${p}_exchange`,
     leverage: `${p}_leverage`,
     margin: `${p}_margin`,
+    capitalMode: `${p}_capital_mode`,
     capitalUsd: `${p}_capital_usd`,
     riskPct: `${p}_risk_pct`,
     maxOrderUsd: `${p}_max_order_usd`,
@@ -194,6 +223,7 @@ export function liveDefaults(id: LiveBotId): LiveConfig {
     exchange: "bybit",
     leverage: isCounterBot(id) ? 5 : 1,
     margin: "isolated",
+    capitalMode: "fixed",
     capitalUsd: 100,
     riskPct: 0.5,
     maxOrderUsd: 50,
@@ -214,12 +244,25 @@ export function liveConfig(id: LiveBotId, values: Record<string, unknown>): Live
     exchange: isLiveExchange(values[k.exchange]) ? (values[k.exchange] as LiveExchange) : d.exchange,
     leverage: n(k.leverage, d.leverage, "leverage"),
     margin: isMarginMode(values[k.margin]) ? (values[k.margin] as MarginMode) : d.margin,
+    capitalMode: isLiveCapitalMode(values[k.capitalMode]) ? (values[k.capitalMode] as LiveCapitalMode) : d.capitalMode,
     capitalUsd: n(k.capitalUsd, d.capitalUsd, "capitalUsd"),
     riskPct: n(k.riskPct, d.riskPct, "riskPct"),
     maxOrderUsd: n(k.maxOrderUsd, d.maxOrderUsd, "maxOrderUsd"),
     entryGraceMin: n(k.entryGraceMin, d.entryGraceMin, "entryGraceMin"),
   };
 }
+
+/**
+ * Капітал, від якого рахується розмір на цьому кроці.
+ *
+ * У режимі `account` число живе, а не стоїть у налаштуваннях: беруться кошти рахунку разом із
+ * відкритим результатом, які шар і так питає щокроку. `null` (біржа не відповіла) означає нуль, і
+ * бот пропускає входи з причиною «капітал бота не задано»: рахувати розмір від невідомого балансу
+ * гірше, ніж не входити. Стеля обсягу ордера діє так само в обох режимах — вона запобіжник, а не
+ * розмір.
+ */
+export const liveCapital = (cfg: LiveConfig, equityUsd: number | null): number =>
+  cfg.capitalMode === "account" ? Math.max(0, equityUsd ?? 0) : cfg.capitalUsd;
 
 /** Чи шар узагалі щось робить для цього бота: головний вимикач плюс стан бота. */
 export const liveActive = (master: boolean, cfg: LiveConfig): boolean => master && cfg.status !== "off";
@@ -351,7 +394,7 @@ export const SIZE_REASON: Record<NonNullable<LiveSize["reason"]>, string> = {
   min_qty: "менше за мінімальний лот біржі",
   min_notional: "менше за мінімальний обсяг ордера",
   no_stop: "стратегія не дала стопа, а розмір рахується від нього",
-  no_capital: "капітал бота не задано",
+  no_capital: "капітал бота не задано (у режимі коштів рахунку — рахунок порожній або не відповів)",
 };
 
 // ── Ідентифікатор ордера на біржі ───────────────────────────────────────────
