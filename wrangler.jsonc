@@ -20,9 +20,9 @@
   // в FAST_CRON у src/worker/index.ts: за ним обробник scheduled розрізняє розклади.
   "triggers": { "crons": ["3,33 * * * *", "*/2 * * * *"] },
   "durable_objects": {
-    "bindings": [{ "name": "ENGINE", "class_name": "Engine" }]
+    "bindings": [{ "name": "ENGINE", "class_name": "Engine" }, { "name": "PROBE", "class_name": "Probe" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Engine"] }],
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Engine"] }, { "tag": "v2", "new_sqlite_classes": ["Probe"] }],
   "d1_databases": [
     {
       "binding": "DB",
