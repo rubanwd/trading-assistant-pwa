@@ -23,7 +23,6 @@ import {
   type LiveConfig,
 } from "../shared/live";
 import { dropKeys, saveKeys } from "./live/keys";
-import { probeRegions, probeTable } from "./probe";
 import { settingValues } from "./settingsRead";
 import { botCurves, curveKeys } from "./botCurves";
 import type { LiveCycleDetail } from "./live/run";
@@ -71,7 +70,6 @@ import { counterRoiPct } from "./bots/counter";
 import { netR as tubeNetR, outcomeOf, tubeGroup, tubeSummarize, type TubeRecord } from "./bots/tubeStats";
 
 export { Engine } from "./engine";
-export { Probe } from "./probe";
 
 const app = new Hono<{ Bindings: Env }>();
 
@@ -1444,10 +1442,6 @@ app.get("/api/live", async (c) => {
  * помилки: назовні йдуть лише «задано/не задано», останні 4 символи, джерело, режим і час.
  * Записати можна, прочитати назад — ні; це єдина різниця з рештою налаштувань, і вона навмисна.
  */
-// Тимчасовий пробник регіонів: з якої частини світу Binance узагалі відповідає Cloudflare.
-// Видалити разом зі src/worker/probe.ts, коли питання закриється.
-app.get("/api/live/probe", async (c) => c.text(probeTable(await probeRegions(c.env))));
-
 app.get("/api/live/keys", async (c) => c.json({ keys: await engineStub(c.env).exchangeKeys() }));
 
 app.put("/api/live/keys/:exchange", async (c) => {

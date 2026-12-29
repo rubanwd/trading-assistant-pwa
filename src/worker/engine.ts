@@ -19,7 +19,6 @@ import {
   type LiveExchange,
 } from "../shared/live";
 import type { NewsField } from "./modelInput";
-import { probeRegions } from "./probe";
 import type { Env } from "./env";
 import { AGENTS, AI_KEYS, aiFromSettings, type AgentConfig, type AgentId, type AiConfig, type ModelInfo } from "../shared/ai";
 import {
@@ -2804,26 +2803,8 @@ export class Engine extends DurableObject<Env> {
    * Новини цим шляхом не йдуть: заголовок має спершу пройти сортувальник, а той працює у звичайному
    * 30-хвилинному циклі (крок news). Оголошенню біржі модель для напряму не потрібна: тип події — перелік.
    */
-  /**
-   * Пробник регіонів: рівно один прогін за життя обєкта, результат у `runs` kind `probe`.
-   * Стоїть перед воротами бота подій навмисно — той вимкнений, і далі код просто не йде.
-   * Тимчасове; видалити разом зі `src/worker/probe.ts`.
-   */
-  private async probeOnce(): Promise<void> {
-    if (await this.ctx.storage.get<number>("probe-at")) return;
-    const started = Date.now();
-    // Позначка ДО запиту: навіть якщо прогін упаде, другого разу не буде.
-    await this.ctx.storage.put("probe-at", started);
-    try {
-      await this.logRun("probe", started, { rows: await probeRegions(this.env) }, null);
-    } catch (e) {
-      await this.logRun("probe", started, {}, String(e));
-    }
-  }
-
   async pulse(): Promise<{ checked: boolean; fresh: number; queued: number; error?: string }> {
     const started = Date.now();
-    await this.probeOnce();
     // Вимкнений бот або вимкнений швидкий шлях не витрачають ні запитів, ні звернень до бази:
     // спершу два прапорці окремим запитом, і лише потім, якщо бот працює, уся таблиця налаштувань.
     const gate = await this.settingsSome([botEnabledKey("evt"), "evt_fast_pulse"]);

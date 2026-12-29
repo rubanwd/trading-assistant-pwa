@@ -4,8 +4,6 @@ export interface Env {
   ASSETS: Fetcher;
   DB: D1Database;
   ENGINE: DurableObjectNamespace<Engine>;
-  /** Тимчасовий пробник регіонів (src/worker/probe.ts): без юрисдикції, щоб діяла підказка місця. */
-  PROBE: DurableObjectNamespace;
   /** Ключ OpenRouter: усі виклики моделей. Лише через `wrangler secret put`. */
   OPENROUTER_API_KEY?: string;
   /** Cloudflare Access: домен команди (team.cloudflareaccess.com) і тег AUD застосунку. */

@@ -20,9 +20,15 @@
   // в FAST_CRON у src/worker/index.ts: за ним обробник scheduled розрізняє розклади.
   "triggers": { "crons": ["3,33 * * * *", "*/2 * * * *"] },
   "durable_objects": {
-    "bindings": [{ "name": "ENGINE", "class_name": "Engine" }, { "name": "PROBE", "class_name": "Probe" }]
+    "bindings": [{ "name": "ENGINE", "class_name": "Engine" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Engine"] }, { "tag": "v2", "new_sqlite_classes": ["Probe"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Engine"] },
+    { "tag": "v2", "new_sqlite_classes": ["Probe"] },
+    // Пробник регіонів відповів (Binance 403 звідусіль) і прибраний; клас треба саме видалити,
+    // інакше deploy відмовить: у конфігурації його вже немає, а на рахунку він ще є.
+    { "tag": "v3", "deleted_classes": ["Probe"] }
+  ],
   "d1_databases": [
     {
       "binding": "DB",
