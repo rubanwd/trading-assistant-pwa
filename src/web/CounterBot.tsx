@@ -4,7 +4,7 @@ import { COUNTER_BACKTEST, DUAL_BACKTEST } from "../shared/tubeBacktest";
 import { BotPower, Fold, LiveSwitch, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice, useLivePrice } from "./live";
-import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
+import { api, c, card, coin, day, dim, h2, label, num, p, pct, plural, secondary, signed, time, tone } from "./ui";
 import { LiveDot, Meter, Pill, PriceChart, Segmented, Skeleton, Spark, Stat, useCandles } from "./viz";
 
 /**
@@ -118,7 +118,7 @@ function Header({ d }: { d: Page }) {
       </div>
       <Fold brief={d.bot.summary}>
         <p style={{ ...p, fontSize: 13 }}>
-          Капітал ділиться на {cfg.parts} частини: одна позиція — {Math.round(100 / cfg.parts)}% капіталу{part} з плечем ×{cfg.leverage}. Поки позиції немає, щогодини беруться{" "}
+          Капітал ділиться на {plural(cfg.parts, "частину", "частини", "частин")}: одна позиція — {Math.round(100 / cfg.parts)}% капіталу{part} з плечем ×{cfg.leverage}. Поки позиції немає, щогодини беруться{" "}
           {cfg.pickN} найрухливіші монети з топ-{cfg.topN} і кожна отримує лімітку <b>проти тренду</b> на рівні з найбільшим обсягом за {Math.round(cfg.profileHours / 24)} діб
           (не ближче {cfg.minEntryAtr} і не далі {cfg.maxEntryAtr} ATR 1h; чим далі ціна відійшла від EMA20, тим далі лімітка). Перша, що виконалась, скасовує решту.
         </p>

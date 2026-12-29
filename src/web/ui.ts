@@ -37,6 +37,20 @@ export const h2 = { margin: 0, fontSize: 16, fontWeight: 600 } as const;
 /** Малий заголовок секції всередині картки. */
 export const label = { margin: 0, fontSize: 11, fontWeight: 600, letterSpacing: 0.6, textTransform: "uppercase", color: c.faint } as const;
 export const num = { fontVariantNumeric: "tabular-nums" } as const;
+
+/**
+ * Українське число з іменником: `plural(10, "частина", "частини", "частин")` → «10 частин».
+ * Потрібне там, де число задає користувач, а текст правил читається як речення.
+ */
+export function plural(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(Math.trunc(n));
+  const last = abs % 10;
+  const two = abs % 100;
+  if (two >= 11 && two <= 14) return `${n} ${many}`;
+  if (last === 1) return `${n} ${one}`;
+  if (last >= 2 && last <= 4) return `${n} ${few}`;
+  return `${n} ${many}`;
+}
 export const p = { margin: 0, fontSize: 14, lineHeight: 1.45 } as const;
 export const dim = { ...p, fontSize: 13, color: c.dim } as const;
 const button = { minHeight: 48, borderRadius: 12, font: "600 15px Inter, system-ui, sans-serif", padding: "0 16px" } as const;

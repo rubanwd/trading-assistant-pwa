@@ -350,7 +350,7 @@ function counterSettings(id: CounterBotId): SettingSpec[] {
       check: (v) => ((COUNTER_SIDES as readonly unknown[]).includes(v) ? ok(v) : fail(COUNTER_SIDES.join(", "))),
     },
     { key: KEYS.topN, group: g, label: `${name}: монет у списку`, help: "Топ за капіталізацією (CoinGecko) з контрактом на Bybit. Список спільний з іншими ботами, але цей бот бере найглибшу його частину.", kind: "number", check: n("topN") },
-    { key: KEYS.parts, group: g, label: `${name}: на скільки частин ділиться капітал`, help: "Маржа однієї позиції — 1/частин капіталу бота. 4 частини: 25% капіталу на позицію, решта тримається на добори.", kind: "number", check: n("parts") },
+    { key: KEYS.parts, group: g, label: `${name}: на скільки частин ділиться капітал`, help: "Маржа однієї позиції — 1/частин капіталу бота. 4 частини: 25% капіталу на позицію, 10 частин: 10%, 20 частин: 5%; решта тримається на добори.", kind: "number", check: n("parts") },
     { key: KEYS.pickN, group: g, label: `${name}: ліміток щогодини`, help: "Скільки найрухливіших монет отримує лімітку, поки позиції немає. Не більше за кількість частин.", kind: "number", check: n("pickN") },
     { key: KEYS.leverage, group: g, label: `${name}: плече`, help: "Обсяг позиції = маржа × плече. Чим більше плече, тим ближча ліквідація: при ×5 це рух ціни приблизно на 19.5% проти позиції.", kind: "number", check: n("leverage") },
     { key: KEYS.takePct, group: g, label: `${name}: тейк, % від суми позиції`, help: "Як показує біржа: при плечі 5 тейк 10% — це рух ціни на 2%.", kind: "number", check: n("takePct") },

@@ -800,7 +800,10 @@ type CounterNumeric = Exclude<keyof CounterConfig, "sides">;
 
 export const COUNTER_LIMITS: Record<CounterNumeric, { min: number; max: number; integer?: boolean }> = {
   topN: { min: 10, max: 50, integer: true },
-  parts: { min: 2, max: 8, integer: true },
+  // Стеля 20 (5% капіталу на позицію) замість 8 — на прохання користувача, щоб можна було
+  // поставити 10 частин, тобто рівно 10% капіталу на позицію. Правил це не міняє: більше частин —
+  // менша маржа кожної, а `pickN` і `maxAdds` і далі зрізаються до parts.
+  parts: { min: 2, max: 20, integer: true },
   pickN: { min: 1, max: 8, integer: true },
   leverage: { min: 1, max: 20 },
   takePct: { min: 1, max: 100 },

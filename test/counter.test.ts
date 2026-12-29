@@ -93,6 +93,16 @@ describe("налаштування Counter Trend", () => {
     expect(c.maxAdds).toBe(1);
   });
 
+  it("частин може бути до 20: 10 частин — це 10% капіталу на позицію", () => {
+    // Стеля піднята на прохання користувача саме заради 10%. Перевіряється не лише те, що
+    // значення приймається, а й що з нього виходить частка: мовчазне зрізання до стартових 4
+    // означало б удвічі з половиною більший розмір, ніж людина поставила.
+    expect(counterConfig({ [COUNTER_KEYS.parts]: 10 }).parts).toBe(10);
+    expect(counterConfig({ [COUNTER_KEYS.parts]: 20 }).parts).toBe(20);
+    expect(counterConfig({ [COUNTER_KEYS.parts]: 21 }).parts).toBe(cfg.parts);
+    expect(1 / counterConfig({ [COUNTER_KEYS.parts]: 10 }).parts).toBeCloseTo(0.1, 9);
+  });
+
   it("непридатне значення замінюється стартовим", () => {
     expect(counterConfig({ [COUNTER_KEYS.leverage]: 999, [COUNTER_KEYS.takePct]: "багато" })).toEqual(cfg);
   });
