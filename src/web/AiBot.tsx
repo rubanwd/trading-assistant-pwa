@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AI_BACKTEST, aiBotInfo, type AiBotId } from "../shared/aiBots";
-import { BotPower, Fold } from "./botParts";
+import { BotPower, BotSettings, Fold } from "./botParts";
 import { PickCard, type PickResponse } from "./Pick";
 import { PickHistory } from "./PickHistory";
 import { api, c, card, dim, h2, label, p, secondary, signed, tone, useDesk } from "./ui";
@@ -51,6 +51,8 @@ export function AiBotView({ id, onBack }: { id: Exclude<AiBotId, "ai">; onBack: 
           </div>
         )}
       </section>
+
+      <BotSettings id={id} />
 
       <section style={card}>
         <h2 style={h2}>Що показав бектест</h2>

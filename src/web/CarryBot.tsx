@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, CarryConfig } from "../shared/bots";
 import { CARRY_BACKTEST, type CarryBacktest } from "../shared/tubeBacktest";
-import { BotPower, Fold, LiveSwitch, type Period, PERIODS } from "./botParts";
+import { BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS } from "./botParts";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
 import { Meter, Pill, Segmented, Skeleton, Stat } from "./viz";
 
@@ -256,6 +256,7 @@ export function CarryView({ onBack }: { onBack: () => void }) {
       {data && (
         <>
           <Header d={data} />
+          <BotSettings id="carry" />
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <Summary d={data} />
           <Positions title="Відкриті позиції" rows={data.open} empty="Зараз жодна монета не має фандингу вище порогу входу: капітал вільний." />

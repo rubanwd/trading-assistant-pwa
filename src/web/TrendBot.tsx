@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, TrendBasketConfig } from "../shared/bots";
 import { TREND_BACKTEST } from "../shared/tubeBacktest";
-import { BotPower, Fold, LiveSwitch, type Period, PERIODS, SIDE } from "./botParts";
+import { BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS, SIDE } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -228,6 +228,7 @@ export function TrendView({ onBack }: { onBack: () => void }) {
       {data && (
         <>
           <Header d={data} />
+          <BotSettings id="trend" />
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <Summary d={data} />
           <Holdings title="Позиції" rows={data.open} empty="Жодна монета зараз не вище середньої: капітал вільний." />

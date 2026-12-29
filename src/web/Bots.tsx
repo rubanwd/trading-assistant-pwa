@@ -4,7 +4,7 @@ import { AI_EXTRA_IDS, aiBotInfo, isAiBot, isAiExtra, type AiBotId } from "../sh
 import { AiBotView } from "./AiBot";
 import { EXCHANGE_NAME, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
 import { positionSize } from "../shared/risk";
-import { Backtest, BotPower, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side, WORD } from "./botParts";
+import { Backtest, BotPower, BotSettings, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side, WORD } from "./botParts";
 import { CarryView } from "./CarryBot";
 import { CounterView } from "./CounterBot";
 import { EventView } from "./EventBot";
@@ -269,6 +269,7 @@ function AiView({ enabled, onBack, onOpenPicks }: { enabled: boolean | null; onB
         <p style={{ ...dim, fontSize: 13 }}>{AI_BOT.summary}</p>
         <p style={{ ...dim, fontSize: 12 }}>Єдиний бот, який нічого не «виставляє» навіть на папері, і єдиний, що працює й у крипто, й в акціях.</p>
       </section>
+      <BotSettings id={AI_BOT.id} />
       <Today onOpenPicks={onOpenPicks} />
     </>
   );
@@ -1182,6 +1183,7 @@ function BotView({ id, onBack }: { id: Exclude<BotId, "carry" | "trend" | Counte
       {data && (
         <>
           <Header d={data} />
+          <BotSettings id={id} />
           <Now d={data} />
           <Ranking d={data} />
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />

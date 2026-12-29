@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotId, BotInfo, ChannelConfig, CounterBotId } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, BotPower, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotPower, BotSettings, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -468,6 +468,7 @@ export function ChannelView({ id, onBack }: { id: Exclude<BotId, "carry" | "tren
       {data && (
         <>
           <Header d={data} />
+          <BotSettings id={id} />
           <Now d={data} />
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <SummaryCard d={data} />

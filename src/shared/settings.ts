@@ -7,6 +7,7 @@ import {
   DUAL_KEYS,
   COUNTER_BOT_IDS,
   botEnabledKey,
+  AI_BOT,
   botInfo,
   botKeys,
   CARRY_KEYS,
@@ -73,7 +74,17 @@ export interface SettingSpec {
    * редагуються вони на сторінці бота в розділі «Трейдінг».
    */
   hidden?: boolean;
+  /**
+   * Чий це бот. Поле з цим значенням показується на сторінці самого бота, а не на спільному
+   * екрані «Налаштування»: інакше там один список зі 128 полів усіх ботів, у якому «на скільки
+   * частин ділиться капітал» для Counter Trend треба шукати прокруткою серед однойменних полів
+   * шести сусідів. Поля реальної торгівлі сюди не входять — вони `hidden` і живуть у «Трейдінгу».
+   */
+  bot?: string;
 }
+
+/** Позначає групу полів як такі, що належать сторінці одного бота. */
+const forBot = (bot: string, specs: SettingSpec[]): SettingSpec[] => specs.map((s) => ({ ...s, bot }));
 
 const ok = (value: unknown) => ({ ok: true as const, value });
 const fail = (error: string) => ({ ok: false as const, error });
@@ -808,10 +819,11 @@ export const SETTINGS: SettingSpec[] = [
   { key: "max_active_signals", group: "Сигнали", label: "Відкритих сигналів не більше", help: "Що більше місць, то частіше сигнали, але й більший ризик одночасно: 10 відкритих по 0.5% депозиту — це 5%.", kind: "number", check: num(1, 15, true) },
   { key: "max_candidates_per_scan", group: "Сигнали", label: "Кандидатів до моделі за скан", help: "Якщо пробоїв більше, до моделі йдуть найсильніші.", kind: "number", check: num(1, 10, true) },
   { key: "signal_max_hold_hours", group: "Сигнали", label: "Найдовше тримати позицію, год", help: "Позицію закриває стоп, вихід за каналом 4h або цей ліміт. Коротший ліміт швидше звільняє місце для нових сигналів: у бектесті 120 год дали більше сигналів без втрати середнього результату. Не більше 480 год: супровід іде за свічками 1h, а кеш тримає ~20 днів.", kind: "number", check: num(4, 480) },
-  { key: "pick_enabled", group: "Сигнали", label: "Ідея скану", help: "Щопів години одна монета, напрямок і вхід, найкращі за технічним аналізом і на думку агента «Ідея скану». Це не сигнал: без скептика й сповіщень.", kind: "enum", options: ["on", "off"], check: onOff },
+  { key: "pick_enabled", group: "Сигнали", bot: AI_BOT.id, label: "Ідея скану", help: "Щопів години одна монета, напрямок і вхід, найкращі за технічним аналізом і на думку агента «Ідея скану». Це не сигнал: без скептика й сповіщень.", kind: "enum", options: ["on", "off"], check: onOff },
   {
     key: "pick_style",
     group: "Сигнали",
+    bot: AI_BOT.id,
     label: "Напрямок ідеї скану",
     help: "swing: за трендом 1d і 4h. short: за ринком останніх годин (тренд BTC і монети на 1h і 15m, частка монет вище EMA20 1h), тож у глобальному спаді денний відскок дає лонги. У бектесті за 3 роки без фільтра імпульсу обидва в середньому ≈ 0R; swing добре заробляє в сильному тренді й програє в боковику, short рівніший, але в тренді заробляє менше.",
     kind: "enum",
@@ -821,23 +833,24 @@ export const SETTINGS: SettingSpec[] = [
   {
     key: "pick_min_rsi_1h",
     group: "Сигнали",
+    bot: AI_BOT.id,
     label: "Ідея скану: RSI 1h у бік угоди не нижче",
     help: "Фільтр імпульсу: ідея лише там, де ціна вже рухається в бік угоди (для шорта рахується 100 − RSI), і вхід лише за ринком. У бектесті за 3 роки: без фільтра 18 ідей на добу і −0.01R на ідею, з порогом 65 — 7 на добу і +0.03R, з 70 — 4 на добу і +0.04R. 0 вимикає фільтр.",
     kind: "number",
     check: (v) => (v === 0 ? ok(0) : num(50, 90)(v)),
   },
-  { key: "pick_horizon_hours", group: "Сигнали", label: "Горизонт ідеї скану, год", help: "За цей час ціна має дійти до цілі 2R раніше за стоп; інакше ідея закривається за часом. Лімітний вхід, що не виконався за цей час, скасовується.", kind: "number", check: num(4, 96) },
-  ...AI_EXTRA_IDS.flatMap((id) => aiBotSettings(id)),
-  ...botSettings("hvt"),
-  ...botSettings("hvb"),
-  ...CHANNEL_BOT_IDS.flatMap(channelSettings),
-  ...carrySettings(),
-  ...trendSettings(),
-  ...profileSettings(),
-  ...COUNTER_BOT_IDS.flatMap((id) => counterSettings(id)),
-  ...eventSettings(),
-  ...spikeSettings(),
-  ...retestSettings(),
+  { key: "pick_horizon_hours", group: "Сигнали", bot: AI_BOT.id, label: "Горизонт ідеї скану, год", help: "За цей час ціна має дійти до цілі 2R раніше за стоп; інакше ідея закривається за часом. Лімітний вхід, що не виконався за цей час, скасовується.", kind: "number", check: num(4, 96) },
+  ...AI_EXTRA_IDS.flatMap((id) => forBot(id, aiBotSettings(id))),
+  ...forBot("hvt", botSettings("hvt")),
+  ...forBot("hvb", botSettings("hvb")),
+  ...CHANNEL_BOT_IDS.flatMap((id) => forBot(id, channelSettings(id))),
+  ...forBot("carry", carrySettings()),
+  ...forBot("trend", trendSettings()),
+  ...forBot("vp", profileSettings()),
+  ...COUNTER_BOT_IDS.flatMap((id) => forBot(id, counterSettings(id))),
+  ...forBot("evt", eventSettings()),
+  ...forBot("spk", spikeSettings()),
+  ...forBot("rts", retestSettings()),
   {
     key: LIVE_ENABLED_KEY,
     group: "Трейдінг",

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, EventConfig } from "../shared/bots";
-import { Backtest, BotPower, Fold, LiveSwitch, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, secondary, signed, time, tone } from "./ui";
 import { Meter, Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
@@ -449,6 +449,7 @@ export function EventView({ onBack }: { onBack: () => void }) {
       {data && (
         <>
           <Header d={data} />
+          <BotSettings id="evt" />
           <Open d={data} />
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <Summary d={data} />

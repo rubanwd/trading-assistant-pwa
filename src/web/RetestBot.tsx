@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, RetestConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, BotPower, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotPower, BotSettings, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -545,6 +545,7 @@ export function RetestView({ onBack }: { onBack: () => void }) {
       {data && (
         <>
           <Header d={data} />
+          <BotSettings id="rts" />
           <Now d={data} />
           <Setups d={data} />
           <Segmented options={PERIODS} value={period} onChange={setPeriod} />

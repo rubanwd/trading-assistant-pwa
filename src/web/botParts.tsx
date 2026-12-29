@@ -3,6 +3,7 @@ import { botEnabledKey, type BotId, type BotMode, type CounterBotId } from "../s
 import { aiKeys, isAiBot, type AiBotId } from "../shared/aiBots";
 import { BOT_BACKTESTS } from "../shared/tubeBacktest";
 import { EXCHANGE_NAME, LIVE_BOT_BLOCKED, LIVE_STATUSES, STATUS_NAME, type LiveExchange, type LiveStatus } from "../shared/live";
+import { SettingsForm } from "./settingsForm";
 import { api, c, card, dim, goLive, h2, num, p, pct, secondary, signed, tone } from "./ui";
 import { Pill, Segmented, Skeleton, Stat } from "./viz";
 
@@ -304,6 +305,40 @@ export function LiveSwitch({ id }: { id: BotId }) {
           )}
           {note && <p style={{ ...dim, fontSize: 13 }}>{note}</p>}
         </>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Налаштування одного бота на його ж сторінці: ті самі поля схеми, що колись були на спільному
+ * екрані «Налаштування», тільки свої (`spec.bot`). На спільному екрані їх 128 на шістнадцять ботів,
+ * і знайти серед них потрібне можна було лише прокруткою — назви сусідніх ботів відрізняються
+ * самим префіксом. Згорнуто за замовчуванням: сторінку відкривають заради позицій і результату,
+ * а не заради форми, і розгорнутий список полів відсував би їх униз.
+ *
+ * Схема вантажиться лише після розгортання, бо `GET /api/settings` віддає всі значення разом.
+ */
+export function BotSettings({ id }: { id: BotId | AiBotId }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <section style={card}>
+      <h2 style={h2}>Налаштування бота</h2>
+      <p style={{ ...dim, fontSize: 13 }}>
+        Правила стратегії: що бот шукає і якими ордерами торгує. Скільки грошей він ставить і на якій біржі — у розділі «Трейдінг». Зміни діють з
+        наступного кроку: налаштування кешуються в рушії на хвилину.
+      </p>
+      {open ? (
+        <SettingsForm pick={(s) => s.bot === id} flat />
+      ) : (
+        <button
+          type="button"
+          className="press"
+          onClick={() => setOpen(true)}
+          style={{ alignSelf: "flex-start", border: 0, background: "transparent", color: c.blue, padding: "6px 0", minHeight: 32, font: "600 13px Inter, system-ui, sans-serif", cursor: "pointer" }}
+        >
+          Показати поля ▾
+        </button>
       )}
     </section>
   );
