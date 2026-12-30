@@ -252,7 +252,7 @@ describe("паперове виконання", () => {
   });
 
   it("тейк закриває позицію, а у свічці входу він ще не зараховується", () => {
-    // Свічка входу одразу сягає тейка: за правилом вона рахує лише ліквідацію.
+    // Свічка входу одразу сягає тейка: за правилом тейк у ній не зараховується.
     const candles = new Map<string, Candle[]>([["AUSDT", [m15(0, 97, 100.5), m15(1, 99, 100.5)]]]);
     const r = replayCounter({ orders: [orders[0]!], position: null, candles, now: T0 + HOUR, cfg });
     const close = r.events.find((e) => e.type === "close");
@@ -307,7 +307,7 @@ describe("паперове виконання", () => {
   });
 
   it("стоп закриває позицію на −25% суми позиції, а у свічці входу ще ні", () => {
-    // Свічка входу одразу падає нижче стопа: за правилом вона рахує лише ліквідацію.
+    // Свічка входу одразу падає нижче стопа, але не до ліквідації: за правилом стоп у ній не зараховується.
     const candles = new Map<string, Candle[]>([["AUSDT", [m15(0, 85, 100), m15(1, 85, 99)]]]);
     const r = replayCounter({ orders: [orders[0]!], position: null, candles, now: T0 + HOUR, cfg });
     const close = r.events.find((e) => e.type === "close");
@@ -341,11 +341,40 @@ describe("паперове виконання", () => {
     expect(r.events[1]).toMatchObject({ type: "cancel", orderId: 9 });
   });
 
-  it("ліквідація має перевагу над стопом", () => {
+  it("стоп випереджає ліквідацію: вона завжди далі за нього", () => {
+    // Свічка накриває обидва рівні, але до 80.5 ціна дійшла через 95, тож позицію закриває стоп.
     const pos: CounterPosition = { symbol: "AUSDT", side: "long", share: 0.25, leverage: 5, entry: 100, target: 102, stop: 95, liq: 80.5, adds: 0, filledAt: T0 };
     const candles = new Map<string, Candle[]>([["AUSDT", [m15(1, 80, 95)]]]);
     const r = replayCounter({ orders: [], position: pos, candles, now: T0 + HOUR, cfg });
-    expect(r.events[0]).toMatchObject({ type: "close", reason: "liquidation" });
+    expect(r.events[0]).toMatchObject({ type: "close", reason: "stop", price: 95 });
+    expect(counterPnlPct(pos, 95)).toBeCloseTo(-6.25, 3);
+  });
+
+  it("свічка входу, що дійшла до ліквідації, закривається стопом, а не нею", () => {
+    // Вхід 98, стоп 93.1, ліквідація 78.89: свічка входу падає до 78 — на біржі позицію закрив би стоп.
+    const candles = new Map<string, Candle[]>([["AUSDT", [m15(0, 78, 100)]]]);
+    const r = replayCounter({ orders: [orders[0]!], position: null, candles, now: T0 + HOUR, cfg });
+    expect(r.events.map((e) => e.type)).toEqual(["fill", "close"]);
+    expect(r.events[1]).toMatchObject({ reason: "stop", price: 93.1 });
+    expect(r.position).toBeNull();
+  });
+
+  it("без стопа ту саму свічку входу закриває ліквідація", () => {
+    const noStop: CounterConfig = { ...cfg, stopPct: 0 };
+    const candles = new Map<string, Candle[]>([["AUSDT", [m15(0, 78, 100)]]]);
+    const r = replayCounter({ orders: [orders[0]!], position: null, candles, now: T0 + HOUR, cfg: noStop });
+    expect(r.events[1]).toMatchObject({ reason: "liquidation", price: 78.89 });
+  });
+
+  it("добір не закриває свічку: стоп від нової середньої ціни діє вже в ній", () => {
+    const pos: CounterPosition = { symbol: "AUSDT", side: "long", share: 0.25, leverage: 5, entry: 100, target: 102, stop: 95, liq: 80.5, adds: 0, filledAt: T0 };
+    const add = order({ id: 9, symbol: "AUSDT", side: "long", entry: 96, kind: "add", placedAt: T0 + HOUR, expiresAt: null });
+    // Свічка проходить добір (96), а далі новий стоп (98 × 0.95 = 93.1): і те, і те в одній свічці.
+    const candles = new Map<string, Candle[]>([["AUSDT", [m15(4, 92, 97)]]]);
+    const r = replayCounter({ orders: [add], position: pos, candles, now: T0 + 2 * HOUR, cfg });
+    expect(r.events.map((e) => e.type)).toEqual(["add", "close"]);
+    expect(r.events[1]).toMatchObject({ reason: "stop", price: 93.1 });
+    expect(r.position).toBeNull();
   });
 });
 

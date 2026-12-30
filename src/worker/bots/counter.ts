@@ -30,8 +30,9 @@ import { tubeFeatures, tubeMarket, type TubeBias, type TubeFeatures } from "./tu
  * замість 4 годин. Правила входу й розміру позиції не змінювались.
  *
  * Ліквідацію код рахує так само, як біржа з ізольованою маржею: рух ціни на 1/плече мінус підтримуюча маржа
- * (при плечі 5 це 19.5% проти позиції). Зі стопом позиція до неї доживає лише в розриві ціни, але перевірка
- * лишається: вона моделює найгірший випадок.
+ * (при плечі 5 це 19.5% проти позиції). Стоп завжди ближчий до входу за неї (при плечі 5 і stopPct 25 це 5%
+ * проти 19.5%), тож поки стоп увімкнений, ліквідації в паперовому обліку не буває: щоб дійти до її ціни,
+ * ринок мусив пройти стоп. Перевірка ліквідації лишилась для stopPct = 0 — перших правил, де стопа не було.
  */
 
 const HOUR = 3_600_000;
@@ -280,9 +281,11 @@ const endsHour = (c: Candle) => (c.openTime % HOUR) + M15 >= HOUR;
 /**
  * Паперове виконання за свічками 15m: виконання ліміток, добір, тейк, стоп, ліквідація й закриття за часом.
  * Свічки всіх монет зводяться в один час: перша лімітка, що виконалась, відкриває позицію, решта в ту саму мить
- * скасовується. У свічці, де позиція відкрилась або добралась, перевіряється лише ліквідація: порядок цін усередині
- * свічки невідомий, тож тейк і стоп у ній не зараховуємо. Ліквідація має перевагу над усім іншим; далі зі стопа
- * й добору спрацьовує те, що ближче до входу (до нього ціна дійде раніше), і лише потім тейк.
+ * скасовується. Порядок цін усередині свічки невідомий, тож у свічці входу тейк і стоп не зараховуємо; у свічці
+ * добору — тейк і вихід за часом. Події проти позиції впорядковані відстанню від входу: добір (addLossPct),
+ * стоп (stopPct), ліквідація (1/плече). Ціна, що дійшла до дальшого рівня, пройшла й ближчий, тому поки стоп
+ * увімкнений, ліквідації не буває: її місце займає стоп (у свічці входу теж). Добір свічку не закриває — після
+ * нього вона перевіряється знову, проти нової середньої ціни.
  * Закриття за часом перевіряється на останній свічці години, бо саме щогодини бот ухвалює рішення.
  */
 export function replayCounter(
@@ -330,50 +333,62 @@ export function replayCounter(
     last.set(symbol, { price: c.close, at: c.closeTime });
     trackedTo = trackedTo === null ? c.closeTime : Math.max(trackedTo, c.closeTime);
     if (position && position.symbol === symbol && c.openTime >= position.filledAt) {
-      // 1. Ліквідація: маржі більше немає, позиція закривається біржею.
-      if (position.side === "long" ? c.low <= position.liq : c.high >= position.liq) {
-        close(position.liq, c.closeTime, "liquidation");
+      // 1. Події проти позиції всередині свічки йдуть у порядку відстані від входу: добір
+      //    (addLossPct), стоп (stopPct), ліквідація (1/плече). Ціна, що дійшла до дальшого рівня,
+      //    пройшла й ближчий, тож добір свічку не закриває: після нього та сама свічка перевіряється
+      //    ще раз, уже проти нової середньої ціни, нового стопа й нової ліквідації.
+      let added = false;
+      let closedHere = false;
+      for (;;) {
+        const p: CounterPosition = position!;
+        const add = pending.find((o) => o.kind === "add" && o.symbol === symbol && c.openTime >= o.placedAt && crossed(c, p.side, o.entry, depth));
+        const stop = p.stop;
+        const stopHit = stop !== null && (p.side === "long" ? c.low <= stop : c.high >= stop);
+        const addFirst = add !== undefined && (!stopHit || Math.abs(add.entry - p.entry) < Math.abs(stop! - p.entry));
+        if (add && addFirst) {
+          const total = p.share + share;
+          const entry = round((p.entry * p.share + add.entry * share) / total)!;
+          const next: CounterPosition = {
+            ...p,
+            share: total,
+            entry,
+            adds: p.adds + 1,
+            target: counterTarget(entry, p.side, cfg.addTakePct, p.leverage),
+            stop: counterStop(entry, p.side, cfg.stopPct, p.leverage),
+            liq: counterLiq(entry, p.side, p.leverage),
+          };
+          position = next;
+          pending = pending.filter((o) => o.id !== add.id);
+          events.push({ type: "add", at: c.openTime, orderId: add.id, price: add.entry, entry, share: total, target: next.target, stop: next.stop });
+          added = true;
+          continue;
+        }
+        if (stopHit) close(stop!, c.closeTime, "stop");
+        // Ліквідація: до неї свічка доходить лише тоді, коли стопа немає (stopPct = 0 або за нею).
+        else if (p.side === "long" ? c.low <= p.liq : c.high >= p.liq) close(p.liq, c.closeTime, "liquidation");
+        else break;
+        closedHere = true;
+        break;
+      }
+      if (closedHere) {
         pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
         continue;
       }
-      // 2. Стоп і добір: обидва проти позиції, тож спрацьовує той, що ближче до входу — ціна дійде до нього раніше.
-      const add = pending.find((o) => o.kind === "add" && o.symbol === symbol && c.openTime >= o.placedAt && crossed(c, position!.side, o.entry, depth));
-      const stop = position.stop;
-      const stopHit = stop !== null && (position.side === "long" ? c.low <= stop : c.high >= stop);
-      const addFirst = add !== undefined && (!stopHit || Math.abs(add.entry - position.entry) < Math.abs(stop! - position.entry));
-      if (stopHit && !addFirst) {
-        close(stop!, c.closeTime, "stop");
-        pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
-        continue;
-      }
-      if (add) {
-        const total = position.share + share;
-        const entry = round((position.entry * position.share + add.entry * share) / total)!;
-        position = {
-          ...position,
-          share: total,
-          entry,
-          adds: position.adds + 1,
-          target: counterTarget(entry, position.side, cfg.addTakePct, position.leverage),
-          stop: counterStop(entry, position.side, cfg.stopPct, position.leverage),
-          liq: counterLiq(entry, position.side, position.leverage),
-        };
-        pending = pending.filter((o) => o.id !== add.id);
-        events.push({ type: "add", at: c.openTime, orderId: add.id, price: add.entry, entry, share: total, target: position.target, stop: position.stop });
-        continue;
-      }
-      // 3. Тейк-профіт. Він теж лімітка, тож вимога проходу стосується і його: продаж лонга стоїть над
+      // У свічці добору тейк і вихід за часом не зараховуємо: порядок цін у ній невідомий.
+      if (added) continue;
+      const p: CounterPosition = position!;
+      // 2. Тейк-профіт. Він теж лімітка, тож вимога проходу стосується і його: продаж лонга стоїть над
       //    ціною, купівля шорта — під нею, тож бік перевірки протилежний боку позиції.
-      if (crossed(c, position.side === "long" ? "short" : "long", position.target, depth)) {
-        close(position.target, c.closeTime, "target");
+      if (crossed(c, p.side === "long" ? "short" : "long", p.target, depth)) {
+        close(p.target, c.closeTime, "target");
         pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
         continue;
       }
-      // 4. Щогодинне рішення: позиція прожила своє й зараз у плюсі — закриваємо за ринком.
+      // 3. Щогодинне рішення: позиція прожила своє й зараз у плюсі — закриваємо за ринком.
       //    Жорсткий горизонт (боти з шортами, hardHoldHours > 0) закриває і в мінусі.
-      const lived = c.closeTime - position.filledAt;
+      const lived = c.closeTime - p.filledAt;
       const hard = (cfg.hardHoldHours ?? 0) > 0 && lived >= cfg.hardHoldHours! * HOUR;
-      if (endsHour(c) && (hard || (lived >= cfg.maxHoldHours * HOUR && counterRoiPct(position, c.close) > 0))) {
+      if (endsHour(c) && (hard || (lived >= cfg.maxHoldHours * HOUR && counterRoiPct(p, c.close) > 0))) {
         close(c.close, c.closeTime, "timeout");
         pending = pending.filter((o) => (o.kind === "add" ? (events.push({ type: "cancel", at: c.closeTime, orderId: o.id }), false) : true));
       }
@@ -401,8 +416,13 @@ export function replayCounter(
     // Правило 3: виконана лімітка скасовує решту.
     for (const o of pending) if (o.id !== hit.id) events.push({ type: "cancel", at: c.openTime, orderId: o.id });
     pending = [];
-    // У свічці входу перевіряємо лише ліквідацію: тейк і стоп у ній не зараховуємо.
-    if (position.side === "long" ? c.low <= position.liq : c.high >= position.liq) close(position.liq, c.closeTime, "liquidation");
+    // У свічці входу тейк і стоп не зараховуємо: порядок цін усередині неї невідомий. Виняток — рух аж
+    // до ліквідації: щоб дійти до неї, ціна мусила пройти стоп (він завжди ближчий до входу), тож таку
+    // свічку закриває стоп; ліквідація лишається тільки там, де стопа немає.
+    if (position.side === "long" ? c.low <= position.liq : c.high >= position.liq) {
+      if (position.stop !== null) close(position.stop, c.closeTime, "stop");
+      else close(position.liq, c.closeTime, "liquidation");
+    }
   }
 
   return { events, position, pending: position ? pending : pending.filter((o) => o.kind !== "add"), last, trackedTo };
