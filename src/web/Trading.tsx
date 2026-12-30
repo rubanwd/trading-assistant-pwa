@@ -94,6 +94,29 @@ interface LiveOrderRow {
   note: string | null;
 }
 
+/** Закрита позиція очима біржі: ці числа порахував рахунок, а не паперовий облік бота. */
+interface ClosedPnlRow {
+  id: string;
+  symbol: string;
+  side: "long" | "short";
+  qty: number;
+  entry: number;
+  exit: number;
+  pnlUsd: number;
+  feeUsd: number;
+  leverage: number;
+  openedAt: string;
+  closedAt: string;
+  /** Чи надсилав цей бот ордери по цій монеті: біржа закриті позиції ботами не підписує. */
+  mine: boolean;
+}
+
+interface ClosedPnlPage {
+  exchange: LiveExchange;
+  error: string | null;
+  rows: ClosedPnlRow[];
+}
+
 interface LiveBotPage {
   bot: { id: BotId; name: string; mode: BotMode; summary: string };
   enabled: boolean;
@@ -327,6 +350,107 @@ function NumField({ label: name, value, limit, help, onChange }: { label: string
 type LogKind = "cycles" | "orders";
 
 /** Скільки рядків журналу показує сама сторінка бота; стільки ж віддає `/api/live/:id`. */
+/** Дата рядка списку: «30.12». Повна («30 грудня») у рядок із числами позиції не вміщається. */
+const shortDay = (iso: string) => new Date(iso).toLocaleDateString("uk-UA", { day: "2-digit", month: "2-digit" });
+
+/** Скільки тривала позиція: «4 хв», «2 год 13 хв» — у списку це часто головне число після результату. */
+function held(fromIso: string, toIso: string): string {
+  const min = Math.max(0, Math.round((Date.parse(toIso) - Date.parse(fromIso)) / 60_000));
+  if (min < 60) return `${min} хв`;
+  const h = Math.floor(min / 60);
+  return min % 60 ? `${h} год ${min % 60} хв` : `${h} год`;
+}
+
+/**
+ * Закриті позиції з біржі: єдине місце в застосунку, де показано справжні гроші рахунку, а не
+ * паперовий облік бота.
+ *
+ * Дві речі тут навмисні. Перша: список вантажиться окремо від сторінки й лише коли сторінку
+ * відкрили, бо це єдиний запит сторінки, який іде в біржу. Друга: за замовчуванням показано
+ * монети цього бота, але перемикач показує й увесь рахунок, бо Bybit закриті позиції ботами не
+ * підписує — «чий рядок» тут вирішує наш журнал, і позиція, відкрита руками або давнішим за
+ * журнал ботом, інакше просто зникла б із очей.
+ */
+function ClosedPnlView({ id, exchange }: { id: BotId; exchange: LiveExchange }) {
+  const [data, setData] = useState<ClosedPnlPage | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const [all, setAll] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    setData(null);
+    setFailed(null);
+    api<ClosedPnlPage>(`/api/live/${id}/pnl`)
+      .then((d) => alive && setData(d))
+      .catch((e) => alive && setFailed(String(e)));
+    return () => {
+      alive = false;
+    };
+  }, [id]);
+
+  const rows = data ? (all ? data.rows : data.rows.filter((r) => r.mine)) : [];
+  const total = rows.reduce((a, r) => a + r.pnlUsd, 0);
+  const fees = rows.reduce((a, r) => a + r.feeUsd, 0);
+  const others = data ? data.rows.length - data.rows.filter((r) => r.mine).length : 0;
+
+  return (
+    <section style={card}>
+      <h2 style={h2}>Закриті позиції на {EXCHANGE_NAME[exchange]}</h2>
+      <p style={{ ...dim, fontSize: 12 }}>
+        Результат порахувала біржа: реальні ціни виконання й усі комісії всередині. Паперова крива бота в «Статистиці» рахує те саме за правилами стратегії, і різниця між
+        ними — це вартість виконання. Біржа віддає останні 7 діб.
+      </p>
+      {!data && !failed && <Skeleton height={60} />}
+      {failed && <p style={{ ...dim, color: c.orange }}>{failed}</p>}
+      {data?.error && <p style={{ ...dim, color: c.orange }}>{data.error}</p>}
+      {data && !data.error && (
+        <>
+          {!!others && (
+            <Segmented
+              options={[
+                ["mine", "монети бота"],
+                ["all", `увесь рахунок (+${others})`],
+              ]}
+              value={all ? "all" : "mine"}
+              onChange={(v) => setAll(v === "all")}
+            />
+          )}
+          {rows.length === 0 && (
+            <p style={dim}>{data.rows.length === 0 ? "За останні 7 діб на рахунку не закрилось жодної позиції." : "Серед них немає монет цього бота — подивись увесь рахунок."}</p>
+          )}
+          {!!rows.length && (
+            <>
+              <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+                <Stat label="Разом" value={`${signed(total)}$`} color={tone(total)} />
+                <Stat label="Позицій" value={String(rows.length)} />
+                <Stat label="Комісії" value={`${fees.toFixed(2)}$`} />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+                {rows.map((r) => (
+                  <div key={r.id + r.closedAt} style={{ display: "flex", flexDirection: "column", gap: 2, opacity: r.mine ? 1 : 0.65 }}>
+                    <div style={{ display: "flex", gap: 8, alignItems: "baseline", fontSize: 14 }}>
+                      <span style={{ fontWeight: 600 }}>{coin(r.symbol)}</span>
+                      <span style={{ color: r.side === "long" ? c.up : c.down, fontSize: 13 }}>{r.side === "long" ? "▲ лонг" : "▼ шорт"}</span>
+                      {!r.mine && <span style={{ ...dim, fontSize: 11 }}>не з журналу бота</span>}
+                      <span style={{ ...num, marginLeft: "auto", color: tone(r.pnlUsd), fontWeight: 700 }}>{signed(r.pnlUsd, 4)}$</span>
+                    </div>
+                    <div style={{ ...dim, ...num, fontSize: 12, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                      <span>{r.qty} @ {r.entry} → {r.exit}</span>
+                      <span>×{r.leverage}</span>
+                      <span>комісія {r.feeUsd.toFixed(4)}$</span>
+                      <span style={{ marginLeft: "auto" }}>{shortDay(r.closedAt)}, {time(r.closedAt)} · {held(r.openedAt, r.closedAt)}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </section>
+  );
+}
+
 const TAIL = 20;
 
 /** Сторінка одного бота в розділі: стан, гроші, журнал дій на біржі. */
@@ -530,6 +654,8 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
         <button type="button" style={primary} disabled={busy} onClick={() => void save({})}>Зберегти</button>
         {note && <p style={{ ...dim, fontSize: 13 }}>{note}</p>}
       </section>
+
+      <ClosedPnlView id={id} exchange={draft.exchange} />
 
       <section style={card}>
         <h2 style={h2}>Що пішло на біржу</h2>

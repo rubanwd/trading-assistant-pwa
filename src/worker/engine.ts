@@ -3,7 +3,7 @@ import { isTeamDomain, type AccessJwk } from "./access";
 import { marketContext } from "./context";
 import { BinanceAccount } from "./exchange/binance";
 import { BybitAccount } from "./exchange/bybit";
-import type { ExchangeAccount } from "./exchange/types";
+import type { ClosedPnl, ExchangeAccount } from "./exchange/types";
 import { credentials, keyStates, type SecretPresence } from "./live/keys";
 import { runLive, type LiveCycleDetail } from "./live/run";
 import {
@@ -4330,6 +4330,25 @@ export class Engine extends DurableObject<Env> {
       return { ok: true, demo: made.demo, availableUsd: funds.free, equityUsd: funds.equity };
     } catch (e) {
       return { ok: false, demo: made.demo, error: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
+    }
+  }
+
+  /**
+   * Закриті позиції рахунку з результатом, який порахувала біржа (сторінка бота в «Трейдінгу»).
+   *
+   * Запит іде звідси, як і всі інші назовні, і робиться лише на відкриття сторінки — не в циклі:
+   * це погляд на рахунок, а не частина торгівлі, і жодного рішення з нього не випливає. Список
+   * рахунковий, а не ботовий: біржа закриті позиції ботами не підписує (`orderLinkId` у цьому
+   * звіті немає), тож хто з ботів зробив рядок, розбирає вже застосунок за власним журналом.
+   */
+  async closedPnl(exchange: LiveExchange, limit: number): Promise<{ rows: ClosedPnl[]; error?: string }> {
+    const made = await this.liveAccount(exchange);
+    if (!made) return { rows: [], error: "ключів немає: ні на сторінці, ні в секретах" };
+    if (!made.account.closedPnl) return { rows: [], error: `${made.account.name} списку закритих позицій не віддає` };
+    try {
+      return { rows: await made.account.closedPnl(limit) };
+    } catch (e) {
+      return { rows: [], error: (e instanceof Error ? e.message : String(e)).slice(0, 300) };
     }
   }
 
