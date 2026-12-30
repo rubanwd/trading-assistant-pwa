@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, TrendBasketConfig } from "../shared/bots";
 import { TREND_BACKTEST } from "../shared/tubeBacktest";
-import { BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS, SIDE } from "./botParts";
+import { BotBottom, BotHead, More, type Period, PERIODS, SIDE } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
-import { Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
+import { Segmented, Skeleton, Spark, Stat } from "./viz";
 
 /** Сторінка бота Trend Basket: лонг монет вище денної середньої, частки за волатильністю. Облік у % капіталу бота. */
 
@@ -60,32 +60,36 @@ interface Page {
 const pctText = (v: number | null, digits = 2) => (v === null ? "—" : `${signed(v, digits)}%`);
 const REASON: Record<string, string> = { below_sma: "закриття нижче середньої", above_sma: "закриття вище середньої", dropped: "випала зі списку", no_data: "контракт зник", disabled: "бот вимкнено" };
 
+/** Шапка: назва й стан останньої доби. Правила й перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
-  const cfg = d.config;
   const stale = d.last ? Date.now() - Date.parse(d.last.at) > 26 * 3_600_000 : false;
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
-        <p style={{ ...p, fontSize: 13 }}>
-          Раз на добу після 00:00 UTC: {cfg.topN} найбільших монет з контрактом на Bybit. Закриття вчорашньої доби вище середньої за {cfg.smaDays} діб — лонг
-          {cfg.sides === "both" ? ", нижче — шорт" : ", нижче — без позиції"}. Частка = (1/{cfg.topN}) × {cfg.targetVol} / річна волатильність монети за {cfg.volDays} діб, не більше{" "}
-          {Math.round(200 / cfg.topN)}% капіталу; разом не більше 100%. Частка міняється, лише коли ціль відійшла більше ніж на {Math.round(cfg.band * 100)}%. Виконання за марк-ціною,
-          комісія taker {d.takerPct}%, фандинг за ставками Bybit.
-        </p>
-      </Fold>
+    <BotHead name={d.bot.name}>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Остання доба: {day(d.last.at)}, {time(d.last.at)}
+          {d.enabled ? "" : " · бот вимкнено"}
           {stale ? " · давно не було циклу" : ""}
         </span>
       ) : (
         <span style={{ fontSize: 12, color: c.dim }}>Бот ще не мав жодного циклу: перший — у першу годину нової доби UTC.</span>
       )}
-    </section>
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
+  const cfg = d.config;
+  return (
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
+      <p style={{ ...p, fontSize: 13 }}>
+        Раз на добу після 00:00 UTC: {cfg.topN} найбільших монет з контрактом на Bybit. Закриття вчорашньої доби вище середньої за {cfg.smaDays} діб — лонг
+        {cfg.sides === "both" ? ", нижче — шорт" : ", нижче — без позиції"}. Частка = (1/{cfg.topN}) × {cfg.targetVol} / річна волатильність монети за {cfg.volDays} діб, не більше{" "}
+        {Math.round(200 / cfg.topN)}% капіталу; разом не більше 100%. Частка міняється, лише коли ціль відійшла більше ніж на {Math.round(cfg.band * 100)}%. Виконання за марк-ціною,
+        комісія taker {d.takerPct}%, фандинг за ставками Bybit.
+      </p>
+    </BotBottom>
   );
 }
 
@@ -155,19 +159,41 @@ function HoldingRow({ h }: { h: Holding }) {
         {h.closed_at ? ` — ${day(h.closed_at)}` : ""} · вхід {fmtPrice(h.entry_price)}
         {h.status === "closed" && h.exit_price !== null ? ` · вихід ${fmtPrice(h.exit_price)} (${REASON[h.reason ?? ""] ?? h.reason ?? "—"})` : ` · зараз ${fmtPrice(h.last_price)}`}
       </span>
-      <span style={{ ...num, fontSize: 12, color: c.dim }}>
-        частка {(h.entry_weight * 100).toFixed(1)}%{h.status === "open" ? ` → ${(Math.abs(h.weight) * 100).toFixed(1)}%` : ""} капіталу · перебалансувань {h.resizes} · комісії −{(h.fee * 100).toFixed(2)}% · фандинг{" "}
-        {pctText(h.funding * 100, 3)}
-      </span>
     </div>
   );
 }
 
-function Holdings({ title, rows, empty }: { title: string; rows: Holding[]; empty: string }) {
+/**
+ * Список позицій. Для закритих це перший віджет сторінки, тож сюди ж винесено перемикач періоду
+ * (він фільтрує саме цей список і «Результат» під ним) і підсумок одним числом.
+ */
+function Holdings({
+  title,
+  rows,
+  empty,
+  netPct,
+  period,
+  onPeriod,
+}: {
+  title: string;
+  rows: Holding[];
+  empty: string;
+  netPct?: number;
+  period?: Period;
+  onPeriod?: (p: Period) => void;
+}) {
+  const [limit, setLimit] = useState(8);
   return (
-    <section style={card}>
-      <h2 style={h2}>{title}</h2>
-      {rows.length ? rows.map((h) => <HoldingRow key={h.id} h={h} />) : <p style={dim}>{empty}</p>}
+    <section style={card} className={onPeriod ? "rise" : undefined}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>{title}</h2>
+        {netPct !== undefined && (
+          <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: rows.length ? tone(netPct) : c.dim }}>{rows.length ? pctText(netPct, 2) : "—"}</span>
+        )}
+      </div>
+      {period && onPeriod && <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />}
+      {rows.length ? rows.slice(0, limit).map((h) => <HoldingRow key={h.id} h={h} />) : <p style={dim}>{empty}</p>}
+      <More rest={rows.length - limit} onMore={() => setLimit(limit + 20)} />
     </section>
   );
 }
@@ -218,24 +244,29 @@ export function TrendView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id="trend" />
       {!data && !error && (
         <>
-          <Skeleton height={170} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id="trend" />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
-          <Summary d={data} />
+          <Holdings
+            title="Закриті позиції"
+            rows={data.closed}
+            empty="Закритих позицій за період немає."
+            netPct={data.closed.reduce((a, h) => a + h.net_pct, 0)}
+            period={period}
+            onPeriod={setPeriod}
+          />
           <Holdings title="Позиції" rows={data.open} empty="Жодна монета зараз не вище середньої: капітал вільний." />
+          <Summary d={data} />
           <Coins d={data} />
           <PctBacktest b={TREND_BACKTEST} exposure />
-          <Holdings title="Закриті позиції" rows={data.closed} empty="Закритих позицій за період немає." />
           <Journal cycles={data.cycles} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             <span style={label}>Паперова торгівля</span> Ордери на біржу не йдуть, торгових ключів немає. Результат — у % капіталу бота без плеча, після комісій і фандингу.
           </p>

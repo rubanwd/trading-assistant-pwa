@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotId, BotInfo, ChannelConfig, CounterBotId } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, BotPower, BotSettings, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotBottom, BotHead, type Group, GroupLine, More, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -88,33 +88,43 @@ function untilClose(now = Date.now()): string {
   return h ? `через ${h} год ${m} хв` : `через ${m} хв`;
 }
 
+/** Шапка: назва й стан останньої години. Правила й перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
-  const cfg = d.config;
   const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
+  return (
+    <BotHead name={d.bot.name}>
+      {d.last ? (
+        <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
+          Остання година: {day(d.last.at)}, {time(d.last.at)}
+          {d.enabled ? "" : " · бот вимкнено"}
+          {stale ? " · цикл, схоже, не запускався" : ""}
+          {d.last.detail.note ? ` · ${d.last.detail.note}` : ""}
+        </span>
+      ) : (
+        <span style={{ fontSize: 12, color: c.dim }}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</span>
+      )}
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
+  const cfg = d.config;
   const list = cfg.symbols.map(coin);
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
-        <p style={{ ...dim, fontSize: 12 }}>
-          {list.length === 1 ? list[0] : `${list.length} монет: ${list.join(", ")}`} · свічки 1d UTC · вхід: закриття доби за каналом {cfg.entryDays} діб · стоп: канал {cfg.exitDays} діб, лише в бік
-          зменшення ризику · без тейка · {cfg.maxUnits === 1 ? "одна позиція на монету" : `до ${cfg.maxUnits} позицій на монету`}, разом до {cfg.maxPositions} · вікно входу {cfg.entryWindowHours} год ·
-          ризик {d.riskPct}% на угоду
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
+      <p style={{ ...dim, fontSize: 12 }}>
+        {list.length === 1 ? list[0] : `${list.length} монет: ${list.join(", ")}`} · свічки 1d UTC · вхід: закриття доби за каналом {cfg.entryDays} діб · стоп: канал {cfg.exitDays} діб, лише в бік
+        зменшення ризику · без тейка · {cfg.maxUnits === 1 ? "одна позиція на монету" : `до ${cfg.maxUnits} позицій на монету`}, разом до {cfg.maxPositions} · вікно входу {cfg.entryWindowHours} год ·
+        ризик {d.riskPct}% на угоду
+      </p>
+      {cfg.maxUnits > 1 && (
+        <p style={{ ...dim, fontSize: 11 }}>
+          Пірамідинг: кожен наступний пробій того самого тренду додає позицію зі своїм входом, стопом і своїм R. Стопи стоять близько один до одного, тож спрацьовують разом — ризик
+          множиться на кількість позицій (до {(cfg.maxPositions * d.riskPct).toFixed(1)}% депозиту одночасно).
         </p>
-        {cfg.maxUnits > 1 && (
-          <p style={{ ...dim, fontSize: 11 }}>
-            Пірамідинг: кожен наступний пробій того самого тренду додає позицію зі своїм входом, стопом і своїм R. Стопи стоять близько один до одного, тож спрацьовують разом — ризик
-            множиться на кількість позицій (до {(cfg.maxPositions * d.riskPct).toFixed(1)}% депозиту одночасно).
-          </p>
-        )}
-      </Fold>
-      {d.last?.detail.note && <p style={{ ...dim, fontSize: 12, color: c.orange }}>{d.last.detail.note}</p>}
-      {!d.last && <p style={dim}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</p>}
-      {stale && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Остання година бота понад 2 години тому: цикл, схоже, не запускався.</p>}
-    </section>
+      )}
+    </BotBottom>
   );
 }
 
@@ -366,20 +376,31 @@ function TradeRow({ t, id, many }: { t: Trade; id: BotId; many: boolean }) {
   );
 }
 
-function Trades({ trades, id, many }: { trades: Trade[]; id: BotId; many: boolean }) {
-  const [limit, setLimit] = useState(30);
+/**
+ * Перший віджет сторінки: угоди бота. Перемикач періоду стоїть тут, бо фільтрує саме цей список
+ * і підсумки під ним.
+ */
+function Trades({ d, many, period, onPeriod }: { d: Page; many: boolean; period: Period; onPeriod: (p: Period) => void }) {
+  const [limit, setLimit] = useState(12);
+  const trades = d.trades;
+  const g = d.summary.all;
   return (
-    <section style={card}>
-      <h2 style={h2}>Угоди</h2>
+    <section style={card} className="rise">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Угоди</h2>
+        <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: g.closed ? tone(g.totalR) : c.dim }}>{g.closed ? `${signed(g.totalR)}R` : "—"}</span>
+      </div>
+      <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />
+      {g.closed > 0 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          {g.closed} закритих · у плюсі {pct(g.winRate)} · середнє {g.avgR === null ? "—" : `${signed(g.avgR, 3)}R`} · після комісій і фандингу
+        </span>
+      )}
       {!trades.length && <p style={dim}>За цей період угод не було: бот входить лише після закриття доби за межею каналу, у середньому раз на місяць на монету.</p>}
       {trades.slice(0, limit).map((t) => (
-        <TradeRow key={t.id} t={t} id={id} many={many} />
+        <TradeRow key={t.id} t={t} id={d.bot.id} many={many} />
       ))}
-      {trades.length > limit && (
-        <button type="button" className="press" onClick={() => setLimit(limit + 30)} style={secondary}>
-          Показати ще ({trades.length - limit})
-        </button>
-      )}
+      <More rest={trades.length - limit} onMore={() => setLimit(limit + 30)} />
     </section>
   );
 }
@@ -458,25 +479,23 @@ export function ChannelView({ id, onBack }: { id: Exclude<BotId, "carry" | "tren
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id={id} />
       {!data && !error && (
         <>
-          <Skeleton height={170} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id={id} />
+          <Trades d={data} many={many} period={period} onPeriod={setPeriod} />
           <Now d={data} />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <SummaryCard d={data} />
           {many && <ByCoin trades={data.trades} />}
           <EquityCurve trades={curve} title="Крива результату бота" />
           <Backtest id={id} mode="channel" />
-          <Trades trades={data.trades} id={id} many={many} />
           <Journal cycles={data.cycles} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             Паперова торгівля: ордери на біржу не йдуть, торгових ключів немає. Вхід і вихід за ринком (taker), R — після комісій і фандингу за історичними ставками Bybit.
           </p>

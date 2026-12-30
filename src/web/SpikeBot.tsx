@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, SpikeConfig } from "../shared/bots";
-import { Backtest, BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotBottom, BotHead, More, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, secondary, signed, time, tone } from "./ui";
-import { Meter, Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
+import { Meter, Segmented, Skeleton, Spark, Stat } from "./viz";
 
 /**
  * Сторінка бота Volume Spike: стрибок обсягу на свічці 5m по широкому списку монет, без новини й без
@@ -98,55 +98,59 @@ interface Page {
 
 const stopPct = (x: Pick<Position, "side" | "entry" | "stop">) => Math.abs((x.stop - x.entry) / x.entry) * 100;
 
+/** Шапка: назва й стан останнього кроку. Правила й перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
-  const cfg = d.config;
   const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
-  const hours = Math.round(cfg.volWindow / 12);
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
-        <p style={{ ...p, fontSize: 13 }}>
-          Бот щопівгодини перебирає всі {cfg.topN} монет свого списку (топ за капіталізацією з контрактом на Bybit) і шукає свічку 5m, у якій обсяг не менше{" "}
-          <b>{cfg.minVolMult}×</b> середнього за {hours} год, а рух не менше {cfg.minMoveMult}× типового
-          {cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше {cfg.minMovePct}% абсолютних. Новин бот не читає взагалі: такий стрибок сам собою
-          означає, що хтось уже торгує подію, і бот іде за рухом, не знаючи заголовка. Моделі в ньому теж немає — усе рахує код.
-        </p>
-        <p style={{ ...p, fontSize: 13 }}>
-          {cfg.minTurnoverM > 0 ? (
-            <>
-              Монета мусить мати обіг <b>не менше {cfg.minTurnoverM} млн USDT</b> за ці {hours} год. Це головне сито бота й єдине, що відділяє його перевагу від нуля: у
-              бектесті без порога бот робить 2.65 угоди на добу з результатом +0.001R на угоду (тестовий рік −0.014R), з порогом 50 млн — 1.35 угоди й +0.034R, з порогом
-              250 млн — 0.45 угоди й +0.086R. Частоту тут можна купити тільки перевагою, і навпаки.
-            </>
-          ) : (
-            <>
-              Порога обігу <b>немає</b> (spk_min_turnover_m = 0): бот бере стрибки на будь-якій монеті списку. Так виходить 2.65 угоди на добу замість 1.35, але бектест на
-              цих налаштуваннях дає +0.001R на угоду (95% ДІ −0.030…0.030) і −0.014R на тестовому році, тобто очікування нульове.
-            </>
-          )}
-        </p>
-        <p style={{ ...p, fontSize: 13 }}>
-          Стрибок старший за {cfg.maxAgeMin} хв в угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік стрибка" : "проти стрибка"} за ціною на момент
-          рішення, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R, найдовше {cfg.maxHoldHours} год; та сама монета після угоди відпочиває{" "}
-          {cfg.cooldownHours} год. Разом до {cfg.maxPositions} {cfg.maxPositions === 1 ? "позиції" : "позицій"}
-          {cfg.sides === "both" ? "" : cfg.sides === "long" ? ", лише лонги" : ", лише шорти"}. Коли стрибків більше, ніж вільних місць, бот бере найсильніші за обсягом.
-        </p>
-      </Fold>
+    <BotHead name={d.bot.name}>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
-          Останній крок: {day(d.last.at)}, {time(d.last.at)} · просканував {d.last.detail.scanned?.symbols ?? "—"} монет · стрибків {d.last.detail.spikes.length} ·
-          відкрито {d.last.detail.opened}
+          Останній крок: {day(d.last.at)}, {time(d.last.at)} · монет {d.last.detail.scanned?.symbols ?? "—"} · стрибків {d.last.detail.spikes.length} · відкрито{" "}
+          {d.last.detail.opened}
+          {d.enabled ? "" : " · бот вимкнено"}
           {stale ? " · давно не було кроку" : ""}
           {d.last.detail.note ? ` · ${d.last.detail.note}` : ""}
         </span>
       ) : (
         <span style={{ fontSize: 12, color: c.dim }}>Бот ще не мав жодного кроку: перший буде з найближчим циклом.</span>
       )}
-    </section>
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
+  const cfg = d.config;
+  const hours = Math.round(cfg.volWindow / 12);
+  return (
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
+      <p style={{ ...p, fontSize: 13 }}>
+        Бот щопівгодини перебирає всі {cfg.topN} монет свого списку (топ за капіталізацією з контрактом на Bybit) і шукає свічку 5m, у якій обсяг не менше{" "}
+        <b>{cfg.minVolMult}×</b> середнього за {hours} год, а рух не менше {cfg.minMoveMult}× типового
+        {cfg.maxMoveMult > 0 ? ` і не більше ${cfg.maxMoveMult}×` : ""} і не менше {cfg.minMovePct}% абсолютних. Новин бот не читає взагалі: такий стрибок сам собою
+        означає, що хтось уже торгує подію, і бот іде за рухом, не знаючи заголовка. Моделі в ньому теж немає — усе рахує код.
+      </p>
+      <p style={{ ...p, fontSize: 13 }}>
+        {cfg.minTurnoverM > 0 ? (
+          <>
+            Монета мусить мати обіг <b>не менше {cfg.minTurnoverM} млн USDT</b> за ці {hours} год. Це головне сито бота й єдине, що відділяє його перевагу від нуля: у
+            бектесті без порога бот робить 2.65 угоди на добу з результатом +0.001R на угоду (тестовий рік −0.014R), з порогом 50 млн — 1.35 угоди й +0.034R, з порогом
+            250 млн — 0.45 угоди й +0.086R. Частоту тут можна купити тільки перевагою, і навпаки.
+          </>
+        ) : (
+          <>
+            Порога обігу <b>немає</b> (spk_min_turnover_m = 0): бот бере стрибки на будь-якій монеті списку. Так виходить 2.65 угоди на добу замість 1.35, але бектест на
+            цих налаштуваннях дає +0.001R на угоду (95% ДІ −0.030…0.030) і −0.014R на тестовому році, тобто очікування нульове.
+          </>
+        )}
+      </p>
+      <p style={{ ...p, fontSize: 13 }}>
+        Стрибок старший за {cfg.maxAgeMin} хв в угоду не йде. Вхід за ринком {cfg.direction === "momentum" ? "у бік стрибка" : "проти стрибка"} за ціною на момент
+        рішення, стоп {cfg.stopAtr} ATR 1h (не ближче {cfg.minStopPct}%), тейк {cfg.targetR}R, найдовше {cfg.maxHoldHours} год; та сама монета після угоди відпочиває{" "}
+        {cfg.cooldownHours} год. Разом до {cfg.maxPositions} {cfg.maxPositions === 1 ? "позиції" : "позицій"}
+        {cfg.sides === "both" ? "" : cfg.sides === "long" ? ", лише лонги" : ", лише шорти"}. Коли стрибків більше, ніж вільних місць, бот бере найсильніші за обсягом.
+      </p>
+    </BotBottom>
   );
 }
 
@@ -255,11 +259,32 @@ function PositionRow({ x }: { x: Position }) {
         {day(x.opened_at)} {time(x.opened_at)} · {hours.toFixed(1)} год · вхід {fmtPrice(x.entry)} → {x.exit_price === null ? "—" : fmtPrice(x.exit_price)}
         <span style={{ color: st.color }}> · {st.text}</span>
       </span>
-      <span style={{ ...num, fontSize: 12, color: c.dim }}>
-        стрибок {signed(x.body.spike.movePct, 2)}% · обсяг {x.body.spike.volMult.toFixed(1)}× · {x.body.spike.moveSigma.toFixed(1)}σ · обіг{" "}
-        {Math.round(x.body.spike.turnoverM)} млн · вік {Math.round(x.body.spike.ageMin)} хв
-      </span>
     </div>
+  );
+}
+
+/** Перший віджет сторінки: закриті позиції. Перемикач періоду стоїть тут, бо фільтрує саме цей список. */
+function Closed({ d, period, onPeriod }: { d: Page; period: Period; onPeriod: (p: Period) => void }) {
+  const [limit, setLimit] = useState(8);
+  const s = d.closedSummary;
+  return (
+    <section style={card} className="rise">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Закриті позиції</h2>
+        <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: s.count ? tone(s.netR) : c.dim }}>{s.count ? `${signed(s.netR)}R` : "—"}</span>
+      </div>
+      <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />
+      {s.count > 0 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          {s.count} угод · у плюсі {s.wins} · після комісій
+        </span>
+      )}
+      {d.closed.slice(0, limit).map((x) => (
+        <PositionRow key={x.id} x={x} />
+      ))}
+      {!d.closed.length && <p style={dim}>Закритих позицій за період немає.</p>}
+      <More rest={d.closed.length - limit} onMore={() => setLimit(limit + 20)} />
+    </section>
   );
 }
 
@@ -352,28 +377,23 @@ export function SpikeView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id="spk" />
       {!data && !error && (
         <>
-          <Skeleton height={190} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id="spk" />
+          <Closed d={data} period={period} onPeriod={setPeriod} />
           <Open d={data} />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <Summary d={data} />
           <Sieves d={data} />
           <Backtest id="spk" mode="spike" />
-          <section style={card}>
-            <h2 style={h2}>Закриті позиції</h2>
-            {data.closed.length ? data.closed.map((x) => <PositionRow key={x.id} x={x} />) : <p style={dim}>Закритих позицій за період немає.</p>}
-          </section>
           <Spikes rows={data.spikes} />
           <Journal cycles={data.cycles} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             <span style={label}>Паперова торгівля</span> Ордери на біржу не йдуть, торгових ключів немає. Вхід рахує код за останнім закриттям свічки 5m на момент
             рішення; стоп, тейк і вихід за часом — за наступними свічками 5m Bybit (якщо свічка зачепила і стоп, і тейк, зараховується стоп). Комісії: вхід taker{" "}

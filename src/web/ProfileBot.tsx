@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, ProfileConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, BotPower, BotSettings, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotBottom, BotHead, type Group, GroupLine, More, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -217,47 +217,55 @@ function ProfileChart({ body, marks }: { body: Body; marks: { price: number; col
   );
 }
 
+/** Шапка: назва й стан останньої години. Правила й перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
-  const cfg = d.config;
   const last = d.last;
   const bias = last?.detail.bias ?? null;
-  const w = words(cfg.entryMode);
   const stale = last ? Date.now() - Date.parse(last.at) > 2 * 3_600_000 : false;
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
-        <p style={{ ...dim, fontSize: 12 }}>
-          Щогодини {cfg.pickN} з {cfg.topN} монет · профіль за {cfg.profileHours} год ({cfg.bins} смуг, зона {cfg.valueAreaPct}%) · стоп {cfg.stopAtr} ATR 1h · {w.one} не далі{" "}
-          {cfg.maxEdgeAtr} ATR від ціни · {cfg.entryMode === "fade" ? `тейк POC, не менше ${cfg.minTargetR}R` : `тейк ${cfg.targetR}R`} · до {cfg.maxHoldHours} год · до{" "}
-          {cfg.maxPositions} позицій · ризик {d.riskPct}% на угоду
-          {cfg.balanceMax > 0 ? ` · зона не ширша за ${Math.round(cfg.balanceMax * 100)}% діапазону` : ""}
-          {cfg.trendOnly ? " · лише в бік руху" : ""}
-          {cfg.skipNeutral ? " · без ринку без напрямку" : ""}
-        </p>
-      </Fold>
-      {last ? (
+    <BotHead
+      name={d.bot.name}
+      badge={
         <>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-            <span style={label}>Година {time(last.at)}</span>
-            <Pill color={cfg.entryMode === "fade" ? c.blue : c.orange}>{cfg.entryMode === "fade" ? "оберт до POC" : "вихід із зони"}</Pill>
-            {bias && (
-              <Pill color={BIAS[bias].color}>
-                {BIAS[bias].icon} ринок {BIAS[bias].text}
-              </Pill>
-            )}
-          </div>
-          <p style={{ ...p, fontSize: 13 }}>{rule(cfg)}</p>
-          {last.detail.note && <p style={{ ...dim, fontSize: 12, color: c.orange }}>{last.detail.note}</p>}
-          {stale && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Остання година бота понад 2 години тому: цикл, схоже, не запускався.</p>}
+          <Pill color={d.config.entryMode === "fade" ? c.blue : c.orange}>{d.config.entryMode === "fade" ? "оберт до POC" : "вихід із зони"}</Pill>
+          {bias && (
+            <Pill color={BIAS[bias].color}>
+              {BIAS[bias].icon} ринок {BIAS[bias].text}
+            </Pill>
+          )}
         </>
+      }
+    >
+      {last ? (
+        <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
+          Остання година: {day(last.at)}, {time(last.at)}
+          {d.enabled ? "" : " · бот вимкнено"}
+          {stale ? " · цикл, схоже, не запускався" : ""}
+          {last.detail.note ? ` · ${last.detail.note}` : ""}
+        </span>
       ) : (
-        <p style={dim}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</p>
+        <span style={{ fontSize: 12, color: c.dim }}>Бот ще не працював: перша година почнеться з найближчим запуском рушія.</span>
       )}
-    </section>
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
+  const cfg = d.config;
+  const w = words(cfg.entryMode);
+  return (
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
+      <p style={{ ...dim, fontSize: 12 }}>
+        Щогодини {cfg.pickN} з {cfg.topN} монет · профіль за {cfg.profileHours} год ({cfg.bins} смуг, зона {cfg.valueAreaPct}%) · стоп {cfg.stopAtr} ATR 1h · {w.one} не далі{" "}
+        {cfg.maxEdgeAtr} ATR від ціни · {cfg.entryMode === "fade" ? `тейк POC, не менше ${cfg.minTargetR}R` : `тейк ${cfg.targetR}R`} · до {cfg.maxHoldHours} год · до{" "}
+        {cfg.maxPositions} позицій · ризик {d.riskPct}% на угоду
+        {cfg.balanceMax > 0 ? ` · зона не ширша за ${Math.round(cfg.balanceMax * 100)}% діапазону` : ""}
+        {cfg.trendOnly ? " · лише в бік руху" : ""}
+        {cfg.skipNeutral ? " · без ринку без напрямку" : ""}
+      </p>
+      <p style={{ ...p, fontSize: 13 }}>{rule(cfg)}</p>
+    </BotBottom>
   );
 }
 
@@ -545,10 +553,6 @@ function TradeRow({ t }: { t: Trade }) {
               вихід {fmtPrice(t.exit_price)} о {time(t.resolved_at)}
             </span>
           )}
-        </span>
-        <span style={{ display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center", fontSize: 11, color: c.dim }}>
-          <span style={{ color: BIAS[t.bias].color }}>ринок {BIAS[t.bias].text}</span>
-          <span>· №{t.rank} за близькістю краю</span>
           <span style={{ marginLeft: "auto", color: c.blue }}>{open ? "▴" : "▾"}</span>
         </span>
       </button>
@@ -561,7 +565,7 @@ function TradeRow({ t }: { t: Trade }) {
           ) : (
             <>
               <p style={{ ...num, ...dim, fontSize: 12 }}>
-                Поставлено {day(detail.created_at)} о {time(detail.created_at)} за ціни {fmtPrice(detail.price)} · {ZONE[f.zone]} · POC {fmtPrice(f.profile.poc)} · зона{" "}
+                Ринок {BIAS[t.bias].text} · №{t.rank} за близькістю краю · поставлено {day(detail.created_at)} о {time(detail.created_at)} за ціни {fmtPrice(detail.price)} · {ZONE[f.zone]} · POC {fmtPrice(f.profile.poc)} · зона{" "}
                 {fmtPrice(f.profile.val)} — {fmtPrice(f.profile.vah)} (баланс {Math.round(f.balance * 100)}%) · край за {detail.body.offsetAtr} ATR від ціни · тейк{" "}
                 {detail.body.targetR}R · ATR 1h {fmtPrice(f.atr)} ({f.atrPct.toFixed(2)}%)
                 {f.rsi !== null ? ` · RSI 1h ${Math.round(f.rsi)}` : ""}
@@ -585,8 +589,11 @@ function TradeRow({ t }: { t: Trade }) {
   );
 }
 
-function Trades({ trades }: { trades: Trade[] }) {
-  const [limit, setLimit] = useState(40);
+/** Перший віджет сторінки: угоди бота. Перемикач періоду стоїть тут, бо фільтрує саме цей список. */
+function Trades({ d, period, onPeriod }: { d: Page; period: Period; onPeriod: (p: Period) => void }) {
+  const [limit, setLimit] = useState(12);
+  const trades = d.trades;
+  const g = d.summary.all;
   const days: { day: string; rows: Trade[] }[] = [];
   for (const t of trades.slice(0, limit)) {
     const dd = day(t.filled_at ?? t.created_at);
@@ -595,8 +602,17 @@ function Trades({ trades }: { trades: Trade[] }) {
     else days.push({ day: dd, rows: [t] });
   }
   return (
-    <section style={card}>
-      <h2 style={h2}>Угоди</h2>
+    <section style={card} className="rise">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Угоди</h2>
+        <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: g.closed ? tone(g.totalR) : c.dim }}>{g.closed ? `${signed(g.totalR)}R` : "—"}</span>
+      </div>
+      <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />
+      {g.closed > 0 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          {g.closed} закритих · у плюсі {pct(g.winRate)} · середнє {g.avgR === null ? "—" : `${signed(g.avgR, 3)}R`} · після комісій
+        </span>
+      )}
       {!trades.length && <p style={dim}>За цей період жоден ордер не виконався.</p>}
       {days.map((x) => (
         <div key={x.day} style={{ display: "flex", flexDirection: "column" }}>
@@ -606,11 +622,7 @@ function Trades({ trades }: { trades: Trade[] }) {
           ))}
         </div>
       ))}
-      {trades.length > limit && (
-        <button type="button" className="press" onClick={() => setLimit(limit + 40)} style={secondary}>
-          Показати ще ({trades.length - limit})
-        </button>
-      )}
+      <More rest={trades.length - limit} onMore={() => setLimit(limit + 40)} />
     </section>
   );
 }
@@ -675,26 +687,24 @@ export function ProfileView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id="vp" />
       {!data && !error && (
         <>
-          <Skeleton height={170} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id="vp" />
+          <Trades d={data} period={period} onPeriod={setPeriod} />
           <Now d={data} />
-          <Ranking d={data} />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <SummaryCard d={data} />
           <EquityCurve trades={curve} title="Крива результату бота" />
+          <Ranking d={data} />
           <Breakdown d={data} />
           <Backtest id="vp" mode="profile" />
-          <Trades trades={data.trades} />
           <Cycles cycles={data.cycles} gen={words(data.config.entryMode).gen} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             Паперова торгівля: ордери на біржу не йдуть, торгових ключів немає. Профіль обсягу рахує код зі свічок 1h Bybit: обсяг кожної свічки розкладається по смугах,
             які накриває її діапазон (тікових даних немає). Виконання — за свічками 15m; R після комісій.

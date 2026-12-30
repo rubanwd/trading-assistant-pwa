@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, RetestConfig } from "../shared/bots";
 import { positionSize } from "../shared/risk";
-import { Backtest, BotPower, BotSettings, Fold, type Group, GroupLine, LiveSwitch, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotBottom, BotHead, type Group, GroupLine, More, OUTCOME, type Outcome, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice, useLivePrice } from "./live";
 import { EquityCurve } from "./Stats";
 import { api, c, card, coin, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
@@ -130,43 +130,45 @@ function rule(cfg: RetestConfig): string {
   );
 }
 
+/** Шапка: назва й стан останнього циклу. Правила й перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
   const last = d.last;
   const stale = last ? Date.now() - Date.parse(last.at) > 2 * 3_600_000 : false;
-  const u = last?.detail.universe;
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
-        <p style={{ ...dim, fontSize: 12 }}>
-          {rule(d.config)} · ризик {d.riskPct}% на угоду
-        </p>
-      </Fold>
-      {!d.enabled && (
-        <p style={{ ...p, fontSize: 12, color: c.orange }}>
-          Бот вимкнено стартово: бектест за три роки дав −0.305R на угоду, і довірчий інтервал нуля не накриває (див. картку бектесту нижче). Вмикається в
-          «Налаштуваннях» полем «{d.bot.name}» — усі його ручки теж там.
-        </p>
-      )}
+    <BotHead name={d.bot.name}>
       {last ? (
-        <>
-          <span style={label}>Цикл {time(last.at)}</span>
-          {last.detail.note && <p style={{ ...dim, fontSize: 12, color: c.orange }}>{last.detail.note}</p>}
-          {stale && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Останній цикл бота понад 2 години тому: цикл, схоже, не запускався.</p>}
-          {u && (
-            <p style={{ ...dim, fontSize: 11 }}>
-              Список: топ-{d.config.topN} за обігом за добу з тікерів Bybit, {u.size} монет{u.top.length ? ` · найгарячіші ${u.top.slice(0, 5).map(coin).join(", ")}` : ""}
-              {u.error ? ` · оновити список не вдалося: ${u.error}` : ""}.
-            </p>
-          )}
-        </>
+        <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
+          Останній цикл: {time(last.at)} · монет {last.detail.universe?.size ?? "—"}
+          {d.enabled ? "" : " · бот вимкнено"}
+          {stale ? " · цикл, схоже, не запускався" : ""}
+          {last.detail.note ? ` · ${last.detail.note}` : ""}
+        </span>
       ) : (
-        <p style={dim}>Бот ще не працював: перший цикл почнеться з найближчим запуском рушія.</p>
+        <span style={{ fontSize: 12, color: c.dim }}>Бот ще не працював: перший цикл почнеться з найближчим запуском рушія.</span>
       )}
-    </section>
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
+  const u = d.last?.detail.universe;
+  return (
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
+      <p style={{ ...dim, fontSize: 12 }}>
+        {rule(d.config)} · ризик {d.riskPct}% на угоду
+      </p>
+      <p style={{ ...p, fontSize: 12, color: c.orange }}>
+        Перевіреної переваги в цих правилах немає: бектест за три роки дав −0.305R на угоду, і довірчий інтервал нуля не накриває (картка бектесту вище). Бот працює як
+        форвард-тест ідеї, а не як ставка на дохід.
+      </p>
+      {u && (
+        <p style={{ ...dim, fontSize: 11 }}>
+          Список: топ-{d.config.topN} за обігом за добу з тікерів Bybit, {u.size} монет{u.top.length ? ` · найгарячіші ${u.top.slice(0, 5).map(coin).join(", ")}` : ""}
+          {u.error ? ` · оновити список не вдалося: ${u.error}` : ""}.
+        </p>
+      )}
+    </BotBottom>
   );
 }
 
@@ -453,26 +455,28 @@ function TradeRow({ t }: { t: Trade }) {
   );
 }
 
-function Trades({ trades }: { trades: Trade[] }) {
-  const [all, setAll] = useState(false);
-  if (!trades.length) return null;
-  const sorted = [...trades].sort((a, b) => (b.filled_at ?? b.created_at).localeCompare(a.filled_at ?? a.created_at));
-  const shown = all ? sorted : sorted.slice(0, 20);
+/** Перший віджет сторінки: угоди бота. Перемикач періоду стоїть тут, бо фільтрує саме цей список. */
+function Trades({ d, period, onPeriod }: { d: Page; period: Period; onPeriod: (p: Period) => void }) {
+  const [limit, setLimit] = useState(12);
+  const g = d.summary.all;
+  const sorted = [...d.trades].sort((a, b) => (b.filled_at ?? b.created_at).localeCompare(a.filled_at ?? a.created_at));
   return (
-    <section style={card}>
-      <h2 style={h2}>Угоди</h2>
-      {shown.map((t) => (
+    <section style={card} className="rise">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Угоди</h2>
+        <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: g.closed ? tone(g.totalR) : c.dim }}>{g.closed ? `${signed(g.totalR)}R` : "—"}</span>
+      </div>
+      <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />
+      {g.closed > 0 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          {g.closed} закритих · у плюсі {pct(g.winRate)} · середнє {g.avgR === null ? "—" : `${signed(g.avgR, 3)}R`} · після комісій
+        </span>
+      )}
+      {!sorted.length && <p style={dim}>За цей період жодна лімітка не налилась.</p>}
+      {sorted.slice(0, limit).map((t) => (
         <TradeRow key={t.id} t={t} />
       ))}
-      {sorted.length > 20 && (
-        <button
-          type="button"
-          onClick={() => setAll(!all)}
-          style={{ background: "none", border: 0, color: c.blue, font: "600 13px Inter, system-ui, sans-serif", textAlign: "left", padding: "8px 0 0", minHeight: 32, cursor: "pointer" }}
-        >
-          {all ? "Сховати ▴" : `Усі ${sorted.length} угод ▾`}
-        </button>
-      )}
+      <More rest={sorted.length - limit} onMore={() => setLimit(limit + 20)} />
     </section>
   );
 }
@@ -535,26 +539,24 @@ export function RetestView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id="rts" />
       {!data && !error && (
         <>
-          <Skeleton height={170} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id="rts" />
+          <Trades d={data} period={period} onPeriod={setPeriod} />
           <Now d={data} />
-          <Setups d={data} />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <SummaryCard d={data} />
           <EquityCurve trades={curve} title="Крива результату бота" />
+          <Setups d={data} />
           <Breakdown d={data} />
           <Backtest id="rts" mode="retest" />
-          <Trades trades={data.trades} />
           <Cycles cycles={data.cycles} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             Паперова торгівля: ордери на біржу не йдуть, торгових ключів немає. Виконання рахує код за свічками 15m Bybit: лімітка виконується, лише коли ціна її
             пройшла, у свічці входу тейк не зараховується. R — після комісій (вхід і тейк maker, стоп і закриття за часом taker).

@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, CarryConfig } from "../shared/bots";
 import { CARRY_BACKTEST, type CarryBacktest } from "../shared/tubeBacktest";
-import { BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS } from "./botParts";
+import { BotBottom, BotHead, More, type Period, PERIODS } from "./botParts";
 import { api, c, card, coin, day, dim, h2, label, num, p, pct, secondary, signed, time, tone } from "./ui";
-import { Meter, Pill, Segmented, Skeleton, Stat } from "./viz";
+import { Meter, Segmented, Skeleton, Stat } from "./viz";
 
 /** Сторінка бота Funding Carry: спот у лонг і шорт контракту, дохід — фандинг. Облік у % капіталу бота, а не в R. */
 
@@ -54,31 +54,35 @@ const pctText = (v: number | null, digits = 2) => (v === null ? "—" : `${signe
 const REASON: Record<string, string> = { below_exit: "фандинг нижче порогу", no_data: "немає ставок (контракт зник?)" };
 const daysBetween = (a: string, b: string) => Math.max(0, (Date.parse(b) - Date.parse(a)) / 86_400_000);
 
+/** Шапка: назва й стан останньої доби. Правила й перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
-  const cfg = d.config;
   const stale = d.last ? Date.now() - Date.parse(d.last.at) > 26 * 3_600_000 : false;
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
-        <p style={{ ...p, fontSize: 13 }}>
-          Позиція — {Math.round(100 / cfg.maxPositions)}% капіталу бота: купівля на споті й шорт контракту на той самий обсяг, тож зміна ціни гаситься. Коли фандинг
-          додатний, лонги платять шортам — це дохід бота. Раз на добу після 00:00 UTC бот рахує середній фандинг за {cfg.lookbackDays} {cfg.lookbackDays === 1 ? "добу" : "доби"} у %
-          річних: від {cfg.entryApr}% входить (найвищий першим), нижче {cfg.exitApr}% виходить. Комісії taker на обох ногах при вході й виході: спот 0.1%, контракт {d.takerPct}%.
-        </p>
-      </Fold>
+    <BotHead name={d.bot.name}>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Остання доба: {day(d.last.at)}, {time(d.last.at)}
+          {d.enabled ? "" : " · бот вимкнено"}
           {stale ? " · давно не було циклу" : ""}
         </span>
       ) : (
         <span style={{ fontSize: 12, color: c.dim }}>Бот ще не мав жодного циклу: перший — у першу годину нової доби UTC.</span>
       )}
-    </section>
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
+  const cfg = d.config;
+  return (
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
+      <p style={{ ...p, fontSize: 13 }}>
+        Позиція — {Math.round(100 / cfg.maxPositions)}% капіталу бота: купівля на споті й шорт контракту на той самий обсяг, тож зміна ціни гаситься. Коли фандинг
+        додатний, лонги платять шортам — це дохід бота. Раз на добу після 00:00 UTC бот рахує середній фандинг за {cfg.lookbackDays} {cfg.lookbackDays === 1 ? "добу" : "доби"} у %
+        річних: від {cfg.entryApr}% входить (найвищий першим), нижче {cfg.exitApr}% виходить. Комісії taker на обох ногах при вході й виході: спот 0.1%, контракт {d.takerPct}%.
+      </p>
+    </BotBottom>
   );
 }
 
@@ -144,18 +148,41 @@ function PositionRow({ x }: { x: Position }) {
         {x.closed_at ? ` — ${day(x.closed_at)}` : ""} · {held.toFixed(1)} дн · вхід при {x.entry_apr.toFixed(1)}%
         {x.status === "closed" ? ` · вихід при ${x.exit_apr === null ? "—" : `${x.exit_apr.toFixed(1)}%`} (${REASON[x.reason ?? ""] ?? x.reason ?? "—"})` : ""}
       </span>
-      <span style={{ ...num, fontSize: 12, color: c.dim }}>
-        фандинг {pctText(x.funding * 100, 3)} обсягу за {x.payments} нарах. · комісії −{(x.fee * 100).toFixed(2)}% · частка {Math.round(x.share * 100)}% капіталу
-      </span>
     </div>
   );
 }
 
-function Positions({ title, rows, empty }: { title: string; rows: Position[]; empty: string }) {
+/**
+ * Список позицій. Для закритих це перший віджет сторінки, тож сюди ж винесено перемикач періоду
+ * (він фільтрує саме цей список і «Результат» під ним) і підсумок одним числом.
+ */
+function Positions({
+  title,
+  rows,
+  empty,
+  netPct,
+  period,
+  onPeriod,
+}: {
+  title: string;
+  rows: Position[];
+  empty: string;
+  netPct?: number;
+  period?: Period;
+  onPeriod?: (p: Period) => void;
+}) {
+  const [limit, setLimit] = useState(8);
   return (
-    <section style={card}>
-      <h2 style={h2}>{title}</h2>
-      {rows.length ? rows.map((x) => <PositionRow key={x.id} x={x} />) : <p style={dim}>{empty}</p>}
+    <section style={card} className={onPeriod ? "rise" : undefined}>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>{title}</h2>
+        {netPct !== undefined && (
+          <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: rows.length ? tone(netPct) : c.dim }}>{rows.length ? pctText(netPct, 2) : "—"}</span>
+        )}
+      </div>
+      {period && onPeriod && <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />}
+      {rows.length ? rows.slice(0, limit).map((x) => <PositionRow key={x.id} x={x} />) : <p style={dim}>{empty}</p>}
+      <More rest={rows.length - limit} onMore={() => setLimit(limit + 20)} />
     </section>
   );
 }
@@ -246,24 +273,29 @@ export function CarryView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id="carry" />
       {!data && !error && (
         <>
-          <Skeleton height={170} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id="carry" />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
-          <Summary d={data} />
+          <Positions
+            title="Закриті позиції"
+            rows={data.closed}
+            empty="Закритих позицій за період немає."
+            netPct={data.closed.reduce((a, x) => a + x.net_pct, 0)}
+            period={period}
+            onPeriod={setPeriod}
+          />
           <Positions title="Відкриті позиції" rows={data.open} empty="Зараз жодна монета не має фандингу вище порогу входу: капітал вільний." />
+          <Summary d={data} />
           <Funding d={data} />
           <PctBacktest b={CARRY_BACKTEST} />
-          <Positions title="Закриті позиції" rows={data.closed} empty="Закритих позицій за період немає." />
           <Journal cycles={data.cycles} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             <span style={label}>Паперова торгівля</span> Ордери на біржу не йдуть, торгових ключів немає. Фандинг — фактичні ставки Bybit у моменти нарахування. Не враховано
             зміну базису (різниці ціни контракту й споту) між входом і виходом.
