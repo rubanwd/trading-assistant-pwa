@@ -1,6 +1,7 @@
 import {
   clientId,
   liveSize,
+  orderStamp,
   parseClientId,
   type LiveBotId,
   type LiveConfig,
@@ -77,7 +78,21 @@ export interface ReconcileInput {
 /** Наскільки кількість кошика може розійтися з наміром, щоб її не чіпати: та сама ідея, що смуга бота. */
 const RESIZE_BAND = 0.1;
 
+/**
+ * Наскільки кількість ордера, який ще ЧЕКАЄ, може розійтися з наміром, щоб не переставляти його.
+ *
+ * У режимі капіталу `account` розмір рахується від коштів рахунку на момент кроку, тож він тихо
+ * пливе щопівгодини разом із відкритим результатом. Без смуги кожен такий крок знімав лімітку й
+ * ставив її наново через різницю в частку відсотка: два зайві запити, втрачене місце в черзі
+ * стакана й ризик, що в цьому вікні ціна пройде рівень без нас. Точність тут і не потрібна —
+ * стратегія задає частку капіталу, а не кількість.
+ */
+const QTY_BAND = 0.1;
+
 const near = (a: number, b: number, tick: number): boolean => Math.abs(a - b) <= Math.max(tick, Math.abs(b) * 1e-6);
+
+/** Кількість «та сама»: або крок біржі, або смуга дрейфу капіталу. */
+const sameQty = (a: number, b: number, step: number): boolean => near(a, b, step) || Math.abs(a - b) <= Math.abs(b) * QTY_BAND;
 
 /** Той самий рівень? `null` з обох боків — теж «той самий»: рівня немає ні там, ні там. */
 const sameLevel = (a: number | null, b: number | null, tick: number): boolean => (a === null || b === null ? a === b : near(a, b, tick));
@@ -101,12 +116,21 @@ export function reconcile(input: ReconcileInput): LiveAction[] {
   const { bot, now, cfg, intents, orders, positions, instruments, foreign } = input;
   const actions: LiveAction[] = [];
 
-  // Наші ордери: за ключем наміру. Чужі лишаються поза індексом і поза діями.
-  const ours = new Map<string, ExchangeOrder>();
+  // Мітка спроби: усі ордери цього кроку дістають її, тож навіть зняте й поставлене наново з тією
+  // самою ціною не повторює вже використаний на біржі ідентифікатор.
+  const stamp = orderStamp(now);
+
+  // Наші ордери: за ключем наміру. Чужі лишаються поза індексом і поза діями. Ордерів під одним
+  // ключем може бути кілька (зняття не пройшло, а постановка пройшла), тож зберігаємо список:
+  // зайві знімаються, інакше вони лишились би на біржі назавжди — у наміру ключ один.
+  const ours = new Map<string, ExchangeOrder[]>();
   for (const o of orders) {
     const parsed = parseClientId(o.clientId);
     if (!parsed || parsed.bot !== bot) continue;
-    if (parsed.role === "entry") ours.set(parsed.key, o);
+    if (parsed.role !== "entry") continue;
+    const list = ours.get(parsed.key);
+    if (list) list.push(o);
+    else ours.set(parsed.key, [o]);
   }
   const bySymbol = new Map<string, ExchangePosition>(positions.map((p) => [p.symbol, p]));
 
@@ -115,9 +139,9 @@ export function reconcile(input: ReconcileInput): LiveAction[] {
 
   for (const intent of intents) {
     const ids = {
-      entry: clientId(bot, intent.key, "entry"),
-      stop: clientId(bot, intent.key, "sl"),
-      target: clientId(bot, intent.key, "tp"),
+      entry: clientId(bot, intent.key, "entry", stamp),
+      stop: clientId(bot, intent.key, "sl", stamp),
+      target: clientId(bot, intent.key, "tp", stamp),
     };
     const inst = instruments.get(intent.symbol);
     if (!inst) {
@@ -168,12 +192,15 @@ export function reconcile(input: ReconcileInput): LiveAction[] {
     // навпаки: позиція вже є, значить, ордер входу свою справу зробив.
     if (intent.role === "entry" && position) continue;
 
-    const existing = ours.get(intent.key);
+    const [existing, ...twins] = ours.get(intent.key) ?? [];
+    // Зайві ордери під тим самим ключем — слід невдалого зняття; лишати їх означає торгувати
+    // подвійним розміром.
+    for (const t of twins) actions.push({ type: "cancel", order: t, reason: "moved" });
     const size = liveSize(intent, cfg, inst);
     if (existing) {
       // Ордер стоїть. Стратегія могла переставити його (боти «труби» щогодини ставлять заново,
       // але з новим рядком і новим ключем), тож тут лишається тільки перевірка ціни й кількості.
-      if (near(existing.price, intent.entry, inst.tick) && near(existing.qty, size.qty, inst.step)) continue;
+      if (near(existing.price, intent.entry, inst.tick) && sameQty(existing.qty, size.qty, inst.step)) continue;
       actions.push({ type: "cancel", order: existing, reason: "moved" });
       if (cfg.status === "paused") {
         actions.push({ type: "skip", intent, reason: "paused" });
@@ -192,8 +219,9 @@ export function reconcile(input: ReconcileInput): LiveAction[] {
   }
 
   // ── Наше, чого в намірі вже немає ───────────────────────────────────────────
-  for (const [key, order] of ours) {
-    if (!seenOrders.has(key)) actions.push({ type: "cancel", order, reason: "no_intent" });
+  for (const [key, list] of ours) {
+    if (seenOrders.has(key)) continue;
+    for (const order of list) actions.push({ type: "cancel", order, reason: "no_intent" });
   }
   for (const p of positions) {
     if (heldSymbols.has(p.symbol) || foreign?.has(p.symbol)) continue;

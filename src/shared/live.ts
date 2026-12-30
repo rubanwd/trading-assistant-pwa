@@ -400,20 +400,33 @@ export const SIZE_REASON: Record<NonNullable<LiveSize["reason"]>, string> = {
 // ── Ідентифікатор ордера на біржі ───────────────────────────────────────────
 
 /**
- * Ордери впізнаються за власним ідентифікатором, а не за ціною: `<бот>-<ключ наміру>` плюс роль.
- * Обидві біржі дозволяють до 36 символів, найдовший варіант тут — `cm10-p123456-sl` (16).
- * Завдяки цьому мирроринг не чіпає ордери, які користувач поставив на тому самому рахунку руками.
+ * Ордери впізнаються за власним ідентифікатором, а не за ціною: `<бот>-<ключ наміру>_<мітка>` плюс
+ * роль. Обидві біржі дозволяють до 36 символів, найдовший варіант тут — `cm10-p123456_zabcde-sl`
+ * (23). Завдяки цьому мирроринг не чіпає ордери, які користувач поставив на тому самому рахунку
+ * руками.
+ *
+ * Мітка — секунди постановки в 36-й системі, і вона тут не для краси. Bybit не дозволяє
+ * повторно використати `orderLinkId`: ордер, який ми зняли й тут-таки ставимо заново з тією самою
+ * ціною чи кількістю (`moved` у звірці), отримував `110072 OrderLinkedID is duplicate` і не
+ * ставився взагалі. Ключ наміру незмінний, поки живий рядок бота, тож унікальність дає мітка.
+ * Розбір її відкидає: ордер упізнається за ботом, ключем і роллю, а не за повним рядком.
  */
 export type LiveOrderRole = "entry" | "sl" | "tp";
 
-export const clientId = (bot: LiveBotId, key: string, role: LiveOrderRole): string =>
-  role === "entry" ? `${bot}-${key}` : `${bot}-${key}-${role === "sl" ? "sl" : "tp"}`;
+/** Мітка спроби: та сама лімітка, поставлена заново, дістає інший ідентифікатор. */
+export const orderStamp = (now: number): string => Math.floor(now / 1000).toString(36);
 
-/** Розбір ідентифікатора назад. null — ордер не наш. */
+export const clientId = (bot: LiveBotId, key: string, role: LiveOrderRole, stamp = ""): string => {
+  const head = stamp ? `${bot}-${key}_${stamp}` : `${bot}-${key}`;
+  return role === "entry" ? head : `${head}-${role === "sl" ? "sl" : "tp"}`;
+};
+
+/** Розбір ідентифікатора назад (мітка спроби відкидається). null — ордер не наш. */
 export function parseClientId(id: string): { bot: LiveBotId; key: string; role: LiveOrderRole } | null {
   const parts = id.split("-");
   if (parts.length < 2 || parts.length > 3) return null;
-  const [bot, key, suffix] = parts;
+  const [bot, tagged, suffix] = parts;
+  const key = tagged.split("_")[0];
   if (!isLiveBot(bot) || !key) return null;
   if (parts.length === 2) return { bot, key, role: "entry" };
   if (suffix === "sl") return { bot, key, role: "sl" };

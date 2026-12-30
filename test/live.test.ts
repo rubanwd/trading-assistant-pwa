@@ -6,6 +6,7 @@ import {
   liveDefaults,
   liveKeys,
   liveSize,
+  orderStamp,
   parseClientId,
   roundStep,
   roundTick,
@@ -169,10 +170,23 @@ describe("розмір позиції", () => {
 
 describe("ідентифікатор ордера", () => {
   it("розбирається назад і вміщується в межі бірж", () => {
-    const id = clientId("cm10", "p123456", "sl");
+    const id = clientId("cm10", "p123456", "sl", orderStamp(NOW));
     expect(id.length).toBeLessThanOrEqual(36);
     expect(parseClientId(id)).toEqual({ bot: "cm10", key: "p123456", role: "sl" });
-    expect(parseClientId(clientId("hvt", "o7", "entry"))).toEqual({ bot: "hvt", key: "o7", role: "entry" });
+    expect(parseClientId(clientId("hvt", "o7", "entry", orderStamp(NOW)))).toEqual({ bot: "hvt", key: "o7", role: "entry" });
+  });
+
+  it("ордери, поставлені до мітки, впізнаються так само", () => {
+    expect(parseClientId("hvt-o7")).toEqual({ bot: "hvt", key: "o7", role: "entry" });
+    expect(parseClientId("cm10-p123456-sl")).toEqual({ bot: "cm10", key: "p123456", role: "sl" });
+  });
+
+  it("та сама лімітка, поставлена заново, дістає інший ідентифікатор", () => {
+    // Інакше Bybit відповідає `110072 OrderLinkedID is duplicate` і ордер не ставиться взагалі.
+    const first = clientId("ctr", "o1", "entry", orderStamp(NOW));
+    const again = clientId("ctr", "o1", "entry", orderStamp(NOW + 30 * 60_000));
+    expect(again).not.toBe(first);
+    expect(parseClientId(again)).toEqual(parseClientId(first));
   });
 
   it("чужий ордер не впізнається як наш", () => {
@@ -188,7 +202,8 @@ describe("звірка наміру з рахунком", () => {
     expect(types(actions)).toEqual(["place"]);
     const place = actions[0] as Extract<LiveAction, { type: "place" }>;
     expect(place.qty).toBe(0.005);
-    expect(place.ids).toEqual({ entry: "hvt-o1", stop: "hvt-o1-sl", target: "hvt-o1-tp" });
+    const stamp = orderStamp(NOW);
+    expect(place.ids).toEqual({ entry: `hvt-o1_${stamp}`, stop: `hvt-o1_${stamp}-sl`, target: `hvt-o1_${stamp}-tp` });
   });
 
   it("той самий ордер уже стоїть — не чіпаємо", () => {
@@ -199,6 +214,28 @@ describe("звірка наміру з рахунком", () => {
     const actions = run({ intents: [intent({ entry: 48_000, stop: 47_000 })], orders: [order({ qty: 0.005 })] });
     expect(types(actions)).toEqual(["cancel", "place"]);
     expect((actions[0] as Extract<LiveAction, { type: "cancel" }>).reason).toBe("moved");
+    // Новий ордер іде з новою міткою, інакше біржа відмовить дублем ідентифікатора.
+    const place = actions[1] as Extract<LiveAction, { type: "place" }>;
+    expect(place.ids.entry).not.toBe(order().clientId);
+  });
+
+  it("дрейф капіталу в режимі коштів рахунку ордер не переставляє", () => {
+    // 0.005 → 0.0053 це 6%: у режимі `account` розмір пливе щокроку, і переставляти лімітку
+    // через таку різницю означало б щопівгодини втрачати місце в черзі стакана.
+    expect(run({ intents: [intent()], orders: [order({ qty: 0.0053 })] })).toEqual([]);
+    // А різниця понад смугу — вже інший розмір, і ордер переставляється.
+    expect(types(run({ intents: [intent()], orders: [order({ qty: 0.007 })] }))).toEqual(["cancel", "place"]);
+  });
+
+  it("два ордери під одним ключем — зайвий знімається", () => {
+    // Слід невдалого зняття: лишити обидва означає торгувати подвійним розміром.
+    const actions = run({
+      intents: [intent()],
+      orders: [order({ clientId: "hvt-o1_aaa", id: "x1", qty: 0.005 }), order({ clientId: "hvt-o1_bbb", id: "x2", qty: 0.005 })],
+    });
+    expect(types(actions)).toEqual(["cancel"]);
+    const cancel = actions[0] as Extract<LiveAction, { type: "cancel" }>;
+    expect(cancel.order.id).toBe("x2");
   });
 
   it("наш ордер, якого в намірі вже немає, знімається", () => {

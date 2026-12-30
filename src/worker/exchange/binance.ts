@@ -1,4 +1,4 @@
-import { roundTick, type LiveInstrument, type MarginMode } from "../../shared/live";
+import { parseClientId, roundTick, type LiveInstrument, type MarginMode } from "../../shared/live";
 import {
   ExchangeError,
   errorBody,
@@ -179,8 +179,15 @@ export class BinanceAccount implements ExchangeAccount {
   async protect(symbol: string, side: "long" | "short", _qty: number, stop: number | null, target: number | null, ids: { stop: string; target: string }): Promise<void> {
     const inst = (await this.instruments([symbol])).get(symbol);
     const open = await this.openOrders();
+    // Звірка видає ордерам мітку спроби, тож захист, поставлений раніше, має інший рядок
+    // ідентифікатора при тому самому намірі: шукаємо за ботом, ключем і роллю, а не за рядком.
+    const want = [parseClientId(ids.stop), parseClientId(ids.target)].filter((p) => p !== null);
+    const mine = (id: string): boolean => {
+      const got = parseClientId(id);
+      return !!got && want.some((w) => w.bot === got.bot && w.key === got.key && w.role === got.role);
+    };
     for (const o of open) {
-      if (o.symbol === symbol && (o.clientId === ids.stop || o.clientId === ids.target)) await this.cancel(symbol, o);
+      if (o.symbol === symbol && mine(o.clientId)) await this.cancel(symbol, o);
     }
     await this.guard(symbol, side, stop, target, ids, inst?.tick ?? 0);
   }
