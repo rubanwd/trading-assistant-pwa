@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, EventConfig } from "../shared/bots";
-import { Backtest, BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { Backtest, BotBottom, BotHead, More, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { fmtPrice } from "./live";
 import { api, c, card, coin, day, dim, h2, label, num, p, secondary, signed, time, tone } from "./ui";
-import { Meter, Pill, Segmented, Skeleton, Spark, Stat } from "./viz";
+import { Meter, Segmented, Skeleton, Spark, Stat } from "./viz";
 
 /**
  * Сторінка бота Event Driven: подія з надійного джерела (оголошення Bybit або новина після сортувальника),
@@ -148,18 +148,38 @@ interface Page {
 
 const stopPct = (x: Pick<Position, "side" | "entry" | "stop">) => Math.abs((x.stop - x.entry) / x.entry) * 100;
 
+/** Шапка: назва й стан останнього кроку. Правила й перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
+  const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
+  return (
+    <BotHead name={d.bot.name}>
+      {d.last ? (
+        <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
+          Останній крок: {day(d.last.at)}, {time(d.last.at)} · подій {d.last.detail.events.length} · у черзі {d.last.detail.queue} · викликів моделі {d.last.detail.aiCalls}
+          {d.enabled ? "" : " · бот вимкнено"}
+          {stale ? " · давно не було кроку" : ""}
+          {d.last.detail.note ? ` · ${d.last.detail.note}` : ""}
+        </span>
+      ) : (
+        <span style={{ fontSize: 12, color: c.dim }}>Бот ще не мав жодного кроку: перший буде з найближчою подією або з найближчим циклом.</span>
+      )}
+      {d.pulse && (
+        <span style={{ fontSize: 12, color: d.pulse.error ? c.orange : c.dim }}>
+          Швидкий шлях, {day(d.pulse.at)} {time(d.pulse.at)}:{" "}
+          {d.pulse.error ? `оголошення не прийшли — ${d.pulse.error}` : `оголошень у черзі ${d.pulse.detail.queued ?? 0} з ${d.pulse.detail.items ?? 0} переглянутих`}
+        </span>
+      )}
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
   const cfg = d.config;
   // Пороги на мінімумі схеми означають, що свічку-сплеск шукати нема за чим: підтвердження вимкнене.
   const confirmOff = cfg.minVolMult <= 1 && cfg.minMoveMult <= 1 && cfg.maxMoveMult <= 0 && cfg.minMovePct <= 0;
-  const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
         <p style={{ ...p, fontSize: 13 }}>
           Події беруться з двох джерел: <b>оголошення Bybit</b> (нові контракти — у лонг, делістинги — у шорт; напрямок задає тип оголошення, а не модель) і{" "}
           <b>новини після сортувальника</b> (вплив не нижче «{cfg.minImpact}», релевантність від {cfg.minRelevance}). Заголовків ніхто, крім сортувальника, не читає: монету код
@@ -205,23 +225,7 @@ function Header({ d }: { d: Page }) {
             <>Швидкий шлях вимкнено (evt_fast_pulse = off): події бот бачить тільки в загальному циклі, тобто із запізненням до півгодини.</>
           )}
         </p>
-      </Fold>
-      {d.pulse && (
-        <span style={{ fontSize: 12, color: d.pulse.error ? c.orange : c.dim }}>
-          Швидкий шлях, {day(d.pulse.at)} {time(d.pulse.at)}:{" "}
-          {d.pulse.error ? `оголошення не прийшли — ${d.pulse.error}` : `оголошень у черзі ${d.pulse.detail.queued ?? 0} з ${d.pulse.detail.items ?? 0} переглянутих`}
-        </span>
-      )}
-      {d.last ? (
-        <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
-          Останній крок: {day(d.last.at)}, {time(d.last.at)} · подій {d.last.detail.events.length} · у черзі {d.last.detail.queue} · викликів моделі {d.last.detail.aiCalls}
-          {stale ? " · давно не було кроку" : ""}
-          {d.last.detail.note ? ` · ${d.last.detail.note}` : ""}
-        </span>
-      ) : (
-        <span style={{ fontSize: 12, color: c.dim }}>Бот ще не мав жодного кроку: перший буде з найближчою подією або з найближчим циклом.</span>
-      )}
-    </section>
+    </BotBottom>
   );
 }
 
@@ -334,13 +338,32 @@ function PositionRow({ x }: { x: Position }) {
         {day(x.opened_at)} {time(x.opened_at)} · {hours.toFixed(1)} год · вхід {fmtPrice(x.entry)} → {x.exit_price === null ? "—" : fmtPrice(x.exit_price)}
         <span style={{ color: st.color }}> · {st.text}</span>
       </span>
-      <span style={{ ...num, fontSize: 12, color: c.dim }}>
-        {KIND[x.body.event.kind]}
-        {x.body.event.announceType ? ` (${x.body.event.announceType})` : ""} · сплеск {signed(x.body.reaction.movePct, 2)}% · обсяг {x.body.reaction.volMult.toFixed(1)}× ·{" "}
-        {x.body.reaction.moveSigma.toFixed(1)}σ{x.body.reaction.sincePct === undefined ? "" : ` · від події ${signed(x.body.reaction.sincePct, 2)}%`} · вік {Math.round(x.body.reaction.ageMin)} хв
-        {x.body.ai ? ` · модель ${x.body.ai.probabilityPct}%` : ""}
-      </span>
     </div>
+  );
+}
+
+/** Перший віджет сторінки: закриті позиції. Перемикач періоду стоїть тут, бо фільтрує саме цей список. */
+function Closed({ d, period, onPeriod }: { d: Page; period: Period; onPeriod: (p: Period) => void }) {
+  const [limit, setLimit] = useState(8);
+  const s = d.closedSummary;
+  return (
+    <section style={card} className="rise">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Закриті позиції</h2>
+        <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: s.count ? tone(s.netR) : c.dim }}>{s.count ? `${signed(s.netR)}R` : "—"}</span>
+      </div>
+      <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />
+      {s.count > 0 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          {s.count} угод · у плюсі {s.wins} · після комісій
+        </span>
+      )}
+      {d.closed.slice(0, limit).map((x) => (
+        <PositionRow key={x.id} x={x} />
+      ))}
+      {!d.closed.length && <p style={dim}>Закритих позицій за період немає.</p>}
+      <More rest={d.closed.length - limit} onMore={() => setLimit(limit + 20)} />
+    </section>
   );
 }
 
@@ -439,28 +462,23 @@ export function EventView({ onBack }: { onBack: () => void }) {
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id="evt" />
       {!data && !error && (
         <>
-          <Skeleton height={190} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id="evt" />
+          <Closed d={data} period={period} onPeriod={setPeriod} />
           <Open d={data} />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <Summary d={data} />
           <Sieves d={data} />
           <Backtest id="evt" mode="event" />
-          <section style={card}>
-            <h2 style={h2}>Закриті позиції</h2>
-            {data.closed.length ? data.closed.map((x) => <PositionRow key={x.id} x={x} />) : <p style={dim}>Закритих позицій за період немає.</p>}
-          </section>
           <Events rows={data.events} />
           <Journal cycles={data.cycles} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             <span style={label}>Паперова торгівля</span> Ордери на біржу не йдуть, торгових ключів немає. Вхід рахує код за ціною закриття свічки 5m, якою подія підтвердилась;
             стоп, тейк і вихід за часом — за наступними свічками 5m Bybit (якщо свічка зачепила і стоп, і тейк, зараховується стоп). Комісії: вхід taker {data.fees.takerPct}%,

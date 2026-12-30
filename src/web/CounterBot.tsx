@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 import type { BotInfo, CounterBotId, CounterConfig, DualExtras } from "../shared/bots";
 import { COUNTER_BACKTEST, DUAL_BACKTEST } from "../shared/tubeBacktest";
-import { BotPower, BotSettings, Fold, LiveSwitch, type Period, PERIODS, SIDE, type Side } from "./botParts";
+import { BotBottom, BotHead, More, type Period, PERIODS, SIDE, type Side } from "./botParts";
 import { PctBacktest } from "./CarryBot";
 import { fmtPrice, useLivePrice } from "./live";
-import { api, c, card, coin, day, dim, h2, label, num, p, pct, plural, secondary, signed, time, tone } from "./ui";
+import { api, c, card, coin, day, dim, h2, label, num, p, plural, secondary, signed, time, tone } from "./ui";
 import { LiveDot, Meter, Pill, PriceChart, Segmented, Skeleton, Spark, Stat, useCandles } from "./viz";
 
 /**
@@ -106,95 +106,99 @@ const REASON: Record<Reason, { text: string; color: string }> = {
   liquidation: { text: "ліквідація", color: c.down },
 };
 
+/** Шапка: назва й стан останньої години. Правила та перемикачі — унизу сторінки (`Rules`). */
 function Header({ d }: { d: Page }) {
-  const cfg = d.config;
   const stale = d.last ? Date.now() - Date.parse(d.last.at) > 2 * 3_600_000 : false;
-  const part = d.depositUsd ? ` (${Math.round(d.depositUsd / cfg.parts)}$ з ${Math.round(d.depositUsd)}$)` : "";
   return (
-    <section style={card} className="rise">
-      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-        <span style={{ fontSize: 24, fontWeight: 800 }}>{d.bot.name}</span>
-        <BotPower id={d.bot.id} enabled={d.enabled} />
-      </div>
-      <Fold brief={d.bot.summary}>
-        <p style={{ ...p, fontSize: 13 }}>
-          Капітал ділиться на {plural(cfg.parts, "частину", "частини", "частин")}: одна позиція — {Math.round(100 / cfg.parts)}% капіталу{part} з плечем ×{cfg.leverage}. Поки позиції немає, щогодини беруться{" "}
-          {cfg.pickN} найрухливіші монети з топ-{cfg.topN} і кожна отримує лімітку <b>проти тренду</b> на рівні з найбільшим обсягом за {Math.round(cfg.profileHours / 24)} діб
-          (не ближче {cfg.minEntryAtr} і не далі {cfg.maxEntryAtr} ATR 1h; чим далі ціна відійшла від EMA20, тим далі лімітка). Перша, що виконалась, скасовує решту.
-        </p>
-        <p style={{ ...p, fontSize: 13 }}>
-          {cfg.sides === "long" ? (
-            <>
-              Бот бере <b>лише лонги</b>: купує падіння, а ривки вгору не продає. Монета, що стоїть вище EMA20 1h, цієї години пропускається.
-            </>
-          ) : cfg.sides === "short" ? (
-            <>
-              Бот бере <b>лише шорти</b>: продає ривки вгору, а падінь не купує. Монета, що стоїть нижче EMA20 1h, цієї години пропускається.
-            </>
-          ) : (
-            <>
-              Бот бере <b>обидва боки</b>: падіння докуповує, ривки продає.
-            </>
-          )}{" "}
-          {cfg.regime && cfg.regime !== "off" ? (
-            <>
-              Понад це стоїть <b>сито режиму</b>: {cfg.regime === "coin" ? "бік має збігатися з трендом самої монети (EMA200 4h)" : "бік має збігатися з настроєм ринку"}
-              {cfg.regime === "both" ? " і з трендом самої монети" : ""} — падіння докуповуються лише в бичачому ринку, ривки продаються лише у ведмежому.
-              {cfg.regime !== "coin" &&
-                ` У нейтральному ринку бот ${cfg.neutral === "none" ? "не торгує зовсім" : cfg.neutral === "both" ? "бере обидва боки" : `бере лише ${cfg.neutral === "long" ? "лонги" : "шорти"}`}.`}{" "}
-              {cfg.sides === "long"
-                ? " Без цього сита той самий код дає −25.4% капіталу на рік замість +13.4%: у ведмежому ринку падіння не відкочуються, і саме там бот втрачав. Counter Trend іде поруч без сита — щоб живий ринок показав різницю."
-                : " Без цього сита той самий код дає −88% капіталу на рік: ціна частіше вище EMA20 1h, тож шортових ліміток удвічі більше, вони першими займають єдине місце й витісняють лонги."}
-            </>
-          ) : (
-            <>Сита режиму немає: бік залежить лише від того, де ціна відносно EMA20 1h.</>
-          )}
-        </p>
-        {!!(cfg.minTurnoverM || cfg.slippagePct || cfg.fillDepthPct) && (
-          <p style={{ ...p, fontSize: 13 }}>
-            <b>Реальне виконання.</b> Цей бот рахує те, що рахував би рахунок на біржі, а не те, що найкраще виглядає на папері.{" "}
-            {cfg.minTurnoverM ? `Монета з обігом менше ${cfg.minTurnoverM} млн $ за добу лімітки не отримує: на таких контрактах ціна Bybit ходить осторонь інших бірж. ` : ""}
-            {cfg.fillDepthPct
-              ? `Лімітка (і вхід, і тейк) зараховується, лише коли ціна пройшла її на ${cfg.fillDepthPct}%, а не торкнулась: на біржі ордер стоїть у черзі, і дотик-з-розворотом частіше не наливається — а це саме найкращі входи. `
-              : ""}
-            {cfg.slippagePct ? `Ринкові виходи — стоп, вихід за часом і ліквідація — коштують ${cfg.slippagePct}% ціни понад комісію. ` : ""}
-            Решта правил збігається з Counter Trend до останнього значення, тож різниця двох кривих — це ціна паперового виконання.
-          </p>
-        )}
-        <p style={{ ...p, fontSize: 13 }}>
-          Тейк — {cfg.takePct}% від суми позиції (рух ціни на {(cfg.takePct / cfg.leverage).toFixed(1)}%). Якщо через {cfg.addAfterHours} год збиток дійшов до {cfg.addLossPct}% від
-          суми позиції, бот добирає ще {cfg.maxAdds === 1 ? "одну частину" : `до ${cfg.maxAdds} частин`} далі проти тренду й переставляє тейк на {cfg.addTakePct}% — вихід майже в
-          нуль.{" "}
-          {cfg.stopPct > 0 ? (
-            <>
-              Стоп — {cfg.stopPct}% від суми позиції (рух ціни на {(cfg.stopPct / cfg.leverage).toFixed(1)}%), тобто збиток угоди обмежений{" "}
-              {(cfg.stopPct / cfg.parts).toFixed(1)}% капіталу, а після добору — {((cfg.stopPct / cfg.parts) * (1 + cfg.maxAdds)).toFixed(1)}%.
-              {cfg.stopPct < 40 && (
-                <>
-                  {" "}
-                  Стоп стоїть близько до порога добору, тож до самого добору справа майже не доходить: у бектесті він не виконався ні разу. Щоб добір лишався частиною стратегії,
-                  стоп має бути від 45%.
-                </>
-              )}
-            </>
-          ) : (
-            <>Стопа немає: збиткову позицію закриває лише ліквідація.</>
-          )}{" "}
-          Позиція в плюсі, що прожила {cfg.maxHoldHours} год, закривається за ринком{cfg.maxHoldHours <= 8 ? " — за бектестом такий короткий горизонт ріже саме переможців" : ""}.
-          {cfg.hardHoldHours ? ` Через ${cfg.hardHoldHours} год позиція закривається за ринком і в мінусі.` : ""}
-        </p>
-      </Fold>
+    <BotHead name={d.bot.name}>
       {d.last ? (
         <span style={{ fontSize: 12, color: stale ? c.orange : c.dim }}>
           Остання година: {day(d.last.at)}, {time(d.last.at)}
           {d.last.detail.bias ? ` · ринок ${BIAS[d.last.detail.bias]}` : ""}
+          {d.enabled ? "" : " · бот вимкнено"}
           {stale ? " · давно не було циклу" : ""}
           {d.last.detail.note ? ` · ${d.last.detail.note}` : ""}
         </span>
       ) : (
         <span style={{ fontSize: 12, color: c.dim }}>Бот ще не мав жодної години: перша почнеться з найближчим запуском рушія.</span>
       )}
-    </section>
+    </BotHead>
+  );
+}
+
+/** Правила стратегії, перемикач бота, реальна торгівля й налаштування — унизу сторінки. */
+function Rules({ d }: { d: Page }) {
+  const cfg = d.config;
+  const part = d.depositUsd ? ` (${Math.round(d.depositUsd / cfg.parts)}$ з ${Math.round(d.depositUsd)}$)` : "";
+  return (
+    <BotBottom id={d.bot.id} enabled={d.enabled} brief={d.bot.summary}>
+      <p style={{ ...p, fontSize: 13 }}>
+        Капітал ділиться на {plural(cfg.parts, "частину", "частини", "частин")}: одна позиція — {Math.round(100 / cfg.parts)}% капіталу{part} з плечем ×{cfg.leverage}. Поки позиції немає, щогодини беруться{" "}
+        {cfg.pickN} найрухливіші монети з топ-{cfg.topN} і кожна отримує лімітку <b>проти тренду</b> на рівні з найбільшим обсягом за {Math.round(cfg.profileHours / 24)} діб
+        (не ближче {cfg.minEntryAtr} і не далі {cfg.maxEntryAtr} ATR 1h; чим далі ціна відійшла від EMA20, тим далі лімітка). Перша, що виконалась, скасовує решту.
+      </p>
+      <p style={{ ...p, fontSize: 13 }}>
+        {cfg.sides === "long" ? (
+          <>
+            Бот бере <b>лише лонги</b>: купує падіння, а ривки вгору не продає. Монета, що стоїть вище EMA20 1h, цієї години пропускається.
+          </>
+        ) : cfg.sides === "short" ? (
+          <>
+            Бот бере <b>лише шорти</b>: продає ривки вгору, а падінь не купує. Монета, що стоїть нижче EMA20 1h, цієї години пропускається.
+          </>
+        ) : (
+          <>
+            Бот бере <b>обидва боки</b>: падіння докуповує, ривки продає.
+          </>
+        )}{" "}
+        {cfg.regime && cfg.regime !== "off" ? (
+          <>
+            Понад це стоїть <b>сито режиму</b>: {cfg.regime === "coin" ? "бік має збігатися з трендом самої монети (EMA200 4h)" : "бік має збігатися з настроєм ринку"}
+            {cfg.regime === "both" ? " і з трендом самої монети" : ""} — падіння докуповуються лише в бичачому ринку, ривки продаються лише у ведмежому.
+            {cfg.regime !== "coin" &&
+              ` У нейтральному ринку бот ${cfg.neutral === "none" ? "не торгує зовсім" : cfg.neutral === "both" ? "бере обидва боки" : `бере лише ${cfg.neutral === "long" ? "лонги" : "шорти"}`}.`}{" "}
+            {cfg.sides === "long"
+              ? " Без цього сита той самий код дає −25.4% капіталу на рік замість +13.4%: у ведмежому ринку падіння не відкочуються, і саме там бот втрачав. Counter Trend іде поруч без сита — щоб живий ринок показав різницю."
+              : " Без цього сита той самий код дає −88% капіталу на рік: ціна частіше вище EMA20 1h, тож шортових ліміток удвічі більше, вони першими займають єдине місце й витісняють лонги."}
+          </>
+        ) : (
+          <>Сита режиму немає: бік залежить лише від того, де ціна відносно EMA20 1h.</>
+        )}
+      </p>
+      {!!(cfg.minTurnoverM || cfg.slippagePct || cfg.fillDepthPct) && (
+        <p style={{ ...p, fontSize: 13 }}>
+          <b>Реальне виконання.</b> Цей бот рахує те, що рахував би рахунок на біржі, а не те, що найкраще виглядає на папері.{" "}
+          {cfg.minTurnoverM ? `Монета з обігом менше ${cfg.minTurnoverM} млн $ за добу лімітки не отримує: на таких контрактах ціна Bybit ходить осторонь інших бірж. ` : ""}
+          {cfg.fillDepthPct
+            ? `Лімітка (і вхід, і тейк) зараховується, лише коли ціна пройшла її на ${cfg.fillDepthPct}%, а не торкнулась: на біржі ордер стоїть у черзі, і дотик-з-розворотом частіше не наливається — а це саме найкращі входи. `
+            : ""}
+          {cfg.slippagePct ? `Ринкові виходи — стоп, вихід за часом і ліквідація — коштують ${cfg.slippagePct}% ціни понад комісію. ` : ""}
+          Решта правил збігається з Counter Trend до останнього значення, тож різниця двох кривих — це ціна паперового виконання.
+        </p>
+      )}
+      <p style={{ ...p, fontSize: 13 }}>
+        Тейк — {cfg.takePct}% від суми позиції (рух ціни на {(cfg.takePct / cfg.leverage).toFixed(1)}%). Якщо через {cfg.addAfterHours} год збиток дійшов до {cfg.addLossPct}% від
+        суми позиції, бот добирає ще {cfg.maxAdds === 1 ? "одну частину" : `до ${cfg.maxAdds} частин`} далі проти тренду й переставляє тейк на {cfg.addTakePct}% — вихід майже в
+        нуль.{" "}
+        {cfg.stopPct > 0 ? (
+          <>
+            Стоп — {cfg.stopPct}% від суми позиції (рух ціни на {(cfg.stopPct / cfg.leverage).toFixed(1)}%), тобто збиток угоди обмежений{" "}
+            {(cfg.stopPct / cfg.parts).toFixed(1)}% капіталу, а після добору — {((cfg.stopPct / cfg.parts) * (1 + cfg.maxAdds)).toFixed(1)}%.
+            {cfg.stopPct < 40 && (
+              <>
+                {" "}
+                Стоп стоїть близько до порога добору, тож до самого добору справа майже не доходить: у бектесті він не виконався ні разу. Щоб добір лишався частиною стратегії,
+                стоп має бути від 45%.
+              </>
+            )}
+          </>
+        ) : (
+          <>Стопа немає: збиткову позицію закриває лише ліквідація.</>
+        )}{" "}
+        Позиція в плюсі, що прожила {cfg.maxHoldHours} год, закривається за ринком{cfg.maxHoldHours <= 8 ? " — за бектестом такий короткий горизонт ріже саме переможців" : ""}.
+        {cfg.hardHoldHours ? ` Через ${cfg.hardHoldHours} год позиція закривається за ринком і в мінусі.` : ""}
+      </p>
+    </BotBottom>
   );
 }
 
@@ -431,11 +435,18 @@ function Ranking({ d }: { d: Page }) {
   );
 }
 
-function PositionRow({ x, cfg }: { x: Position; cfg: CounterConfig }) {
+/**
+ * Рядок закритої позиції: два рядки й нічого більше.
+ *
+ * Третій рядок (маржа, рух ціни, комісії, фандинг, результат від суми позиції) прибрано на прохання
+ * користувача: ці числа однакові майже в кожної позиції (частка капіталу й плече задані в налаштуваннях),
+ * а список через них ставав утричі довшим за свій зміст. Підсумок комісій і фандингу є в «Результаті».
+ */
+function PositionRow({ x }: { x: Position }) {
   const hours = (Date.parse(x.closed_at ?? new Date().toISOString()) - Date.parse(x.opened_at)) / 3_600_000;
   const reason = x.reason ? REASON[x.reason] : null;
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: 3, padding: "8px 0", borderBottom: `1px solid ${c.line}` }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: 2, padding: "7px 0", borderBottom: `1px solid ${c.line}` }}>
       <div style={{ display: "flex", justifyContent: "space-between", gap: 8, fontSize: 14 }}>
         <span style={{ fontWeight: 600 }}>
           {coin(x.symbol)} <span style={{ color: SIDE[x.side].color }}>{SIDE[x.side].icon}</span>
@@ -444,16 +455,40 @@ function PositionRow({ x, cfg }: { x: Position; cfg: CounterConfig }) {
         <span style={{ ...num, fontWeight: 700, color: tone(x.net_pct) }}>{pctText(x.net_pct, 2)}</span>
       </div>
       <span style={{ ...num, fontSize: 12, color: c.dim }}>
-        {day(x.opened_at)} {time(x.opened_at)} · {hours.toFixed(1)} год · вхід {fmtPrice(x.entry)} → {x.exit_price === null ? "—" : fmtPrice(x.exit_price)}
+        {day(x.opened_at)} {time(x.opened_at)} · {hours.toFixed(1)} год · {fmtPrice(x.entry)} → {x.exit_price === null ? "—" : fmtPrice(x.exit_price)}
         {reason ? <span style={{ color: reason.color }}> · {reason.text}</span> : ""}
       </span>
-      <span style={{ ...num, fontSize: 12, color: c.dim }}>
-        маржа {Math.round(x.share * 100)}% капіталу ×{x.leverage} · рух {pctText(x.pnl_pct, 2)} · комісії −{x.fee_pct.toFixed(3)}%
-        {x.funding_events ? ` · фандинг ${pctText(x.funding_pct, 3)}` : ""} · {pctText((x.net_pct / Math.max(x.share, 1e-9)), 1)} від суми позиції
-      </span>
-      {x.adds >= cfg.maxAdds && x.reason === "liquidation" && <span style={{ fontSize: 12, color: c.down }}>Добори не врятували: маржу з'їло повністю.</span>}
-      {x.adds >= cfg.maxAdds && x.reason === "stop" && <span style={{ fontSize: 12, color: c.down }}>Добір не витягнув: стоп закрив подвоєну позицію.</span>}
     </div>
+  );
+}
+
+/**
+ * Перший віджет сторінки: що бот наторгував насправді.
+ *
+ * Перемикач періоду стоїть тут, а не внизу з рештою перемикачів, бо він фільтрує саме цей список
+ * (і «Результат» під ним) — унизу було б незрозуміло, чому верхні числа змінились.
+ */
+function Closed({ d, period, onPeriod }: { d: Page; period: Period; onPeriod: (p: Period) => void }) {
+  const [limit, setLimit] = useState(8);
+  const s = d.closedSummary;
+  return (
+    <section style={card} className="rise">
+      <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+        <h2 style={h2}>Закриті позиції</h2>
+        <span style={{ ...num, marginLeft: "auto", fontSize: 18, fontWeight: 800, color: s.count ? tone(s.netPct) : c.dim }}>{s.count ? pctText(s.netPct) : "—"}</span>
+      </div>
+      <Segmented options={PERIODS} value={period} onChange={onPeriod} size="sm" />
+      {s.count > 0 && (
+        <span style={{ ...num, fontSize: 12, color: c.dim }}>
+          {s.count} угод · у плюсі {s.wins} · капіталу бота після комісій
+        </span>
+      )}
+      {d.closed.slice(0, limit).map((x) => (
+        <PositionRow key={x.id} x={x} />
+      ))}
+      {!d.closed.length && <p style={dim}>Закритих позицій за період немає.</p>}
+      <More rest={d.closed.length - limit} onMore={() => setLimit(limit + 20)} />
+    </section>
   );
 }
 
@@ -507,29 +542,24 @@ export function CounterView({ id, onBack }: { id: CounterBotId; onBack: () => vo
         ← Усі боти
       </button>
       {error && <p style={{ ...p, color: c.orange }}>{error}</p>}
-      <LiveSwitch id={id} />
       {!data && !error && (
         <>
-          <Skeleton height={190} />
+          <Skeleton height={100} />
           <Skeleton height={320} />
         </>
       )}
       {data && (
         <>
           <Header d={data} />
-          <BotSettings id={id} />
+          <Closed d={data} period={period} onPeriod={setPeriod} />
           <OpenPosition d={data} />
           <Pending d={data} />
-          <Ranking d={data} />
-          <Segmented options={PERIODS} value={period} onChange={setPeriod} />
           <Summary d={data} />
+          <Ranking d={data} />
           <Risk d={data} />
           <PctBacktest b={id === "ctr" ? COUNTER_BACKTEST : DUAL_BACKTEST[id]} />
-          <section style={card}>
-            <h2 style={h2}>Закриті позиції</h2>
-            {data.closed.length ? data.closed.map((x) => <PositionRow key={x.id} x={x} cfg={data.config} />) : <p style={dim}>Закритих позицій за період немає.</p>}
-          </section>
           <Journal cycles={data.cycles} />
+          <Rules d={data} />
           <p style={{ ...dim, fontSize: 11 }}>
             <span style={label}>Паперова торгівля</span> Ордери на біржу не йдуть, торгових ключів немає. Виконання рахує код за свічками 15m Bybit: лімітка виконується, лише
             коли ціна її пройшла; у свічці входу й добору перевіряється лише ліквідація. Комісії: вхід і добір maker {data.fees.makerPct}%, тейк maker, закриття за ринком і

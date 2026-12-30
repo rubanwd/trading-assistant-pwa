@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { AI_BACKTEST, aiBotInfo, type AiBotId } from "../shared/aiBots";
-import { BotPower, BotSettings, Fold } from "./botParts";
+import { BotBottom, BotHead } from "./botParts";
 import { PickCard, type PickResponse } from "./Pick";
 import { PickHistory } from "./PickHistory";
 import { api, c, card, dim, h2, label, p, secondary, signed, tone, useDesk } from "./ui";
@@ -34,25 +34,9 @@ export function AiBotView({ id, onBack }: { id: Exclude<AiBotId, "ai">; onBack: 
         ← Усі боти
       </button>
 
-      <section style={{ ...card, borderColor: `${c.violet}55` }} className="rise">
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
-          <span style={{ fontSize: 24, fontWeight: 800 }}>{info.name}</span>
-          <Pill color={c.blue}>рішення за тобою</Pill>
-          {data && <BotPower id={id} enabled={data.enabled !== false} />}
-        </div>
-        <Fold brief={info.summary}>
-          <p style={{ ...p, fontSize: 13 }}>{info.edge}</p>
-        </Fold>
-        {cfg && (
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
-            <Stat label="Фільтр імпульсу" value={cfg.minRsi1h ? `RSI 1h ≥ ${cfg.minRsi1h}` : "вимкнено"} sub="у бік угоди" />
-            <Stat label="Стоп і ціль" value={`${cfg.stopAtr} ATR → ${cfg.targetR}R`} sub={`ATR ${cfg.stopTf}`} />
-            <Stat label="Горизонт" value={`${cfg.horizonHours} год`} sub="далі закриває час" />
-          </div>
-        )}
-      </section>
+      <BotHead name={info.name} badge={<Pill color={c.blue}>рішення за тобою</Pill>} />
 
-      <BotSettings id={id} />
+      {data === null ? <section style={card}><Skeleton height={140} /></section> : <PickCard bot={id} onOpenHistory={() => setHistory(true)} />}
 
       <section style={card}>
         <h2 style={h2}>Що показав бектест</h2>
@@ -75,8 +59,6 @@ export function AiBotView({ id, onBack }: { id: Exclude<AiBotId, "ai">; onBack: 
         <p style={{ ...dim, fontSize: 12 }}>{bt.note}</p>
       </section>
 
-      {data === null ? <section style={card}><Skeleton height={140} /></section> : <PickCard bot={id} onOpenHistory={() => setHistory(true)} />}
-
       <section style={card}>
         <span style={label}>Чим він відрізняється від решти родини</span>
         <p style={{ ...p, fontSize: 13 }}>
@@ -88,6 +70,19 @@ export function AiBotView({ id, onBack }: { id: Exclude<AiBotId, "ai">; onBack: 
           Застереження до порівняння: у бектесті всі троє програють в ті самі місяці. Це не три незалежні ставки, а одна ідея з різною гучністю.
         </p>
       </section>
+
+      {data !== null && (
+        <BotBottom id={id} enabled={data.enabled !== false} brief={info.summary} live={false}>
+          <p style={{ ...p, fontSize: 13 }}>{info.edge}</p>
+          {cfg && (
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 10 }}>
+              <Stat label="Фільтр імпульсу" value={cfg.minRsi1h ? `RSI 1h ≥ ${cfg.minRsi1h}` : "вимкнено"} sub="у бік угоди" />
+              <Stat label="Стоп і ціль" value={`${cfg.stopAtr} ATR → ${cfg.targetR}R`} sub={`ATR ${cfg.stopTf}`} />
+              <Stat label="Горизонт" value={`${cfg.horizonHours} год`} sub="далі закриває час" />
+            </div>
+          )}
+        </BotBottom>
+      )}
     </>
   );
 }

@@ -396,10 +396,7 @@ function ClosedPnlView({ id, exchange }: { id: BotId; exchange: LiveExchange }) 
   return (
     <section style={card}>
       <h2 style={h2}>Закриті позиції на {EXCHANGE_NAME[exchange]}</h2>
-      <p style={{ ...dim, fontSize: 12 }}>
-        Результат порахувала біржа: реальні ціни виконання й усі комісії всередині. Паперова крива бота в «Статистиці» рахує те саме за правилами стратегії, і різниця між
-        ними — це вартість виконання. Біржа віддає останні 7 діб.
-      </p>
+      <p style={{ ...dim, fontSize: 12 }}>Порахувала біржа: справжні ціни виконання й усі комісії всередині. Віддає останні 7 діб.</p>
       {!data && !failed && <Skeleton height={60} />}
       {failed && <p style={{ ...dim, color: c.orange }}>{failed}</p>}
       {data?.error && <p style={{ ...dim, color: c.orange }}>{data.error}</p>}
@@ -445,6 +442,9 @@ function ClosedPnlView({ id, exchange }: { id: BotId; exchange: LiveExchange }) 
               </div>
             </>
           )}
+          <p style={{ ...dim, fontSize: 11 }}>
+            Паперова крива бота в «Статистиці» рахує те саме за правилами стратегії, і різниця між нею та цим списком — це вартість виконання.
+          </p>
         </>
       )}
     </section>
@@ -519,7 +519,9 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
     <>
       <button type="button" style={{ ...secondary, alignSelf: "flex-start" }} onClick={onBack}>← Усі боти</button>
 
-      <section style={{ ...card, borderColor: `${STATUS_COLOR[draft.status]}55` }} className="rise">
+      {/* Шапка: назва, стан і застереження. Перемикач стану й гроші переїхали вниз сторінки: їх
+          міняють раз, а дивляться сюди заради грошей рахунку. */}
+      <section style={{ ...card, gap: 6, borderColor: `${STATUS_COLOR[draft.status]}55` }} className="rise">
         <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
           <span style={{ fontSize: 24, fontWeight: 800 }}>{page.bot.name}</span>
           <Pill color={s.color}>{s.text}</Pill>
@@ -527,17 +529,6 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
             <LiveBadge status={draft.status} exchange={draft.exchange} />
           </span>
         </div>
-        <p style={{ ...dim, fontSize: 13 }}>{page.bot.summary}</p>
-        <p style={label}>Стан у реальній торгівлі</p>
-        <Segmented
-          options={LIVE_STATUSES.map((v) => [v, STATUS_NAME[v]] as [LiveStatus, string])}
-          value={draft.status}
-          onChange={(v) => void save({ status: v })}
-        />
-        <p style={{ ...dim, fontSize: 12 }}>
-          <b>працює</b> — намір бота повторюється на біржі повністю. <b>на паузі</b> — відкрите ведеться далі (стоп підтягується, вихід виконується), нових входів немає.
-          <b> вимкнено</b> — бота в розділі немає; позиції, які вже стоять на біржі, цим не закриваються.
-        </p>
         {!page.enabled && <p style={{ ...dim, fontSize: 13, color: c.orange }}>Головний вимикач «Реальна торгівля» в «Налаштуваннях» стоїть off: на біржу не йде нічого, хоч би що стояло тут.</p>}
         {!page.keyReady && (
           <p style={{ ...dim, fontSize: 13, color: c.orange }}>
@@ -549,6 +540,8 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
         )}
         {!page.paperEnabled && <p style={{ ...dim, fontSize: 13, color: c.orange }}>Сам бот вимкнений у розділі «Боти»: нового наміру він не створює.</p>}
       </section>
+
+      <ClosedPnlView id={id} exchange={draft.exchange} />
 
       {!!mine.length && (
         <section style={card}>
@@ -566,6 +559,50 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
           <p style={{ ...dim, fontSize: 12 }}>Числа з останнього кроку ({page.last ? time(page.last.at) : "—"}), а не живі: сторінка не ходить у біржу сама.</p>
         </section>
       )}
+
+      <section style={card}>
+        <h2 style={h2}>Що пішло на біржу</h2>
+        {page.orders.length === 0 && <p style={dim}>Жодної дії ще не було.</p>}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {page.orders.map((o) => (
+            <OrderLine key={o.id} o={o} />
+          ))}
+        </div>
+        {page.orders.length >= TAIL && (
+          <button type="button" className="press" onClick={() => setLog("orders")} style={{ ...secondary, minHeight: 40, fontSize: 14 }}>
+            Усі дії на біржі →
+          </button>
+        )}
+      </section>
+
+      <section style={card}>
+        <h2 style={h2}>Кроки</h2>
+        {page.cycles.length === 0 && <p style={dim}>Кроку ще не було.</p>}
+        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+          {page.cycles.map((x) => (
+            <CycleLine key={x.id ?? x.at} cycle={x} />
+          ))}
+        </div>
+        {page.cycles.length >= TAIL && (
+          <button type="button" className="press" onClick={() => setLog("cycles")} style={{ ...secondary, minHeight: 40, fontSize: 14 }}>
+            Усі кроки →
+          </button>
+        )}
+      </section>
+
+      <section style={card}>
+        <h2 style={h2}>Стан у реальній торгівлі</h2>
+        <p style={{ ...dim, fontSize: 13 }}>{page.bot.summary}</p>
+        <Segmented
+          options={LIVE_STATUSES.map((v) => [v, STATUS_NAME[v]] as [LiveStatus, string])}
+          value={draft.status}
+          onChange={(v) => void save({ status: v })}
+        />
+        <p style={{ ...dim, fontSize: 12 }}>
+          <b>працює</b> — намір бота повторюється на біржі повністю. <b>на паузі</b> — відкрите ведеться далі (стоп підтягується, вихід виконується), нових входів немає.
+          <b> вимкнено</b> — бота в розділі немає; позиції, які вже стоять на біржі, цим не закриваються.
+        </p>
+      </section>
 
       <section style={card}>
         <h2 style={h2}>Гроші й розмір</h2>
@@ -655,37 +692,6 @@ function BotView({ id, onBack }: { id: BotId; onBack: () => void }) {
         {note && <p style={{ ...dim, fontSize: 13 }}>{note}</p>}
       </section>
 
-      <ClosedPnlView id={id} exchange={draft.exchange} />
-
-      <section style={card}>
-        <h2 style={h2}>Що пішло на біржу</h2>
-        {page.orders.length === 0 && <p style={dim}>Жодної дії ще не було.</p>}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {page.orders.map((o) => (
-            <OrderLine key={o.id} o={o} />
-          ))}
-        </div>
-        {page.orders.length >= TAIL && (
-          <button type="button" className="press" onClick={() => setLog("orders")} style={{ ...secondary, minHeight: 40, fontSize: 14 }}>
-            Усі дії на біржі →
-          </button>
-        )}
-      </section>
-
-      <section style={card}>
-        <h2 style={h2}>Кроки</h2>
-        {page.cycles.length === 0 && <p style={dim}>Кроку ще не було.</p>}
-        <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-          {page.cycles.map((x) => (
-            <CycleLine key={x.id ?? x.at} cycle={x} />
-          ))}
-        </div>
-        {page.cycles.length >= TAIL && (
-          <button type="button" className="press" onClick={() => setLog("cycles")} style={{ ...secondary, minHeight: 40, fontSize: 14 }}>
-            Усі кроки →
-          </button>
-        )}
-      </section>
     </>
   );
 }

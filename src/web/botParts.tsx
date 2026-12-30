@@ -85,6 +85,57 @@ export function Fold({ brief, children }: { brief: string; children: ReactNode }
   );
 }
 
+/**
+ * Шапка сторінки бота: назва й рядок стану, більше нічого.
+ *
+ * Сторінку бота відкривають заради того, що він наторгував, а не заради його опису й перемикачів.
+ * Тому вгорі лишилась сама назва зі станом останнього кроку, правила стратегії переїхали в `BotBottom`
+ * разом з усіма перемикачами, а першими двома віджетами йдуть закриті угоди й те, що стоїть зараз.
+ */
+export function BotHead({ name, badge, children }: { name: string; badge?: ReactNode; children?: ReactNode }) {
+  return (
+    <section style={{ ...card, gap: 6 }} className="rise">
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 24, fontWeight: 800 }}>{name}</span>
+        {badge}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+/**
+ * Низ сторінки бота: правила стратегії (згорнуті), перемикач бота, реальна торгівля й налаштування.
+ *
+ * Усе це читають або міняють рідко, а місця воно займає більше за будь-який інший блок, тож стоїть
+ * під результатом, а не над ним.
+ */
+export function BotBottom({ id, enabled, brief, live = true, children }: { id: BotId | AiBotId; enabled: boolean; brief: string; live?: boolean; children?: ReactNode }) {
+  return (
+    <>
+      <section style={card}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <h2 style={h2}>Стратегія</h2>
+          <BotPower id={id} enabled={enabled} />
+        </div>
+        <Fold brief={brief}>{children}</Fold>
+      </section>
+      {live && !isAiBot(id) && <LiveSwitch id={id} />}
+      <BotSettings id={id} />
+    </>
+  );
+}
+
+/** Кнопка «показати ще» під скороченим списком: списки на сторінках ботів усі довгі. */
+export function More({ rest, onMore, word = "Показати ще" }: { rest: number; onMore: () => void; word?: string }) {
+  if (rest <= 0) return null;
+  return (
+    <button type="button" className="press" onClick={onMore} style={{ ...secondary, minHeight: 40, fontSize: 14 }}>
+      {word} ({rest})
+    </button>
+  );
+}
+
 export function GroupLine({ name, g }: { name: string; g: Group }) {
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 5, padding: "8px 0", borderBottom: `1px solid ${c.line}` }}>
