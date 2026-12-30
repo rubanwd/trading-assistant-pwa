@@ -464,6 +464,59 @@ describe("підпис запитів Bybit", () => {
     await expect(acc.setLeverage("BTCUSDT", 5, "cross")).resolves.toBeUndefined();
   });
 
+  // Напрямок закритої позиції Bybit прямо не каже: у звіті є лише `side` з «Buy, Sell», і
+  // документація не уточнює, чия це сторона. Тому бік рахується з грошей, які прислала сама біржа.
+  const closed = (over: Record<string, string>) => ({
+    symbol: "TAOUSDT",
+    orderId: "o-1",
+    qty: "0.384",
+    closedSize: "0.384",
+    cumEntryValue: "63.88",
+    avgEntryPrice: "166.37",
+    cumExitValue: "65.17",
+    avgExitPrice: "169.72",
+    closedPnl: "1.1982",
+    openFee: "0.02299899",
+    closeFee: "0.06517248",
+    leverage: "5",
+    createdTime: "1798617826000",
+    updatedTime: "1798618079000",
+    ...over,
+  });
+
+  it("закриті позиції: бік рахується з грошей, а не з поля side", async () => {
+    const { calls, fetcher } = recorder({
+      retCode: 0,
+      retMsg: "OK",
+      result: {
+        list: [
+          // Лонг: вийшли дорожче, ніж зайшли, і це сходиться з результатом біржі.
+          closed({}),
+          // Шорт: ціна впала, а позиція в плюсі — зворотний бік тієї самої арифметики.
+          closed({ orderId: "o-2", avgEntryPrice: "100", avgExitPrice: "98", cumEntryValue: "100", cumExitValue: "98", closedPnl: "1.9", openFee: "0.05", closeFee: "0.05" }),
+          // Лонг, який комісії завели в мінус: знак результату тут уже не збігається з рухом ціни,
+          // і саме на таких рядках наївне «плюс означає лонг» помилялось би.
+          closed({ orderId: "o-3", avgEntryPrice: "100", avgExitPrice: "100.02", cumEntryValue: "100", cumExitValue: "100.02", closedPnl: "-0.08", openFee: "0.05", closeFee: "0.05" }),
+        ],
+      },
+    });
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
+    const rows = await acc.closedPnl!(50);
+    expect(calls[0].url).toContain("/v5/position/closed-pnl?category=linear&limit=50");
+    expect(rows.map((r) => r.side)).toEqual(["long", "short", "long"]);
+    expect(rows[0]).toMatchObject({ symbol: "TAOUSDT", qty: 0.384, entry: 166.37, exit: 169.72, pnlUsd: 1.1982, leverage: 5 });
+    // Комісії відкриття й закриття разом: скільки з результату з'їв сам обіг.
+    expect(rows[0].feeUsd).toBeCloseTo(0.08817147, 8);
+    expect(rows[0].closedAt).toBe(new Date(1798618079000).toISOString());
+  });
+
+  it("закриті позиції: межі сторінки біржі не перевищуються", async () => {
+    const { calls, fetcher } = recorder({ retCode: 0, retMsg: "OK", result: { list: [] } });
+    const acc = new BybitAccount("KEY", "SECRET", fetcher, "https://api.bybit.test", () => 1);
+    await acc.closedPnl!(500);
+    expect(calls[0].url).toContain("limit=100");
+  });
+
   // Режим позиції на Bybit задається на символ: хеджовий відповідає 10001 на positionIdx 0.
   const hedged = () => {
     const sent: Record<string, unknown>[] = [];

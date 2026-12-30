@@ -71,6 +71,32 @@ export interface ExchangeOrder {
   reduceOnly: boolean;
 }
 
+/**
+ * Закрита позиція так, як її порахувала сама біржа: не наш облік, а гроші рахунку.
+ *
+ * Паперовий облік бота й цей список відповідають на різні питання. Паперовий каже, що дала б
+ * стратегія за її власними правилами виконання; цей — що насправді списалось і зарахувалось на
+ * рахунок, разом з усіма комісіями й реальними цінами виконання. Розбіжність між ними і є
+ * вартістю виконання, і бачити її треба саме поруч.
+ */
+export interface ClosedPnl {
+  symbol: string;
+  side: "long" | "short";
+  qty: number;
+  entry: number;
+  exit: number;
+  /** Результат позиції, $, уже з комісіями всередині (так його рахує біржа). */
+  pnlUsd: number;
+  /** Комісії відкриття й закриття разом, $ — скільки з результату з'їв сам обіг. */
+  feeUsd: number;
+  leverage: number;
+  /** ISO, UTC. */
+  openedAt: string;
+  closedAt: string;
+  /** Ордер біржі, яким позицію закрито: тільки щоб рядки не злипались у ключі списку. */
+  id: string;
+}
+
 export interface PlaceOrder {
   symbol: string;
   side: "long" | "short";
@@ -102,6 +128,16 @@ export interface ExchangeAccount {
   protect(symbol: string, side: "long" | "short", qty: number, stop: number | null, target: number | null, ids: { stop: string; target: string }): Promise<void>;
   /** Закрити позицію за ринком (reduce-only). */
   closePosition(symbol: string, side: "long" | "short", qty: number): Promise<void>;
+  /**
+   * Закриті позиції рахунку з результатом, який порахувала біржа, найновіші першими.
+   *
+   * Поле необов'язкове, бо це питання не до всіх бірж: Bybit веде облік позиціями й віддає
+   * `/v5/position/closed-pnl` готовим списком, а в ф'ючерсах Binance такого звіту немає зовсім —
+   * там є потік нарахувань (`income`) і список виконань, з яких позицію довелось би складати
+   * самому. Складати її тут було б уже не «дзеркало рахунку», а власний облік, тож для Binance
+   * методу немає, і сторінка пише про це прямо.
+   */
+  closedPnl?(limit: number): Promise<ClosedPnl[]>;
 }
 
 /** HMAC-SHA256 у hex: обидві біржі підписують запити саме так. */

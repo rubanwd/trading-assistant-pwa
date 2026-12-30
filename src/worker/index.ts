@@ -1518,6 +1518,45 @@ app.get("/api/live/:id/orders", async (c) => {
 });
 
 /**
+ * Закриті позиції з результатом БІРЖІ, а не з паперового обліку бота.
+ *
+ * Окремим запитом, а не всередині сторінки бота, з двох причин. Перша: він єдиний на цій сторінці
+ * ходить у біржу, тож його відмова (ключ не прийнято, локація, таймаут) не має забирати з собою
+ * налаштування й журнал. Друга: сторінку відкривають і заради налаштувань, а зайвий запит до
+ * біржі за кожне відкриття краще робити окремо й видимо.
+ *
+ * Список рахунковий: біржа закриті позиції ботами не підписує (`orderLinkId` у звіті немає), тож
+ * «чий рядок» тут вирішується за власним журналом `live_orders` — за монетами, які цей бот
+ * справді надсилав. Журнал читається хвостом у `LIVE_PNL_LOG` рядків по індексу `live_orders_bot_id`,
+ * а не за датою: ціна запиту тоді не залежить від того, скільки бот наторгував за весь час.
+ * Монета, якою бот торгував давніше за цей хвіст, лишиться непозначеною — це видно в застосунку,
+ * де перемикач показує й увесь рахунок.
+ */
+const LIVE_PNL_ROWS = 50;
+const LIVE_PNL_LOG = 600;
+
+async function botSymbols(db: D1Database, bot: LiveBotId): Promise<Set<string>> {
+  const rows = await db
+    .prepare("SELECT DISTINCT symbol FROM (SELECT symbol FROM live_orders WHERE bot = ? ORDER BY id DESC LIMIT ?)")
+    .bind(bot, LIVE_PNL_LOG)
+    .all<{ symbol: string }>();
+  return new Set(rows.results.map((r) => r.symbol));
+}
+
+app.get("/api/live/:id/pnl", async (c) => {
+  const id = c.req.param("id");
+  if (!isLiveBot(id)) return c.json({ error: "not found" }, 404);
+  const values = await settingValues(c.env.DB, [liveKeys(id).exchange]);
+  const cfg = liveConfig(id, values);
+  const [got, mine] = await Promise.all([engineStub(c.env).closedPnl(cfg.exchange, LIVE_PNL_ROWS), botSymbols(c.env.DB, id)]);
+  return c.json({
+    exchange: cfg.exchange,
+    error: got.error ?? null,
+    rows: got.rows.map((r) => ({ ...r, mine: mine.has(r.symbol) })),
+  });
+});
+
+/**
  * Зміна налаштувань реальної торгівлі бота. Поля ті самі, що в `settings`, і перевіряє їх та сама
  * схема, що й `PUT /api/settings`: іншого шляху до цих ключів немає.
  */

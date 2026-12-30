@@ -4,6 +4,7 @@ import {
   errorBody,
   hmacHex,
   type AccountFunds,
+  type ClosedPnl,
   type ExchangeAccount,
   type ExchangeOrder,
   type ExchangePosition,
@@ -295,6 +296,55 @@ export class BybitAccount implements ExchangeAccount {
     ).catch((e) => {
       if (e instanceof ExchangeError && typeof e.code === "number" && ALREADY_OK.has(e.code)) return;
       throw e;
+    });
+  }
+
+  /**
+   * Закриті позиції з результатом біржі. Без `startTime` Bybit віддає останні 7 діб.
+   *
+   * Напрямок позиції тут НЕ беремо з поля `side`: документація цього ендпоінта каже про нього лише
+   * «Buy, Sell» і не уточнює, чия це сторона — позиції чи ордера, яким її закрито (а це протилежні
+   * речі). Тому бік рахується з самих грошей: для лонга результат це «вийшли дорожче, ніж зайшли»
+   * мінус комісії, для шорта — навпаки, і з двох варіантів береться той, що сходиться з `closedPnl`.
+   * Це не здогад: обидві величини прислала сама біржа, і сходиться завжди рівно одна з них.
+   */
+  async closedPnl(limit: number): Promise<ClosedPnl[]> {
+    const res = await this.get<{
+      list: {
+        symbol: string;
+        orderId: string;
+        qty: string;
+        closedSize: string;
+        cumEntryValue: string;
+        avgEntryPrice: string;
+        cumExitValue: string;
+        avgExitPrice: string;
+        closedPnl: string;
+        openFee: string;
+        closeFee: string;
+        leverage: string;
+        createdTime: string;
+        updatedTime: string;
+      }[];
+    }>("/v5/position/closed-pnl", { category: "linear", limit: String(Math.min(Math.max(1, Math.trunc(limit)), 100)) });
+    return res.list.map((r) => {
+      const pnl = num(r.closedPnl);
+      const fee = num(r.openFee) + num(r.closeFee);
+      const gross = num(r.cumExitValue) - num(r.cumEntryValue);
+      const long = Math.abs(gross - fee - pnl) <= Math.abs(-gross - fee - pnl);
+      return {
+        symbol: r.symbol,
+        side: long ? ("long" as const) : ("short" as const),
+        qty: num(r.closedSize) || num(r.qty),
+        entry: num(r.avgEntryPrice),
+        exit: num(r.avgExitPrice),
+        pnlUsd: pnl,
+        feeUsd: fee,
+        leverage: num(r.leverage),
+        openedAt: new Date(num(r.createdTime)).toISOString(),
+        closedAt: new Date(num(r.updatedTime)).toISOString(),
+        id: r.orderId,
+      };
     });
   }
 
