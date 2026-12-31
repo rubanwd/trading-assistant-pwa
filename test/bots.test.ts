@@ -1,5 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { BOT_DEFAULTS, botEnabledKey, botKeys, BOTS, botResultPct, MODE_ORDER, sortBots, TUBE_DEFAULTS, TUBE_KEYS, tubeConfig, type BotRankInput, type TubeConfig } from "../src/shared/bots";
+import {
+  BOT_DEFAULTS,
+  botEnabledKey,
+  botKeys,
+  BOTS,
+  botResultPct,
+  COUNTER_BOT_IDS,
+  COUNTER_LIMITS,
+  counterCfg,
+  DUAL_LIMITS,
+  MODE_ORDER,
+  PROFILE_LIMITS,
+  profileConfig,
+  sortBots,
+  TUBE_BOT_IDS,
+  TUBE_DEFAULTS,
+  TUBE_KEYS,
+  TUBE_LIMITS,
+  tubeConfig,
+  type BotRankInput,
+  type TubeConfig,
+} from "../src/shared/bots";
 import { SETTINGS, validateSettings } from "../src/shared/settings";
 import { AI_ANALYST_RULES, AI_BOT_IDS, AI_DEFAULTS, AI_EXTRA_IDS, aiConfig, aiEnabled, aiKeys } from "../src/shared/aiBots";
 import { aiSystem } from "../src/worker/pickPrompts";
@@ -17,7 +38,7 @@ import {
   type TubeTrade,
 } from "../src/worker/bots/tube";
 import { netR, outcomeOf, tubeGroup, tubeSummarize, type TubeRecord } from "../src/worker/bots/tubeStats";
-import { isTradableCoin, topUniverse, type CapRow } from "../src/worker/bots/universe";
+import { capRowsNeeded, isTradableCoin, marketCaps, topUniverse, type CapRow } from "../src/worker/bots/universe";
 import { BybitLinear } from "../src/worker/market/bybit";
 import type { Candle } from "../src/worker/market/types";
 import { timeframeFeatures } from "../src/worker/snapshot";
@@ -330,6 +351,28 @@ describe("список монет бота", () => {
     expect(topUniverse(caps, instruments, 2)).toEqual(["BTCUSDT", "ETHUSDT"]);
   });
 
+  it("рядків CoinGecko просимо вдвічі більше, ніж треба монет: контракт на Bybit є не в кожної", () => {
+    // На проді топ-100 давав 50 монет списку, тобто приблизно половину рядків.
+    expect(capRowsNeeded(50)).toBe(100);
+    // Топ-80 зі сотні рядків не набереться — звідси подвоєння.
+    expect(capRowsNeeded(80)).toBe(160);
+    // Менше сотні не просимо ніколи, більше 250 не дозволяє сам CoinGecko.
+    expect(capRowsNeeded(10)).toBe(100);
+    expect(capRowsNeeded(200)).toBe(250);
+  });
+
+  it("marketCaps просить стільки рядків, скільки треба списку", async () => {
+    const urls: string[] = [];
+    const fetcher = async (url: string) => {
+      urls.push(url);
+      return Response.json([{ symbol: "btc", name: "Bitcoin", current_price: 60000, market_cap_rank: 1 }]);
+    };
+    expect(await marketCaps(fetcher, undefined, 80)).toEqual([{ symbol: "btc", name: "Bitcoin", current_price: 60000, market_cap_rank: 1 }]);
+    expect(urls[0]).toContain("per_page=160");
+    await marketCaps(fetcher);
+    expect(urls[1]).toContain("per_page=100");
+  });
+
   it("контракти Bybit: лише безстрокові USDT, що торгуються, з усіх сторінок", async () => {
     const urls: string[] = [];
     const api = new BybitLinear(async (url) => {
@@ -555,5 +598,24 @@ describe("де редагуються налаштування", () => {
     // `hidden` ховає поле від форми налаштувань: у нього власний екран. Позначити таке поле ще й
     // ботом означало б показати його двічі й двома різними наборами правил перевірки.
     expect(SETTINGS.filter((s) => s.hidden && s.bot).map((s) => s.key)).toEqual([]);
+  });
+});
+
+describe("розмір спільного списку монет", () => {
+  // Крок `bot:data` ріже список по 5 монет і пише частини `bot-part:N`, а кроки `bot:<id>:run`
+  // читають рівно `BOT_PARTS` частин. Поки це число було літералом 50, підняття `ctr_top_n` до 80
+  // мовчки відрізало монети 51–80: вони рахувались щогодини й нікуди не йшли, а сито
+  // `features.length < topN / 2` цього не ловило, бо перші 50 монет його проходять. Те, що рушій бере
+  // межу саме зі стель налаштувань, перевіряє test/migrations.test.ts (там є типи node, щоб читати файл).
+  it("межа покриває найбільший список, який бот зі свічками 1h може попросити", () => {
+    const ceiling = Math.max(DUAL_LIMITS.topN.max, COUNTER_LIMITS.topN.max, PROFILE_LIMITS.topN.max, TUBE_LIMITS.topN.max);
+    const asked = [
+      ...COUNTER_BOT_IDS.map((id) => counterCfg(id, {}).topN),
+      ...TUBE_BOT_IDS.map((id) => tubeConfig({}, id).topN),
+      profileConfig({}).topN,
+    ];
+    for (const n of asked) expect(n).toBeLessThanOrEqual(ceiling);
+    // 80 монет — це 16 частин по 5; якби межа лишилась 50, їх читалось би 10.
+    expect(Math.ceil(ceiling / 5)).toBe(16);
   });
 });

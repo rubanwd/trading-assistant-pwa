@@ -43,6 +43,10 @@ import {
   counterWindowKey,
   counterCfg,
   COUNTER_BOT_IDS,
+  COUNTER_LIMITS,
+  DUAL_LIMITS,
+  PROFILE_LIMITS,
+  TUBE_LIMITS,
   BOT_IDS,
   BOT_FALLBACK,
   botEnabledKey,
@@ -302,8 +306,16 @@ const feedPauseKey = (desk: Desk): string => `news-pause:${desk}`;
 const SIDE_NAME = { long: "лонг", short: "шорт" } as const;
 
 const BOT_CHUNK = 5;
-/** Найбільший список, який може попросити бот (Counter Trend бере топ-50): стільки частин читають кроки run. */
-const BOT_MAX_TOP_N = 50;
+/**
+ * Найбільший список, який може попросити бот зі свічками 1h: стеля схеми, а не поточне значення
+ * налаштувань. Саме стільки частин `bot-part:N` читають кроки run, тож число МУСИТЬ покривати все, що
+ * крок `bot:data` міг записати (він ріже список по `BOT_CHUNK`). Було 50 жорстко, і коли Counter Trend
+ * розширили до топ-80, кроки run мовчки читали б лише перші 10 частин: монети 51–80 рахувались би щогодини
+ * й нікуди не йшли, а сито `features.length < topN / 2` цього не показало б, бо 50 монет його проходять.
+ * Тепер межа береться зі стель налаштувань (`DUAL_LIMITS` покриває всю контртрендову родину), тож новий
+ * бот або піднята стеля списку не можуть розійтися з цим числом.
+ */
+const BOT_MAX_TOP_N = Math.max(DUAL_LIMITS.topN.max, COUNTER_LIMITS.topN.max, PROFILE_LIMITS.topN.max, TUBE_LIMITS.topN.max);
 const BOT_PARTS = Math.ceil(BOT_MAX_TOP_N / BOT_CHUNK);
 /** Список монет ботів у сховищі рушія: спільний для всіх ботів. */
 const UNIVERSE_KEY = "bot-universe";
@@ -589,6 +601,12 @@ interface BotUniverse {
   /** Коли список востаннє вдалося оновити; 0 — ще ніколи. */
   at: number;
   symbols: string[];
+  /**
+   * Скільки монет просили, коли список будували. Саме за цим числом видно, чи список добрано під
+   * поточні налаштування: сам `symbols` буває коротшим, бо контракт на Bybit є не в кожної монети.
+   * У списках, збережених до цього поля, його немає — там читається довжина, як було раніше.
+   */
+  size?: number;
   source: "coingecko" | "fallback";
   error?: string;
 }
@@ -2148,16 +2166,22 @@ export class Engine extends DurableObject<Env> {
   /**
    * Список монет ботів: топ за капіталізацією з CoinGecko, що мають контракт на Bybit. Оновлюється раз на добу;
    * якщо джерело недоступне, боти працюють зі старим списком або зі стартовим і пробують знову за годину.
+   *
+   * Свіжість міряється полем `size` — скільки монет просили, — а не довжиною списку. Бо список коротший за
+   * запит це нормальний стан: контракт на Bybit є не в кожної монети з верхівки капіталізації, і топ-80
+   * цілком може віддати 70. Поки свіжість міряли довжиною (`symbols.length >= size`), такий список
+   * вважався недобраним і CoinGecko опитувався щогодини замість раз на добу — при 50 монетах це не вилазило,
+   * бо 50 набиралось завжди, але з ширшим списком стало б постійним зайвим запитом.
    */
   private async botUniverse(now: number): Promise<void> {
     const size = await this.botUniverseNeed();
     const cached = await this.ctx.storage.get<BotUniverse>(UNIVERSE_KEY);
-    if (cached?.source === "coingecko" && now - cached.at < 24 * HOUR && cached.symbols.length >= size) return;
+    if (cached?.source === "coingecko" && now - cached.at < 24 * HOUR && (cached.size ?? cached.symbols.length) >= size) return;
     try {
-      const [caps, instruments] = await Promise.all([marketCaps(this.http, this.env.COINGECKO_API_KEY), new BybitLinear(this.http).linearUsdt()]);
+      const [caps, instruments] = await Promise.all([marketCaps(this.http, this.env.COINGECKO_API_KEY, size), new BybitLinear(this.http).linearUsdt()]);
       const symbols = topUniverse(caps, instruments, size);
       if (symbols.length < Math.min(size, 5)) throw new Error(`знайдено лише ${symbols.length} монет з контрактом на Bybit`);
-      await this.ctx.storage.put<BotUniverse>(UNIVERSE_KEY, { at: now, symbols, source: "coingecko" });
+      await this.ctx.storage.put<BotUniverse>(UNIVERSE_KEY, { at: now, symbols, size, source: "coingecko" });
     } catch (e) {
       const symbols = cached?.symbols.length ? cached.symbols : BOT_FALLBACK.slice(0, size);
       await this.ctx.storage.put<BotUniverse>(UNIVERSE_KEY, { at: cached?.at ?? 0, symbols, source: cached?.source ?? "fallback", error: String(e).slice(0, 300) });
