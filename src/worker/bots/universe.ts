@@ -91,9 +91,23 @@ export function hotUniverse(tickers: TurnoverRow[], instruments: LinearInstrumen
     .map((t) => t.symbol);
 }
 
-/** Монети за капіталізацією з CoinGecko: одна сторінка на 100 рядків, цього вистачає на топ-30 без стейблкоїнів. */
-export async function marketCaps(fetcher: FetchLike, key?: string): Promise<CapRow[]> {
-  const res = await fetcher("https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=100&page=1", {
+/**
+ * Скільки рядків CoinGecko просити, щоб набрати `need` монет з контрактом на Bybit.
+ *
+ * Не кожен рядок стає монетою списку: відпадають стейблкоїни, золото, обгортки й усе, чого немає
+ * безстроковим USDT-контрактом на Bybit. На проді топ-100 давав 57 монет, тобто приблизно половину,
+ * тож просимо вдвічі більше рядків, ніж треба монет. Менше 100 не просимо ніколи (так було завжди,
+ * і для топ-50 цього вистачає), більше 250 не дозволяє сам CoinGecko.
+ */
+export const capRowsNeeded = (need: number) => Math.min(250, Math.max(100, need * 2));
+
+/**
+ * Монети за капіталізацією з CoinGecko. `need` — скільки монет має бути в списку бота; скільки рядків
+ * за ним просити, рахує `capRowsNeeded`. Одна сторінка: CoinGecko віддає до 250 рядків за запит, тож
+ * другий запит не потрібен навіть найширшому списку.
+ */
+export async function marketCaps(fetcher: FetchLike, key?: string, need = 50): Promise<CapRow[]> {
+  const res = await fetcher(`https://api.coingecko.com/api/v3/coins/markets?vs_currency=usd&order=market_cap_desc&per_page=${capRowsNeeded(need)}&page=1`, {
     // CoinGecko відхиляє запити без User-Agent.
     headers: { accept: "application/json", "user-agent": "trading-assistant/1.0", ...(key ? { "x-cg-demo-api-key": key } : {}) },
     signal: AbortSignal.timeout(10_000),

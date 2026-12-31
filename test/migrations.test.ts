@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { LIVE_BOT_IDS, LIVE_ENABLED_KEY, liveDefaults, liveKeys } from "../src/shared/live";
+import { COUNTER_BOT_IDS, DUAL_DEFAULTS, dualKeys } from "../src/shared/bots";
 
 /**
  * Тести, які читають самі файли міграцій. Живуть окремо від решти, бо потребують типів node:
@@ -57,5 +58,60 @@ describe("міграція 0040: реальна торгівля", () => {
     expect(sql).toContain("CREATE TABLE exchange_keys");
     expect(sql).toMatch(/demo\s+TEXT NOT NULL DEFAULT 'off'/);
     expect(sql.toUpperCase()).not.toContain("INSERT");
+  });
+});
+
+/**
+ * Ті самі два джерела правди, що й у реальної торгівлі: SQL міняє значення на проді, DUAL_DEFAULTS
+ * підставляє їх там, де рядка немає. Якщо вони розійдуться, бот рахуватиме одне, а торгуватиме іншим.
+ */
+describe("міграція 0045: глибша лімітка контртрендової родини", () => {
+  /** Значення з `UPDATE settings SET value = 'X' WHERE key IN ('a', 'b')` одного файлу міграції. */
+  function updates(file: string): Record<string, number> {
+    const sql = readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8");
+    const out: Record<string, number> = {};
+    for (const [, value, keys] of sql.matchAll(/UPDATE settings SET value = '([^']+)' WHERE key IN\s*\(([^)]+)\)/g))
+      for (const [, key] of keys!.matchAll(/'([a-z0-9_]+)'/g)) out[key!] = JSON.parse(value!);
+    for (const [, value, key] of sql.matchAll(/UPDATE settings SET value = '([^']+)' WHERE key = '([a-z0-9_]+)'/g)) out[key!] = JSON.parse(value!);
+    return out;
+  }
+
+  it("міняє відстань лімітки в УСІХ семи ботів родини й рівно на те, що в коді", () => {
+    const m = updates("0045_counter_deep_entry.sql");
+    for (const id of COUNTER_BOT_IDS) {
+      const keys = dualKeys(id);
+      const d = DUAL_DEFAULTS[id];
+      for (const field of ["minEntryAtr", "maxEntryAtr", "trendFactor"] as const)
+        expect({ bot: id, [keys[field]]: m[keys[field]] }).toEqual({ bot: id, [keys[field]]: d[field] });
+    }
+  });
+
+  it("список монет і сито обігу міняються лише в Counter Trend та його двійника cte", () => {
+    const m = updates("0045_counter_deep_entry.sql");
+    expect(m[dualKeys("ctr").topN]).toBe(80);
+    expect(m[dualKeys("cte").topN]).toBe(80);
+    expect(m[dualKeys("ctr").minTurnoverM]).toBe(25);
+    for (const id of COUNTER_BOT_IDS) {
+      if (id === "ctr" || id === "cte") continue;
+      expect({ bot: id, topN: m[dualKeys(id).topN] }).toEqual({ bot: id, topN: undefined });
+      expect({ bot: id, turnover: m[dualKeys(id).minTurnoverM] }).toEqual({ bot: id, turnover: undefined });
+    }
+  });
+});
+
+/**
+ * Межа спільного списку монет у рушії. Вона мусить іти зі стель налаштувань, а не з літерала: кроки
+ * `bot:<id>:run` читають рівно стільки частин `bot-part:N`, скільки покриває це число, тож літерал 50
+ * при `ctr_top_n` = 80 мовчки відрізав би монети 51–80 (сито `features.length < topN / 2` цього не
+ * ловить, бо перші 50 монет його проходять). Тест читає сам файл, тому живе тут, а не в bots.test.ts.
+ */
+describe("межа списку монет у рушії", () => {
+  it("береться зі стель налаштувань, а не з літерала", () => {
+    const line = readFileSync("src/worker/engine.ts", "utf8")
+      .split("\n")
+      .find((l) => l.startsWith("const BOT_MAX_TOP_N"));
+    expect(line).toBeDefined();
+    expect(line).not.toMatch(/=\s*\d+\s*;/);
+    for (const name of ["DUAL_LIMITS", "COUNTER_LIMITS", "PROFILE_LIMITS", "TUBE_LIMITS"]) expect(line, name).toContain(`${name}.topN.max`);
   });
 });

@@ -141,26 +141,39 @@ describe("бік і ціна лімітки", () => {
   });
 
   it("без профілю й рівнів лімітка стоїть на мінімальній відстані, відсунутій силою тренду", () => {
-    // Ціна на 4 ATR вище EMA20: 4 × trendFactor 0.5 = 2 ATR, це більше за minEntryAtr 1.
+    // Ціна на 4 ATR вище EMA20: 4 × trendFactor 1 = 4 ATR, це більше за minEntryAtr 3.
     const f = feat({ symbol: "AAAUSDT", price: 104, ema20: 100, atr: 1 });
     const level = counterLevel(f, "short", cfg)!;
     expect(level.basis).toBe("trend");
-    expect(level.entry).toBeCloseTo(106, 6);
-    expect(level.offsetAtr).toBe(2);
+    expect(level.entry).toBeCloseTo(108, 6);
+    expect(level.offsetAtr).toBe(4);
+  });
+
+  it("слабкий тренд не відсуває лімітку ближче за minEntryAtr", () => {
+    // Ціна лише на 1 ATR вище EMA20: 1 × trendFactor 1 менше за minEntryAtr 3, тож діє мінімум.
+    const f = feat({ symbol: "AAAUSDT", price: 101, ema20: 100, atr: 1 });
+    const level = counterLevel(f, "short", cfg)!;
+    expect(level.offsetAtr).toBe(cfg.minEntryAtr);
+    expect(level.entry).toBeCloseTo(101 + cfg.minEntryAtr, 6);
+  });
+
+  it("тренд, сильніший за стелю, лімітки не дає зовсім", () => {
+    // Ціна на 9 ATR вище EMA20: 9 × trendFactor 1 за maxEntryAtr 8, смуга пошуку порожня.
+    expect(counterLevel(feat({ symbol: "AAAUSDT", price: 109, ema20: 100, atr: 1 }), "short", cfg)).toBeNull();
   });
 
   it("лімітка стає на смугу профілю з найбільшим обсягом у смузі відстаней", () => {
-    // Профіль 96…104 на 8 смуг: найбільший обсяг на 97.5, але він далі за maxEntryAtr? ні, 2.5 ATR — у смузі.
+    // Профіль 90…98 на 8 смуг: найбільший обсяг на 95.5, тобто за 4.5 ATR від ціни — усередині смуги 3…8 ATR.
     const f = feat({
       symbol: "AAAUSDT",
       price: 100,
       ema20: 100,
       atr: 1,
-      profile: { low: 96, high: 104, step: 1, bins: [1, 9, 2, 3, 1, 1, 1, 1], total: 19, pocIndex: 1, poc: 97.5, vah: 99, val: 97, valueShare: 0.7 },
+      profile: { low: 90, high: 98, step: 1, bins: [1, 1, 2, 3, 1, 9, 1, 1], total: 19, pocIndex: 5, poc: 95.5, vah: 97, val: 93, valueShare: 0.7 },
     });
     const level = counterLevel(f, "long", cfg)!;
     expect(level.basis).toBe("profile");
-    expect(level.entry).toBeCloseTo(97.5, 6);
+    expect(level.entry).toBeCloseTo(95.5, 6);
     expect(level.volumeShare).toBeCloseTo(9 / 19, 3);
   });
 
@@ -170,14 +183,15 @@ describe("бік і ціна лімітки", () => {
       price: 100,
       ema20: 100,
       atr: 1,
-      // Найбільший обсяг на 99.5 (ближче за minEntryAtr) і на 90.5 (далі за maxEntryAtr).
-      profile: { low: 90, high: 100, step: 1, bins: [9, 1, 1, 1, 1, 1, 1, 1, 1, 9], total: 26, pocIndex: 0, poc: 90.5, vah: 100, val: 90, valueShare: 0.7 },
-      lows: [98.5, 97],
+      // Найбільший обсяг на 99.5 (ближче за minEntryAtr 3) і на 89.5 (далі за maxEntryAtr 8).
+      profile: { low: 89, high: 100, step: 1, bins: [9, 1, 1, 1, 1, 1, 1, 1, 1, 1, 9], total: 27, pocIndex: 0, poc: 89.5, vah: 100, val: 89, valueShare: 0.7 },
+      lows: [98.5, 96, 95],
     });
     const level = counterLevel(f, "long", cfg)!;
     expect(level.basis).toBe("level");
-    // З двох підтримок у смузі береться глибша: ціна радше дійде до неї, перш ніж розвернутись.
-    expect(level.entry).toBe(97);
+    // 98.5 ближче за minEntryAtr і не береться; з двох підтримок у смузі береться глибша:
+    // ціна радше дійде до неї, перш ніж розвернутись.
+    expect(level.entry).toBe(95);
   });
 
   it("план години: pickN найрухливіших монет, по одній лімітці проти тренду", () => {
@@ -458,8 +472,10 @@ describe("налаштування молодших контртрендових
     expect({ ...counterCfg("cdr", {}), regime: "market" }).toEqual(counterCfg("ctd", {}));
     expect(counterCfg("csr", {}).regime).toBe("off");
     expect(counterCfg("cdr", {}).regime).toBe("off");
-    // Парою для Counter Trend Bull є сам Counter Trend, тож третього «сирого» бота немає.
-    expect({ ...counterCfg("ctr", {}), regime: "market" }).toEqual(counterCfg("ctb", {}));
+    // Парою для Counter Trend Bull є сам Counter Trend, тож третього «сирого» бота немає. Два поля в ctr
+    // власні (ширший список і сито обігу — він єдиний торгує реальними грошима), тож їх зводимо до
+    // материнських; усе інше має збігатися.
+    expect({ ...counterCfg("ctr", {}), regime: "market", topN: COUNTER_DEFAULTS.topN, minTurnoverM: 0 }).toEqual(counterCfg("ctb", {}));
   });
 
   it("без сита бік відсіює лише положення ціни відносно EMA20", () => {
@@ -478,7 +494,7 @@ describe("налаштування молодших контртрендових
     // Старі ключі Counter Trend лишились тими самими; понад них у схемі родини три сита й три поля виконання.
     for (const [field, key] of Object.entries(COUNTER_KEYS)) expect(DUAL_KEYS.ctr[field as keyof typeof COUNTER_KEYS]).toBe(key);
     expect(DUAL_KEYS.cte.minTurnoverM).toBe("cte_min_turnover_m");
-    expect(counterCfg("ctr", {})).toEqual({ ...COUNTER_DEFAULTS, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 0, slippagePct: 0, fillDepthPct: 0 });
+    expect(counterCfg("ctr", {})).toEqual({ ...COUNTER_DEFAULTS, topN: 80, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 25, slippagePct: 0, fillDepthPct: 0 });
   });
 
   it("Counter Trend Bull — це Counter Trend плюс сито: у ведмежому ринку лонгів немає", () => {
@@ -487,8 +503,8 @@ describe("налаштування молодших контртрендових
     expect(planCounterCycle(withMarket("up", true), bull).orders.map((o) => o.side)).toEqual(["long", "long"]);
     // Нейтральний ринок лишається за лонгами — інакше бот мовчав би більшість часу.
     expect(planCounterCycle(withMarket("range", true), bull).orders.map((o) => o.side)).toEqual(["long", "long"]);
-    // Усе інше в них однакове: різниця рівно в одному полі.
-    expect({ ...bull, regime: "off" }).toEqual(counterCfg("ctr", {}));
+    // Усе інше в них однакове: різниця рівно в одному полі плюс два власні поля ctr (список і сито обігу).
+    expect({ ...bull, regime: "off", topN: 80, minTurnoverM: 25 }).toEqual(counterCfg("ctr", {}));
   });
 
   it("Counter Trend лишився без сита: у ведмежому ринку він торгує, як торгував", () => {
@@ -616,16 +632,30 @@ describe("жорсткий горизонт", () => {
 describe("Counter Trend Real: реальне виконання", () => {
   const real = DUAL_DEFAULTS.cte;
 
-  it("стартово відрізняється від Counter Trend лише трьома полями виконання", () => {
+  it("стартово відрізняється від Counter Trend лише полями виконання", () => {
+    // Сито обігу тепер стоїть і в ctr (воно прийшло туди разом із топ-80), тож відмінностей лишилось дві.
     const diff = (Object.keys(real) as (keyof DualConfig)[]).filter((k) => real[k] !== DUAL_DEFAULTS.ctr[k]);
-    expect(diff.sort()).toEqual(["fillDepthPct", "minTurnoverM", "slippagePct"]);
-    expect(real).toMatchObject({ minTurnoverM: 25, slippagePct: 0.05, fillDepthPct: 0.05 });
+    expect(diff.sort()).toEqual(["fillDepthPct", "slippagePct"]);
+    expect(real).toMatchObject({ topN: DUAL_DEFAULTS.ctr.topN, minTurnoverM: 25, slippagePct: 0.05, fillDepthPct: 0.05 });
   });
 
   it("решта ботів родини нічого з цього не книжить", () => {
     for (const id of COUNTER_BOT_IDS) {
+      // cte книжить усе три; ctr має сито обігу, бо він єдиний торгує реальними грошима на списку з 80 монет,
+      // але проковзування й прохід лімітки не книжить і він — у цьому й сенс пари ctr ↔ cte.
       if (id === "cte") continue;
-      expect(DUAL_DEFAULTS[id]).toMatchObject({ minTurnoverM: 0, slippagePct: 0, fillDepthPct: 0 });
+      expect(DUAL_DEFAULTS[id]).toMatchObject({ minTurnoverM: id === "ctr" ? 25 : 0, slippagePct: 0, fillDepthPct: 0 });
+    }
+  });
+
+  it("сито обігу в ctr — наслідок топ-80: список ширший, хвіст менш ліквідний", () => {
+    expect(DUAL_DEFAULTS.ctr.topN).toBe(80);
+    expect(DUAL_DEFAULTS.ctr.minTurnoverM).toBe(25);
+    // Решта родини лишається на топ-50 без сита: прохання стосувалось саме Counter Trend.
+    for (const id of COUNTER_BOT_IDS) {
+      if (id === "ctr" || id === "cte") continue;
+      expect(DUAL_DEFAULTS[id].topN).toBe(50);
+      expect(DUAL_DEFAULTS[id].minTurnoverM).toBe(0);
     }
   });
 
