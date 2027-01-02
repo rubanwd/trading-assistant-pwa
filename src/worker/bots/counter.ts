@@ -480,7 +480,7 @@ export interface CounterCyclePlan {
    * зі старшим трендом (лише боти з шортами), turnover — обіг монети за добу нижчий за поріг
    * (лише боти з minTurnoverM), level — не вдалося порахувати рівень лімітки.
    */
-  skipped: { symbol: string; reason: "level" | "side" | "regime" | "turnover" }[];
+  skipped: { symbol: string; reason: "level" | "side" | "regime" | "turnover" | "far" }[];
   /** Настрій ринку, за яким працювало сито режиму; null — сита немає. */
   bias: TubeBias | null;
 }
@@ -555,6 +555,13 @@ export function planCounterCycle(features: CounterFeatures[], cfg: CounterConfig
     const level = counterLevel(f, side, cfg);
     if (!level) {
       skipped.push({ symbol: f.symbol, reason: "level" });
+      continue;
+    }
+    // Стеля відстані: глибина задана в ATR, а в найрухливіших монетах ATR 1h буває 6–11% ціни, тож
+    // 3 ATR стають 20–70% від неї. Такий ордер за годину життя не наливається ніколи (живі дані:
+    // 96 ордерів далі 10% від ціни — 0 наливів), тож квиток віддається наступній монеті рейтингу.
+    if (cfg.maxEntryPct && Math.abs(level.entry - f.price) > (f.price * cfg.maxEntryPct) / 100) {
+      skipped.push({ symbol: f.symbol, reason: "far" });
       continue;
     }
     chosen.push(f.symbol);

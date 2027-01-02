@@ -33,7 +33,7 @@ interface Detail {
   open: number;
   /** Настрій ринку, за яким працювало сито режиму; null — сита немає. */
   bias?: "bull" | "bear" | "neutral" | null;
-  skipped?: { symbol: string; reason: "level" | "side" | "regime" | "turnover" }[];
+  skipped?: { symbol: string; reason: "level" | "side" | "regime" | "turnover" | "far" }[];
   note: string | null;
   errors: string[];
 }
@@ -138,6 +138,12 @@ function Rules({ d }: { d: Page }) {
         (не ближче {cfg.minEntryAtr} і не далі {cfg.maxEntryAtr} ATR 1h; до мінімальної відстані додається відхилення ціни від EMA20 ×{cfg.trendFactor}, тож у сильному русі лімітка стоїть глибше). Перша, що виконалась,
         скасовує решту.
       </p>
+      {!!cfg.maxEntryPct && (
+        <p style={{ ...p, fontSize: 13 }}>
+          Монета, якій ця глибина дає відстань більшу за <b>{cfg.maxEntryPct}% від ціни</b>, пропускається, а її місце дістається наступній у рейтингу. Глибину це не міняє: у найрухливіших монет
+          ATR 1h буває 6–11% ціни, і {cfg.minEntryAtr} ATR перетворюються на 20–70% — такий ордер за годину життя не наливається ніколи.
+        </p>
+      )}
       {cfg.minEntryAtr >= 2 && (
         <p style={{ ...p, fontSize: 13 }}>
           Лімітка стоїть глибоко навмисно: тейк — це рух ціни на {(cfg.takePct / cfg.leverage).toFixed(1)}%, стоп — на {(cfg.stopPct / cfg.leverage).toFixed(1)}%, тож для беззбитковості потрібна влучність{" "}
@@ -407,7 +413,7 @@ function Pending({ d }: { d: Page }) {
 
 /** Рейтинг монет останньої години: сила руху й бік, у який бот входив би. */
 /** Монети, які цикл пропустив із цієї причини. */
-const skippedFor = (det: Detail, reason: "level" | "side" | "regime" | "turnover") => (det.skipped ?? []).filter((x) => x.reason === reason).map((x) => x.symbol);
+const skippedFor = (det: Detail, reason: "level" | "side" | "regime" | "turnover" | "far") => (det.skipped ?? []).filter((x) => x.reason === reason).map((x) => x.symbol);
 
 function Ranking({ d }: { d: Page }) {
   const det = d.last?.detail;
@@ -435,6 +441,11 @@ function Ranking({ d }: { d: Page }) {
       {skippedFor(det, "turnover").length > 0 && (
         <span style={{ fontSize: 11, color: c.faint }}>
           За ситом обігу (менше {d.config.minTurnoverM} млн $ за добу) цієї години пропущено: {skippedFor(det, "turnover").map(coin).join(", ")}.
+        </span>
+      )}
+      {skippedFor(det, "far").length > 0 && (
+        <span style={{ fontSize: 11, color: c.faint }}>
+          Лімітка стояла б далі ніж за {d.config.maxEntryPct}% від ціни (в ATR глибина та сама, але монета надто рухлива), тож місце віддано наступним: {skippedFor(det, "far").map(coin).join(", ")}.
         </span>
       )}
       {det.errors.length > 0 && <p style={{ ...dim, fontSize: 12, color: c.orange }}>Помилки: {det.errors.slice(0, 3).join("; ")}</p>}

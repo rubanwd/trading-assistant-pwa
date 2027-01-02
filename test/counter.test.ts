@@ -70,8 +70,10 @@ const mixed = (): CounterFeatures[] => [
 ];
 
 describe("налаштування Counter Trend", () => {
-  it("стартові значення — правила користувача: 4 частини, плече 5, тейк 10%, добір на −20%", () => {
-    expect(cfg).toMatchObject({ parts: 4, pickN: 4, leverage: 5, takePct: 10, addLossPct: 20, addTakePct: 1, maxAdds: 1, topN: 50 });
+  it("стартові значення — правила користувача: плече 5, тейк 10%, добір на −20%", () => {
+    // Частин і квитків по 8, а не по 4, як було в першому правилі: на прохання «треба частіше» кількість
+    // квитків подвоєно, і parts піднято разом із нею, бо pickN зрізається до parts.
+    expect(cfg).toMatchObject({ parts: 8, pickN: 8, leverage: 5, takePct: 10, addLossPct: 20, addTakePct: 1, maxAdds: 1, topN: 50 });
     // Стоп додано пізніше: він стоїть за порогом добору, щоб добір устигав спрацювати.
     expect(cfg.stopPct).toBe(25);
     expect(cfg.stopPct).toBeGreaterThan(cfg.addLossPct);
@@ -195,7 +197,9 @@ describe("бік і ціна лімітки", () => {
   });
 
   it("план години: pickN найрухливіших монет, по одній лімітці проти тренду", () => {
-    const plan = planCounterCycle(mixed(), bothSides);
+    // pickN тут пришпилено до 4: тест про правило «один квиток на монету в порядку балу», а не про
+    // стартове число квитків (воно 8 і перевіряється окремо).
+    const plan = planCounterCycle(mixed(), { ...bothSides, pickN: 4 });
     expect(plan.chosen).toEqual(["AUSDT", "BUSDT", "CUSDT", "DUSDT"]);
     expect(plan.orders.map((o) => o.side)).toEqual(["short", "long", "short", "long"]);
     expect(plan.orders[0]!.entry).toBeGreaterThan(104);
@@ -249,8 +253,9 @@ describe("паперове виконання", () => {
       ["AUSDT", [m15(0, 99, 100), m15(1, 97.5, 99)]],
       ["BUSDT", [m15(0, 100, 101), m15(1, 101, 103)]],
     ]);
-    const r = replayCounter({ orders, position: null, candles, now: T0 + HOUR, cfg });
+    const r = replayCounter({ orders, position: null, candles, now: T0 + HOUR, cfg: { ...cfg, parts: 4 } });
     expect(r.events.map((e) => e.type)).toEqual(["fill", "cancel"]);
+    // parts 4 у цьому тесті: частка позиції — рівно 1/parts, і на 4 частинах її видно найпростіше.
     expect(r.position).toMatchObject({ symbol: "AUSDT", side: "long", entry: 98, share: 0.25, adds: 0 });
     expect(r.position!.target).toBeCloseTo(99.96, 6);
     // Стоп ставиться одразу: 45% від суми позиції — це 9% ціни при плечі 5.
@@ -287,7 +292,7 @@ describe("паперове виконання", () => {
     const pos: CounterPosition = { symbol: "AUSDT", side: "long", share: 0.25, leverage: 5, entry: 100, target: 102, stop: 95, liq: 80.5, adds: 0, filledAt: T0 };
     const add = order({ id: 9, symbol: "AUSDT", side: "long", entry: 96, kind: "add", placedAt: T0 + HOUR, expiresAt: null });
     const candles = new Map<string, Candle[]>([["AUSDT", [m15(4, 95.5, 97), m15(5, 97.5, 98.2)]]]);
-    const r = replayCounter({ orders: [add], position: pos, candles, now: T0 + 2 * HOUR, cfg });
+    const r = replayCounter({ orders: [add], position: pos, candles, now: T0 + 2 * HOUR, cfg: { ...cfg, parts: 4 } });
     // Середній вхід (100 + 96) / 2 = 98, новий тейк — 1% від суми позиції, тобто 0.2% ціни.
     expect(r.events[0]).toMatchObject({ type: "add", entry: 98, share: 0.5 });
     expect((r.events[0] as { target: number }).target).toBeCloseTo(98.196, 3);
@@ -337,7 +342,7 @@ describe("паперове виконання", () => {
     const add = order({ id: 9, symbol: "AUSDT", side: "long", entry: 96, kind: "add", placedAt: T0 + HOUR, expiresAt: null });
     // Свічка проходить і добір (96), і старий стоп (95): першим має бути добір, бо він ближче до входу.
     const candles = new Map<string, Candle[]>([["AUSDT", [m15(4, 94.5, 97)]]]);
-    const r = replayCounter({ orders: [add], position: pos, candles, now: T0 + 2 * HOUR, cfg });
+    const r = replayCounter({ orders: [add], position: pos, candles, now: T0 + 2 * HOUR, cfg: { ...cfg, parts: 4 } });
     expect(r.events.map((e) => e.type)).toEqual(["add"]);
     // Новий стоп — від середнього входу 98, а не від старого.
     expect(r.position!.stop).toBeCloseTo(98 * 0.95, 6);
@@ -385,7 +390,7 @@ describe("паперове виконання", () => {
     const add = order({ id: 9, symbol: "AUSDT", side: "long", entry: 96, kind: "add", placedAt: T0 + HOUR, expiresAt: null });
     // Свічка проходить добір (96), а далі новий стоп (98 × 0.95 = 93.1): і те, і те в одній свічці.
     const candles = new Map<string, Candle[]>([["AUSDT", [m15(4, 92, 97)]]]);
-    const r = replayCounter({ orders: [add], position: pos, candles, now: T0 + 2 * HOUR, cfg });
+    const r = replayCounter({ orders: [add], position: pos, candles, now: T0 + 2 * HOUR, cfg: { ...cfg, parts: 4 } });
     expect(r.events.map((e) => e.type)).toEqual(["add", "close"]);
     expect(r.events[1]).toMatchObject({ reason: "stop", price: 93.1 });
     expect(r.position).toBeNull();
@@ -479,7 +484,7 @@ describe("налаштування молодших контртрендових
   });
 
   it("без сита бік відсіює лише положення ціни відносно EMA20", () => {
-    const raw = planCounterCycle(withMarket("up", true), counterCfg("cdr", {}));
+    const raw = planCounterCycle(withMarket("up", true), { ...counterCfg("cdr", {}), pickN: 4 });
     expect(raw.bias).toBeNull();
     expect(raw.skipped).toEqual([]);
     // Жодна монета не відсіяна настроєм: у бичачому ринку бот так само продає ривки.
@@ -494,7 +499,8 @@ describe("налаштування молодших контртрендових
     // Старі ключі Counter Trend лишились тими самими; понад них у схемі родини три сита й три поля виконання.
     for (const [field, key] of Object.entries(COUNTER_KEYS)) expect(DUAL_KEYS.ctr[field as keyof typeof COUNTER_KEYS]).toBe(key);
     expect(DUAL_KEYS.cte.minTurnoverM).toBe("cte_min_turnover_m");
-    expect(counterCfg("ctr", {})).toEqual({ ...COUNTER_DEFAULTS, topN: 80, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 25, slippagePct: 0, fillDepthPct: 0 });
+    expect(DUAL_KEYS.ctr.maxEntryPct).toBe("ctr_max_entry_pct");
+    expect(counterCfg("ctr", {})).toEqual({ ...COUNTER_DEFAULTS, topN: 80, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 25, slippagePct: 0, fillDepthPct: 0, maxEntryPct: 10 });
   });
 
   it("Counter Trend Bull — це Counter Trend плюс сито: у ведмежому ринку лонгів немає", () => {
@@ -685,6 +691,38 @@ describe("Counter Trend Real: реальне виконання", () => {
     expect(plan.skipped).toEqual([{ symbol: "AUSDT", reason: "turnover" }]);
     // Без сита береться й перша монета.
     expect(planCounterCycle(features, COUNTER_DEFAULTS).chosen).toEqual(["AUSDT", "BUSDT", "CUSDT"]);
+  });
+
+  it("стеля відстані: надто рухлива монета пропускається з причиною far, а квиток іде наступній", () => {
+    // Глибина задана в ATR, тож у монети з ATR 10% ціни 3 ATR — це 30% від неї: такий ордер не наливається.
+    const features = [
+      feat({ symbol: "AUSDT", price: 100, ema20: 140, atr: 10, score: 5 }),
+      feat({ symbol: "BUSDT", price: 100, ema20: 104, atr: 1, score: 4 }),
+      feat({ symbol: "CUSDT", price: 100, ema20: 103, atr: 1, score: 3 }),
+    ];
+    const cfg = { ...COUNTER_DEFAULTS, maxEntryPct: 10, pickN: 2 };
+    const plan = planCounterCycle(features, cfg);
+    expect(plan.chosen).toEqual(["BUSDT", "CUSDT"]);
+    expect(plan.skipped).toEqual([{ symbol: "AUSDT", reason: "far" }]);
+    // Квиток дістався наступній монеті, а не пропав: квитків так само два.
+    expect(plan.orders).toHaveLength(2);
+    // Без стелі перша монета забирає квиток, і лімітка стоїть за 40% від ціни (сила тренду 4 ATR × 10% ціни).
+    const off = planCounterCycle(features, { ...COUNTER_DEFAULTS, maxEntryPct: 0, pickN: 2 });
+    expect(off.chosen).toEqual(["AUSDT", "BUSDT"]);
+    expect(off.orders[0]!.entry).toBeCloseTo(60, 6);
+  });
+
+  it("стеля відстані не робить лімітку ближчою: глибина лишається не меншою за minEntryAtr", () => {
+    // Монета проходить стелю — рівень той самий, що й без неї.
+    const f = [feat({ symbol: "BUSDT", price: 100, ema20: 104, atr: 1, score: 4 })];
+    const with10 = planCounterCycle(f, { ...COUNTER_DEFAULTS, maxEntryPct: 10 }).orders[0]!;
+    const without = planCounterCycle(f, { ...COUNTER_DEFAULTS, maxEntryPct: 0 }).orders[0]!;
+    expect(with10.entry).toBe(without.entry);
+    expect(with10.offsetAtr).toBeGreaterThanOrEqual(COUNTER_DEFAULTS.minEntryAtr);
+  });
+
+  it("стеля відстані стоїть в усіх семи ботів родини", () => {
+    for (const id of COUNTER_BOT_IDS) expect(counterCfg(id, {}).maxEntryPct).toBe(10);
   });
 
   it("лімітка з вимогою проходу не виконується від дотику, а від проходу — виконується", () => {
