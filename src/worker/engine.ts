@@ -593,6 +593,14 @@ const botFees = (values: Record<string, unknown>): Fees => ({ makerPct: feeNum(v
 /** Скільки денних свічок бере Channel 20/10: канали й перерахунок стопа за тривалу позицію. */
 const CHANNEL_D1_LIMIT = 120;
 /** Свічки 15m для супроводу: в одномонетного бота з запасом на простій рушія, у багатомонетних коротше — їх беруть на кілька монет. */
+/**
+ * Скільки свічок 15m брати кожній монеті з ордером або позицією контртрендового бота. Було 500 (125 год)
+ * при чотирьох лімітках, стало 300 (75 год) при вісьмох: `replayCounter` відновлюється від `trackedTo`,
+ * тож історія потрібна лише на розрив між циклами плюс час життя позиції (24 год, у cts 48), а не на
+ * п'ять діб. Кількість свічок у пам'яті кроку при цьому лишається тією самою: 8 монет × 300 ≈ 5 × 500.
+ */
+const COUNTER_M15_LIMIT = 300;
+
 const CHANNEL_M15_LIMIT = 500;
 const CHANNEL_M15_MULTI = 240;
 
@@ -821,7 +829,7 @@ export interface CounterCycleDetail {
   /** Настрій ринку, за яким працювало сито режиму; null — сита немає (Counter Trend). */
   bias: TubeBias | null;
   /** Монети, які цикл пропустив, і чому. */
-  skipped: { symbol: string; reason: "level" | "side" | "regime" | "turnover" }[];
+  skipped: { symbol: string; reason: "level" | "side" | "regime" | "turnover" | "far" }[];
   chosen: string[];
   placed: number;
   open: number;
@@ -2541,7 +2549,7 @@ export class Engine extends DurableObject<Env> {
       await Promise.all(
         symbols.slice(i, i + 3).map(async (symbol) => {
           try {
-            candles.set(symbol, await market.candles(symbol, "15m", 500));
+            candles.set(symbol, await market.candles(symbol, "15m", COUNTER_M15_LIMIT));
           } catch (e) {
             errors.push(`${symbol} 15m: ${String(e)}`.slice(0, 200));
           }

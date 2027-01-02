@@ -99,6 +99,36 @@ describe("міграція 0045: глибша лімітка контртрен�
   });
 });
 
+describe("міграція 0046: більше квитків контртрендової родини", () => {
+  /** Значення з `UPDATE settings SET value = 'X' WHERE key IN (...)` і з INSERT'ів одного файлу. */
+  function values(file: string): Record<string, number> {
+    const sql = readFileSync(new URL(`../migrations/${file}`, import.meta.url), "utf8");
+    const out: Record<string, number> = {};
+    for (const [, value, keys] of sql.matchAll(/UPDATE settings SET value = '([^']+)' WHERE key IN\s*\(([^)]+)\)/g))
+      for (const [, key] of keys!.matchAll(/'([a-z0-9_]+)'/g)) out[key!] = JSON.parse(value!);
+    for (const [, key, value] of sql.matchAll(/\('([a-z0-9_]+)',\s*'([^']+)'\)/g)) out[key!] = JSON.parse(value!);
+    return out;
+  }
+
+  it("стеля відстані, квитки й частини капіталу — в усіх семи ботів і рівно як у коді", () => {
+    const m = values("0046_counter_more_tickets.sql");
+    for (const id of COUNTER_BOT_IDS) {
+      const keys = dualKeys(id);
+      const d = DUAL_DEFAULTS[id];
+      for (const field of ["maxEntryPct", "pickN", "parts"] as const)
+        expect({ bot: id, [keys[field]]: m[keys[field]] }).toEqual({ bot: id, [keys[field]]: d[field] });
+    }
+  });
+
+  it("квитків не більше, ніж частин капіталу: інакше одночасні наливи не вклались би в маржу", () => {
+    const m = values("0046_counter_more_tickets.sql");
+    for (const id of COUNTER_BOT_IDS) {
+      const keys = dualKeys(id);
+      expect({ bot: id, fits: m[keys.pickN]! <= m[keys.parts]! }).toEqual({ bot: id, fits: true });
+    }
+  });
+});
+
 /**
  * Межа спільного списку монет у рушії. Вона мусить іти зі стель налаштувань, а не з літерала: кроки
  * `bot:<id>:run` читають рівно стільки частин `bot-part:N`, скільки покриває це число, тож літерал 50

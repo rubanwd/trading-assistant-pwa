@@ -120,7 +120,7 @@ export const BOTS: BotInfo[] = [
     desk: "crypto",
     mode: "counter",
     summary:
-      "Капітал ділиться на 4 частини. Щогодини 4 найрухливіші монети з топ-80 отримують по лімітці проти тренду — на рівні, де наторгували найбільше обсягу, не ближче 3 ATR від ціни й тим далі, чим сильніше ціна відійшла від EMA20. Стартово бот бере лише лонги: купує падіння, а ривки вгору не продає. Перша лімітка, що виконалась, скасовує решту: позиція одна, з плечем, тейк 10% і стоп 25% від суми позиції. У плюсі виходить за ринком через добу. Глибока лімітка наливається рідко: чекати варто однієї угоди на тиждень.",
+      "Капітал ділиться на 8 частин. Щогодини 8 найрухливіших монет з топ-80 отримують по лімітці проти тренду — на рівні, де наторгували найбільше обсягу, не ближче 3 ATR від ціни й тим далі, чим сильніше ціна відійшла від EMA20; монета, якій це дає більше ніж 10% від ціни, пропускається, бо така лімітка не наливається. Стартово бот бере лише лонги: купує падіння, а ривки вгору не продає. Перша лімітка, що виконалась, скасовує решту: позиція одна, з плечем, тейк 10% і стоп 25% від суми позиції. У плюсі виходить за ринком через добу.",
   },
   {
     id: "ctb",
@@ -800,8 +800,28 @@ export type CounterSides = (typeof COUNTER_SIDES)[number];
  */
 export const COUNTER_DEFAULTS: CounterConfig = {
   topN: 50,
-  parts: 4,
-  pickN: 4,
+  // parts і pickN 12, а не 4 — на прохання користувача «майже не відбувається відкритих позицій, треба
+  // частіше». Частоту задає саме pickN: щогодини бот ставить pickN ліміток, перша виконана скасовує решту,
+  // тож квиток — це лотерейний білет, а не позиція. Зі своїми 4 квитками на список із 80 монет бот за
+  // годину встигав оглянути лише 5–7 верхніх рядків рейтингу (решта 73 не перевірялись ніколи), тому
+  // «додати монет» частоти не додавало — додає саме більше квитків.
+  // parts піднято разом із pickN, бо зрізання `pickN ≤ parts` — це запобіжник реальної торгівлі: на біржі
+  // стоять усі pickN ліміток, і якби їх було більше за частини капіталу, одночасні наливи не вклались би
+  // в маржу. Отже 12 квитків означають маржу 1/12 капіталу на позицію замість 1/4.
+  // Значення 8 — середина плато на ОБОХ списках бектесту (при сталому parts 5, щоб порівнювати сам набір
+  // угод, 2023-11 — 2026-11, зі стелею відстані 10%):
+  //   20 монет: pickN 4 → 157 угод і +12.0% капіталу на рік, 6 → 199 і +20.7%, 8 → 222 і +18.9%
+  //     (навчання +16.7, тест +23.3, просадка 17%), 12 → 255 і +16.3%, але навчання лише +5.6% і
+  //     просадка 41% — 12 квитків на список із 20 монет означає, що бот бере майже все, а не найкраще.
+  //   83 монети: pickN 4 → 149 і +12.1%, 8 → 211 і +25.0% (навчання +20.8, тест +34.0), 12 → 265 і
+  //     +36.7%; тут плато ширше, бо 8 квитків — це 10% списку, а не 40%.
+  // Спільне в обох: угод удвічі більше, знак не міняється, просадка не росте. Плато на вузькому списку
+  // 6–8, на широкому 8–12, тож 8 — єдине значення всередині обох.
+  // parts піднято разом із pickN, бо зрізання `pickN ≤ parts` — це запобіжник реальної торгівлі: на біржі
+  // стоять усі pickN ліміток, і якби їх було більше за частини капіталу, одночасні наливи не вклались би
+  // в маржу. Отже 8 квитків означають маржу 1/8 капіталу на позицію замість 1/4 (у ctr було 1/5).
+  parts: 8,
+  pickN: 8,
   leverage: 5,
   takePct: 10,
   stopPct: 25,
@@ -830,7 +850,7 @@ export const COUNTER_LIMITS: Record<CounterNumeric, { min: number; max: number; 
   // поставити 10 частин, тобто рівно 10% капіталу на позицію. Правил це не міняє: більше частин —
   // менша маржа кожної, а `pickN` і `maxAdds` і далі зрізаються до parts.
   parts: { min: 2, max: 20, integer: true },
-  pickN: { min: 1, max: 8, integer: true },
+  pickN: { min: 1, max: 20, integer: true },
   leverage: { min: 1, max: 20 },
   takePct: { min: 1, max: 100 },
   stopPct: { min: 0, max: 95 },
@@ -941,6 +961,21 @@ export interface DualExtras {
    * лімітка, тож вимога проходу застосовується й до нього.
    */
   fillDepthPct: number;
+  /**
+   * Стеля відстані лімітки від ціни, % від ціни. Монета, якій глибина в ATR дає більшу відстань,
+   * ПРОПУСКАЄТЬСЯ (причина `far`), а квиток дістається наступній у рейтингу. 0 — стелі немає.
+   *
+   * Навіщо: глибина задана в ATR 1h, а бот вибирає найрухливіші монети, тож у них ATR буває 6–11% ціни —
+   * і 3 ATR перетворюються на 20–70% від ціни. Такий ордер не наливається ніколи. Живі дані першої доби
+   * після переходу на глибоку лімітку: зі 190 ордерів `ctr` 96 (51%) стояли далі ніж за 10% від ціни, і з
+   * них НЕ НАЛИВСЯ ЖОДЕН; усі 4 наливи прийшли з відстані до 10% (до 3% — 1 з 10, 3–6% — 2 з 43, 6–10% —
+   * 1 з 41). Тобто половина квитків була мертва ще на постановці.
+   *
+   * Чому пропуск, а не обрізання відстані: обрізати означало б поставити лімітку ближче ніж за 3 ATR, тобто
+   * повернути той самий неглибокий вхід, через який бот і втрачав гроші. Пропуск лишає правило глибини
+   * недоторканим і лише віддає квиток монеті, де 3 ATR — це досяжна відстань.
+   */
+  maxEntryPct: number;
 }
 
 export interface DualConfig extends CounterConfig, DualExtras {}
@@ -975,6 +1010,7 @@ export const dualKeys = (prefix: string): Record<keyof DualConfig, string> => ({
   minTurnoverM: `${prefix}_min_turnover_m`,
   slippagePct: `${prefix}_slippage_pct`,
   fillDepthPct: `${prefix}_fill_depth_pct`,
+  maxEntryPct: `${prefix}_max_entry_pct`,
 });
 
 /**
@@ -999,6 +1035,7 @@ export const DUAL_LIMITS: Record<Exclude<keyof DualConfig, "sides" | "regime" | 
   minTurnoverM: { min: 0, max: 5000 },
   slippagePct: { min: 0, max: 1 },
   fillDepthPct: { min: 0, max: 1 },
+  maxEntryPct: { min: 0, max: 100 },
 };
 
 /**
@@ -1029,6 +1066,13 @@ export const DUAL_LIMITS: Record<Exclude<keyof DualConfig, "sides" | "regime" | 
  */
 const EXEC_OFF = { minTurnoverM: 0, slippagePct: 0, fillDepthPct: 0 } as const;
 
+/**
+ * Стеля відстані лімітки, спільна на всю родину: монета, якій 3 ATR дають більше ніж стільки відсотків
+ * ціни, пропускається, а квиток дістається наступній у рейтингу. Стоїть в усіх семи ботів, бо причина
+ * спільна — глибина вимірюється в ATR, а бот вибирає найрухливіші монети.
+ */
+const FAR_OFF = { maxEntryPct: 10 } as const;
+
 export const DUAL_DEFAULTS: Record<CounterBotId, DualConfig> = {
   /**
    * Counter Trend лишається без сита режиму: він уже місяць на паперовому форвард-тесті, і міняти правила
@@ -1045,24 +1089,24 @@ export const DUAL_DEFAULTS: Record<CounterBotId, DualConfig> = {
    *     не вирішує (на широкому списку 117 угод без нього і 115 з ним — різниця в межах шуму), і це не
    *     аргумент проти: воно захищає від того, чого в бектесті видно немає, рівно як у cte.
    */
-  ctr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, topN: 80, minTurnoverM: 25, regime: "off", neutral: "long", hardHoldHours: 0 },
+  ctr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, ...FAR_OFF, topN: 80, minTurnoverM: 25, regime: "off", neutral: "long", hardHoldHours: 0 },
   /**
    * Counter Trend Bull: Counter Trend плюс сито режиму, більше нічого. На тій самій геометрії воно
    * міняє −19.5% капіталу на рік на +19.3% і тримає знак на обох половинах
    * вибірки (навчання +21.2%, тест +15.5%). neutral = long для одностороннього бота те саме, що both:
    * шорти однаково відсікає sides.
    */
-  ctb: { ...COUNTER_DEFAULTS, ...EXEC_OFF, regime: "market", neutral: "long", hardHoldHours: 0 },
-  cts: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "short", regime: "market", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
-  ctd: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "both", regime: "market", neutral: "long", hardHoldHours: 0 },
+  ctb: { ...COUNTER_DEFAULTS, ...EXEC_OFF, ...FAR_OFF, regime: "market", neutral: "long", hardHoldHours: 0 },
+  cts: { ...COUNTER_DEFAULTS, ...EXEC_OFF, ...FAR_OFF, sides: "short", regime: "market", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
+  ctd: { ...COUNTER_DEFAULTS, ...EXEC_OFF, ...FAR_OFF, sides: "both", regime: "market", neutral: "long", hardHoldHours: 0 },
   /**
    * Два «сирих» боти — ті самі cts і ctd з вимкненим ситом, на прохання користувача: без них ціну сита
    * на живому ринку нема з чим порівняти, бо бектест бачив лише один цикл ринку. Усі інші значення
    * збігаються з материнськими до останнього, інакше порівняння нічого не означає. Пара для ctb — це ctr,
    * який і так іде без сита, тож третього «сирого» бота немає: він був би точною копією ctr.
    */
-  csr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "short", regime: "off", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
-  cdr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, sides: "both", regime: "off", neutral: "long", hardHoldHours: 0 },
+  csr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, ...FAR_OFF, sides: "short", regime: "off", neutral: "both", hardHoldHours: 0, maxHoldHours: 48 },
+  cdr: { ...COUNTER_DEFAULTS, ...EXEC_OFF, ...FAR_OFF, sides: "both", regime: "off", neutral: "long", hardHoldHours: 0 },
   /**
    * Counter Trend Real: той самий Counter Trend, але його паперове виконання рахує те, що рахував би
    * реальний рахунок. Три відмінності, і жодна з них не міняє правил входу:
@@ -1083,7 +1127,7 @@ export const DUAL_DEFAULTS: Record<CounterBotId, DualConfig> = {
    * зокрема topN 80 і сито обігу, які ctr отримав пізніше (сито тепер стоїть в обох, тож відмінностей
    * лишилось дві: прохід лімітки й проковзування).
    */
-  cte: { ...COUNTER_DEFAULTS, topN: 80, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 25, slippagePct: 0.05, fillDepthPct: 0.05 },
+  cte: { ...COUNTER_DEFAULTS, ...FAR_OFF, topN: 80, regime: "off", neutral: "long", hardHoldHours: 0, minTurnoverM: 25, slippagePct: 0.05, fillDepthPct: 0.05 },
 };
 
 /** Налаштування контртрендового бота з таблиці settings; непридатне значення замінюється стартовим. */

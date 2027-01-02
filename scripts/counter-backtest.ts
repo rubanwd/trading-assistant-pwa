@@ -74,6 +74,7 @@ const HELP = `Бектест бота Counter Trend: лімітки проти �
   --min-entry N       лімітка не ближче, ATR 1h (${D.minEntryAtr})
   --max-entry N       лімітка не далі, ATR 1h (${D.maxEntryAtr})
   --trend-factor N    наскільки тренд відсуває лімітку (${D.trendFactor})
+  --max-entry-pct N   стеля відстані лімітки, % від ціни; монета далі за неї пропускається; 0 — без стелі (${DUAL_DEFAULTS.ctr.maxEntryPct})
   --no-funding        не враховувати фандинг (щоб не качати ставки)
   --test-from YYYY-MM початок тестового періоду для розбивки (останні 12 повних місяців)
   --maker N --taker N --slippage N   комісії й проковзування, % (0.02, 0.055, 0.02)
@@ -112,7 +113,7 @@ async function main() {
       from: { type: "string" }, to: { type: "string" }, symbols: { type: "string" }, parts: { type: "string" }, pick: { type: "string" },
       leverage: { type: "string" }, take: { type: "string" }, stop: { type: "string" }, "add-loss": { type: "string" }, "add-after": { type: "string" },
       "add-take": { type: "string" }, "max-adds": { type: "string" }, hold: { type: "string" }, window: { type: "string" },
-      bins: { type: "string" }, "min-entry": { type: "string" }, "max-entry": { type: "string" }, "trend-factor": { type: "string" },
+      bins: { type: "string" }, "min-entry": { type: "string" }, "max-entry": { type: "string" }, "trend-factor": { type: "string" }, "max-entry-pct": { type: "string" },
       sides: { type: "string" }, regime: { type: "string" }, neutral: { type: "string" }, "hard-hold": { type: "string" }, "min-turnover": { type: "string" }, "fill-depth": { type: "string" },
       bot: { type: "string" }, "no-funding": { type: "boolean" }, maker: { type: "string" }, taker: { type: "string" }, slippage: { type: "string" },
       grid: { type: "boolean" }, "train-to": { type: "string" }, "test-from": { type: "string" }, out: { type: "string" }, help: { type: "boolean", short: "h" },
@@ -149,6 +150,7 @@ async function main() {
     minEntryAtr: num(values["min-entry"], B.minEntryAtr),
     maxEntryAtr: num(values["max-entry"], B.maxEntryAtr),
     trendFactor: num(values["trend-factor"], B.trendFactor),
+    maxEntryPct: num(values["max-entry-pct"], B.maxEntryPct ?? 0),
     sides: pick("sides", values.sides, COUNTER_SIDES, B.sides)!,
     regime: pick("regime", values.regime, DUAL_REGIMES, B.regime),
     neutral: pick("neutral", values.neutral, DUAL_NEUTRALS, B.neutral),
